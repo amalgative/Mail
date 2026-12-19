@@ -1,0 +1,934 @@
+import { setActiveLocale, type AppLocale } from "../i18n";
+
+const UNDO_KEY = "lm-mail:undo-send-secs";
+const ACCENT_KEY = "lm-mail:accent";
+const DENSITY_KEY = "lm-mail:density";
+const LOCALE_KEY = "lm-mail:locale";
+const BACKDROP_KEY = "lm-mail:backdrop";
+const NOTIF_KEY = "lm-mail:notifications";
+const MARK_READ_DELAY_KEY = "lm-mail:mark-read-delay-ms";
+const MINIMIZE_ON_CLOSE_KEY = "lm-mail:minimize-on-close";
+const READER_ZOOM_KEY = "lm-mail:reader-zoom";
+const AI_ENABLED_KEY = "lm-mail:ai-enabled";
+
+export const DEFAULT_ACCENT = "#28CD41";
+
+export const MARK_READ_DELAY_OPTIONS = [
+  { label: "Immediately", ms: 0 },
+  { label: "After 2 seconds", ms: 2000 },
+  { label: "Manually", ms: -1 },
+] as const;
+
+export const DEFAULT_UNDO_HOLD_SECS = 10;
+export const MAX_UNDO_HOLD_SECS = 3600;
+export const UNDO_HOLD_OPTIONS = [0, 5, 10, 30, 60, 120, 300, 600] as const;
+
+export function formatHoldDuration(secs: number): string {
+  const s = Math.max(0, Math.round(secs));
+  if (s === 0) return "Off";
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return rem === 0 ? `${m}m` : `${m}m ${rem}s`;
+}
+
+export type ListDensity = "comfortable" | "compact";
+export type BackdropTint = "sunset" | "neutral" | "ocean" | "forest" | "amber";
+
+export const BACKDROP_OPTIONS: readonly { readonly id: BackdropTint; readonly label: string }[] = [
+  { id: "neutral", label: "Neutral" },
+  { id: "sunset", label: "Cal Sunset" },
+  { id: "ocean", label: "Pacific Mist" },
+  { id: "forest", label: "Redwood" },
+  { id: "amber", label: "Golden Hour" },
+] as const;
+
+export const ACCENT_SWATCHES = [
+  { name: "Green", value: "#28CD41" },
+  { name: "Blue", value: "#3478F6" },
+  { name: "Purple", value: "#AF52DE" },
+  { name: "Pink", value: "#FF2D55" },
+  { name: "Orange", value: "#FF9500" },
+] as const;
+
+export function getUndoHoldSecs(): number {
+  try {
+    const raw = localStorage.getItem(UNDO_KEY);
+    if (raw === null) return DEFAULT_UNDO_HOLD_SECS;
+    const n = Number(raw);
+    if (Number.isInteger(n) && n >= 0 && n <= MAX_UNDO_HOLD_SECS) return n;
+  } catch {
+    // localStorage unavailable
+  }
+  return DEFAULT_UNDO_HOLD_SECS;
+}
+
+export function setUndoHoldSecs(secs: number): void {
+  const clamped = Math.max(0, Math.min(MAX_UNDO_HOLD_SECS, Math.round(secs)));
+  try {
+    localStorage.setItem(UNDO_KEY, String(clamped));
+  } catch {
+    // localStorage unavailable
+  }
+}
+
+export function getAccentPref(): string {
+  try {
+    return localStorage.getItem(ACCENT_KEY) || DEFAULT_ACCENT;
+  } catch {
+    return DEFAULT_ACCENT;
+  }
+}
+
+export function setAccentPref(color: string): void {
+  try {
+    localStorage.setItem(ACCENT_KEY, color);
+  } catch {
+    // ignore
+  }
+  if (typeof document !== "undefined") {
+    document.documentElement.style.setProperty("--fill-selected", color);
+  }
+}
+
+export function getDensityPref(): ListDensity {
+  try {
+    return localStorage.getItem(DENSITY_KEY) === "compact" ? "compact" : "comfortable";
+  } catch {
+    return "comfortable";
+  }
+}
+
+export function setDensityPref(density: ListDensity): void {
+  try {
+    localStorage.setItem(DENSITY_KEY, density);
+  } catch {
+    // ignore
+  }
+  if (typeof document !== "undefined") {
+    document.documentElement.dataset.density = density;
+  }
+}
+
+export function getLocalePref(): AppLocale {
+  try {
+    const v = localStorage.getItem(LOCALE_KEY);
+    if (v === "system" || v === "en" || v === "es" || v === "fr" || v === "ar") {
+      return v;
+    }
+  } catch {
+    // ignore
+  }
+  return "en";
+}
+
+export function setLocalePref(loc: AppLocale): void {
+  try {
+    localStorage.setItem(LOCALE_KEY, loc);
+  } catch {
+    // ignore
+  }
+  setActiveLocale(loc);
+}
+
+export function getBackdropPref(): BackdropTint {
+  try {
+    const v = localStorage.getItem(BACKDROP_KEY);
+    if (v === "sunset" || v === "neutral" || v === "ocean" || v === "forest" || v === "amber") {
+      return v;
+    }
+  } catch {
+    // ignore
+  }
+  return "neutral";
+}
+
+export function setBackdropPref(tint: BackdropTint): void {
+  try {
+    localStorage.setItem(BACKDROP_KEY, tint);
+  } catch {
+    // ignore
+  }
+  if (typeof document !== "undefined") {
+    document.documentElement.dataset.backdrop = tint;
+  }
+}
+
+export function getNotificationsPref(): boolean {
+  try {
+    return localStorage.getItem(NOTIF_KEY) !== "false";
+  } catch {
+    return true;
+  }
+}
+
+export function setNotificationsPref(on: boolean): void {
+  try {
+    localStorage.setItem(NOTIF_KEY, on ? "true" : "false");
+  } catch {
+    // ignore
+  }
+}
+
+export function getMarkReadDelayMs(): number {
+  try {
+    const raw = localStorage.getItem(MARK_READ_DELAY_KEY);
+    if (raw === null) return 2000;
+    const n = Number(raw);
+    if (n === 0 || n === 2000 || n === -1) return n;
+  } catch {
+    // ignore
+  }
+  return 2000;
+}
+
+export function setMarkReadDelayMs(ms: number): void {
+  try {
+    localStorage.setItem(MARK_READ_DELAY_KEY, String(ms));
+  } catch {
+    // ignore
+  }
+}
+
+export function getMinimizeOnClosePref(): boolean {
+  try {
+    return localStorage.getItem(MINIMIZE_ON_CLOSE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function setMinimizeOnClosePref(on: boolean): void {
+  try {
+    localStorage.setItem(MINIMIZE_ON_CLOSE_KEY, on ? "true" : "false");
+  } catch {
+    // ignore
+  }
+}
+
+export function getReaderZoomPref(): number {
+  try {
+    const raw = Number(localStorage.getItem(READER_ZOOM_KEY));
+    if (Number.isFinite(raw) && raw >= 85 && raw <= 150) return raw;
+  } catch {
+    // ignore
+  }
+  return 100;
+}
+
+export function setReaderZoomPref(pct: number): void {
+  const clamped = Math.max(85, Math.min(150, Math.round(pct)));
+  try {
+    localStorage.setItem(READER_ZOOM_KEY, String(clamped));
+  } catch {
+    // ignore
+  }
+}
+
+export function hasAiEnabledPref(): boolean {
+  try {
+    return localStorage.getItem(AI_ENABLED_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+
+export function getAiEnabledPref(): boolean {
+  try {
+    return localStorage.getItem(AI_ENABLED_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function setAiEnabledPref(on: boolean): void {
+  try {
+    localStorage.setItem(AI_ENABLED_KEY, on ? "true" : "false");
+  } catch {
+    // ignore
+  }
+}
+
+export interface NamedSignature {
+  readonly id: string;
+  readonly name: string;
+  readonly text: string;
+  readonly isDefault: boolean;
+}
+
+const SIGNATURES_KEY = "lm-mail:signatures:v1";
+
+function readAllSignatures(): Record<string, NamedSignature[]> {
+  try {
+    const raw = localStorage.getItem(SIGNATURES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, NamedSignature[]>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function getNamedSignatures(accountId: string): readonly NamedSignature[] {
+  const all = readAllSignatures();
+  const list = all[accountId];
+  return Array.isArray(list) ? list : [];
+}
+
+export function saveNamedSignatures(accountId: string, list: readonly NamedSignature[]): void {
+  const all = readAllSignatures();
+  all[accountId] = [...list];
+  try {
+    localStorage.setItem(SIGNATURES_KEY, JSON.stringify(all));
+  } catch {
+    // ignore
+  }
+}
+
+export const DEFAULT_SIDEBAR_W = 220;
+export const DEFAULT_LIST_W = 320;
+const SIDEBAR_W_KEY = "lm-mail:sidebar-width";
+const LIST_W_KEY = "lm-mail:list-width";
+
+export function getPaneWidthsPref(): { sidebarW: number; listW: number } {
+  let sidebarW = DEFAULT_SIDEBAR_W;
+  let listW = DEFAULT_LIST_W;
+  try {
+    const sw = Number(localStorage.getItem(SIDEBAR_W_KEY));
+    if (Number.isFinite(sw) && sw >= 160 && sw <= 380) sidebarW = Math.round(sw);
+    const lw = Number(localStorage.getItem(LIST_W_KEY));
+    if (Number.isFinite(lw) && lw >= 220 && lw <= 540) listW = Math.round(lw);
+  } catch {
+    // ignore
+  }
+  return { sidebarW, listW };
+}
+
+export function setSidebarWidthPref(px: number): number {
+  const clamped = Math.max(160, Math.min(380, Math.round(px)));
+  try {
+    localStorage.setItem(SIDEBAR_W_KEY, String(clamped));
+  } catch {
+    // ignore
+  }
+  if (typeof document !== "undefined") {
+    document.documentElement.style.setProperty("--sidebar-width", `${clamped}px`);
+  }
+  return clamped;
+}
+
+export function setListWidthPref(px: number): number {
+  const clamped = Math.max(220, Math.min(540, Math.round(px)));
+  try {
+    localStorage.setItem(LIST_W_KEY, String(clamped));
+  } catch {
+    // ignore
+  }
+  if (typeof document !== "undefined") {
+    document.documentElement.style.setProperty("--list-width", `${clamped}px`);
+  }
+  return clamped;
+}
+
+export interface EmailTemplate {
+  readonly id: string;
+  readonly name: string;
+  readonly subject: string;
+  readonly body: string;
+}
+
+const TEMPLATES_KEY = "lm-mail:templates:v1";
+
+export function getEmailTemplatesPref(): EmailTemplate[] {
+  try {
+    const raw = localStorage.getItem(TEMPLATES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (t): t is EmailTemplate =>
+          t && typeof t.id === "string" && typeof t.name === "string" && typeof t.body === "string",
+      )
+      .map((t) => ({
+        id: t.id,
+        name: t.name,
+        subject: typeof t.subject === "string" ? t.subject : "",
+        body: t.body,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+export function saveEmailTemplatesPref(list: readonly EmailTemplate[]): void {
+  try {
+    localStorage.setItem(TEMPLATES_KEY, JSON.stringify(list));
+  } catch {
+    // ignore
+  }
+}
+
+export const ACCOUNT_PALETTE = [
+  "#28CD41",
+  "#3478F6",
+  "#AF52DE",
+  "#FF9500",
+  "#FF2D55",
+  "#30B0C7",
+] as const;
+
+export function getAccountColour(accountId: number): string {
+  const idx = Math.abs(Math.trunc(accountId)) % ACCOUNT_PALETTE.length;
+  return ACCOUNT_PALETTE[idx] ?? "#28CD41";
+}
+
+export interface CryptoPrefs {
+  readonly protocol: "pgp" | "smime";
+  readonly defaultKeyId: string;
+  readonly signByDefault: boolean;
+}
+
+const CRYPTO_PREFS_KEY = "lm-mail:crypto-prefs:v1";
+
+export function getCryptoPrefs(): CryptoPrefs {
+  try {
+    const raw = localStorage.getItem(CRYPTO_PREFS_KEY);
+    if (raw) {
+      const p = JSON.parse(raw) as Partial<CryptoPrefs>;
+      return {
+        protocol: p.protocol === "smime" ? "smime" : "pgp",
+        defaultKeyId: typeof p.defaultKeyId === "string" ? p.defaultKeyId : "",
+        signByDefault: Boolean(p.signByDefault),
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return { protocol: "pgp", defaultKeyId: "", signByDefault: false };
+}
+
+export function setCryptoPrefs(next: CryptoPrefs): void {
+  try {
+    localStorage.setItem(CRYPTO_PREFS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+}
+
+const MUTED_THREADS_KEY = "lm-mail:muted-threads:v1";
+
+export function getMutedThreads(): Set<number> {
+  try {
+    const raw = localStorage.getItem(MUTED_THREADS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((v): v is number => typeof v === "number" && Number.isFinite(v)));
+  } catch {
+    return new Set();
+  }
+}
+
+export function isThreadMuted(threadKey: number): boolean {
+  return getMutedThreads().has(threadKey);
+}
+
+export function setThreadMuted(threadKey: number, muted: boolean): Set<number> {
+  const next = getMutedThreads();
+  if (muted) next.add(threadKey);
+  else next.delete(threadKey);
+  try {
+    localStorage.setItem(MUTED_THREADS_KEY, JSON.stringify([...next]));
+  } catch {
+    // ignore
+  }
+  return next;
+}
+
+export function toggleThreadMuted(threadKey: number): Set<number> {
+  const next = getMutedThreads();
+  if (next.has(threadKey)) next.delete(threadKey);
+  else next.add(threadKey);
+  try {
+    localStorage.setItem(MUTED_THREADS_KEY, JSON.stringify([...next]));
+  } catch {
+    // ignore
+  }
+  return next;
+}
+
+export interface ContactGroup {
+  readonly id: string;
+  readonly name: string;
+  readonly contactIds: readonly number[];
+}
+
+const CONTACT_GROUPS_KEY = "lm-mail:contact-groups:v1";
+
+export function getContactGroups(): ContactGroup[] {
+  try {
+    const raw = localStorage.getItem(CONTACT_GROUPS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (g): g is { id: string; name: string; contactIds?: unknown } =>
+          Boolean(g) && typeof (g as { id?: unknown }).id === "string" && typeof (g as { name?: unknown }).name === "string",
+      )
+      .map((g) => ({
+        id: g.id,
+        name: g.name,
+        contactIds: Array.isArray(g.contactIds)
+          ? g.contactIds.filter((id): id is number => typeof id === "number" && Number.isFinite(id))
+          : [],
+      }));
+  } catch {
+    return [];
+  }
+}
+
+export function saveContactGroups(groups: readonly ContactGroup[]): void {
+  try {
+    localStorage.setItem(CONTACT_GROUPS_KEY, JSON.stringify(groups));
+  } catch {
+    // ignore
+  }
+}
+
+export interface AccountAlias {
+  readonly id: string;
+  readonly name: string;
+  readonly email: string;
+  readonly signatureId?: string;
+}
+
+const ALIASES_KEY = "lm-mail:aliases:v1";
+
+function readAllAliases(): Record<string, AccountAlias[]> {
+  try {
+    const raw = localStorage.getItem(ALIASES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, AccountAlias[]>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function getAccountAliases(accountId: string): AccountAlias[] {
+  const all = readAllAliases();
+  const list = all[accountId];
+  return Array.isArray(list) ? list : [];
+}
+
+export function saveAccountAliases(accountId: string, list: readonly AccountAlias[]): void {
+  const all = readAllAliases();
+  all[accountId] = [...list];
+  try {
+    localStorage.setItem(ALIASES_KEY, JSON.stringify(all));
+  } catch {
+    // ignore
+  }
+}
+
+const MDN_HANDLED_KEY = "lm-mail:mdn-handled:v1";
+
+export function isMdnHandled(messageId: number): boolean {
+  try {
+    const raw = localStorage.getItem(MDN_HANDLED_KEY);
+    if (!raw) return false;
+    const arr = JSON.parse(raw) as unknown;
+    return Array.isArray(arr) && arr.includes(messageId);
+  } catch {
+    return false;
+  }
+}
+
+export function markMdnHandled(messageId: number): void {
+  try {
+    const raw = localStorage.getItem(MDN_HANDLED_KEY);
+    const arr: number[] = raw ? ((JSON.parse(raw) as number[]) ?? []) : [];
+    if (!arr.includes(messageId)) {
+      arr.push(messageId);
+      localStorage.setItem(MDN_HANDLED_KEY, JSON.stringify(arr.slice(-500)));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export interface MailTag {
+  readonly id: string;
+  readonly name: string;
+  readonly colour: string;
+}
+
+export const TAG_COLOURS = [
+  "#3478F6",
+  "#28CD41",
+  "#FF9500",
+  "#AF52DE",
+  "#FF2D55",
+  "#30B0C7",
+] as const;
+
+const DEFAULT_TAGS: readonly MailTag[] = [
+  { id: "tag-work", name: "Work", colour: "#3478F6" },
+  { id: "tag-personal", name: "Personal", colour: "#28CD41" },
+  { id: "tag-receipts", name: "Receipts", colour: "#FF9500" },
+  { id: "tag-followup", name: "Follow-Up", colour: "#AF52DE" },
+];
+
+const TAGS_KEY = "lm-mail:tags:v1";
+const MSG_TAGS_KEY = "lm-mail:msg-tags:v1";
+
+export function getMailTags(): MailTag[] {
+  try {
+    const raw = localStorage.getItem(TAGS_KEY);
+    if (raw === null) return [...DEFAULT_TAGS];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [...DEFAULT_TAGS];
+    return parsed.filter(
+      (t): t is MailTag =>
+        Boolean(t) &&
+        typeof (t as MailTag).id === "string" &&
+        typeof (t as MailTag).name === "string" &&
+        typeof (t as MailTag).colour === "string",
+    );
+  } catch {
+    return [...DEFAULT_TAGS];
+  }
+}
+
+export function saveMailTags(tags: readonly MailTag[]): void {
+  try {
+    localStorage.setItem(TAGS_KEY, JSON.stringify(tags));
+  } catch {
+    // ignore
+  }
+}
+
+export function getMessageTagsMap(): Record<string, string[]> {
+  try {
+    const raw = localStorage.getItem(MSG_TAGS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, string[]>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveMessageTagsMap(map: Record<string, string[]>): void {
+  try {
+    localStorage.setItem(MSG_TAGS_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
+
+export function toggleMessageTag(messageId: number, tagId: string): Record<string, string[]> {
+  const map = getMessageTagsMap();
+  const key = String(messageId);
+  const cur = Array.isArray(map[key]) ? [...map[key]!] : [];
+  const idx = cur.indexOf(tagId);
+  if (idx >= 0) cur.splice(idx, 1);
+  else cur.push(tagId);
+  if (cur.length === 0) delete map[key];
+  else map[key] = cur;
+  saveMessageTagsMap(map);
+  return map;
+}
+
+export function removeTagFromAllMessages(tagId: string): Record<string, string[]> {
+  const map = getMessageTagsMap();
+  for (const key of Object.keys(map)) {
+    const next = (map[key] ?? []).filter((id) => id !== tagId);
+    if (next.length === 0) delete map[key];
+    else map[key] = next;
+  }
+  saveMessageTagsMap(map);
+  return map;
+}
+
+const SPELLCHECK_KEY = "lm-mail:compose-spellcheck";
+
+export function getSpellcheckPref(): boolean {
+  try {
+    return localStorage.getItem(SPELLCHECK_KEY) !== "false";
+  } catch {
+    return true;
+  }
+}
+
+export function setSpellcheckPref(on: boolean): void {
+  try {
+    localStorage.setItem(SPELLCHECK_KEY, on ? "true" : "false");
+  } catch {
+    // ignore
+  }
+}
+
+const CAL_SECONDARY_TZ_KEY = "lm-mail:cal-secondary-tz";
+
+export const COMMON_TIMEZONES: readonly string[] = [
+  "UTC",
+  "America/Los_Angeles",
+  "America/Denver",
+  "America/Chicago",
+  "America/New_York",
+  "Europe/London",
+  "Europe/Paris",
+  "Europe/Berlin",
+  "Asia/Dubai",
+  "Asia/Kolkata",
+  "Asia/Tokyo",
+  "Australia/Sydney",
+];
+
+export function getSecondaryTzPref(): string {
+  try {
+    return localStorage.getItem(CAL_SECONDARY_TZ_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function setSecondaryTzPref(tz: string): void {
+  try {
+    localStorage.setItem(CAL_SECONDARY_TZ_KEY, tz);
+  } catch {
+    // ignore
+  }
+}
+
+const AUTO_CHECK_UPDATES_KEY = "lm-mail:auto-check-updates";
+const AUTO_DOWNLOAD_UPDATES_KEY = "lm-mail:auto-download-updates";
+const SKIPPED_UPDATE_KEY = "lm-mail:skipped-update-version";
+const SHOW_AVATARS_KEY = "lm-mail:show-avatars";
+
+export function getAutoCheckUpdatesPref(): boolean {
+  try {
+    return localStorage.getItem(AUTO_CHECK_UPDATES_KEY) !== "false";
+  } catch {
+    return true;
+  }
+}
+
+export function setAutoCheckUpdatesPref(on: boolean): void {
+  try {
+    localStorage.setItem(AUTO_CHECK_UPDATES_KEY, on ? "true" : "false");
+  } catch {
+    // ignore
+  }
+}
+
+export function getAutoDownloadUpdatesPref(): boolean {
+  try {
+    return localStorage.getItem(AUTO_DOWNLOAD_UPDATES_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function setAutoDownloadUpdatesPref(on: boolean): void {
+  try {
+    localStorage.setItem(AUTO_DOWNLOAD_UPDATES_KEY, on ? "true" : "false");
+  } catch {
+    // ignore
+  }
+}
+
+export function getSkippedUpdateVersionPref(): string {
+  try {
+    return localStorage.getItem(SKIPPED_UPDATE_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function setSkippedUpdateVersionPref(ver: string): void {
+  try {
+    if (ver.trim()) localStorage.setItem(SKIPPED_UPDATE_KEY, ver.trim());
+    else localStorage.removeItem(SKIPPED_UPDATE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export function getShowAvatarsPref(): boolean {
+  try {
+    return localStorage.getItem(SHOW_AVATARS_KEY) !== "false";
+  } catch {
+    return true;
+  }
+}
+
+export function setShowAvatarsPref(on: boolean): void {
+  try {
+    localStorage.setItem(SHOW_AVATARS_KEY, on ? "true" : "false");
+  } catch {
+    // ignore
+  }
+}
+
+export interface AppPrefsSnapshot {
+  accent: string;
+  backdrop: BackdropTint;
+  density: ListDensity;
+  locale: AppLocale;
+  undoHoldSecs: number;
+  notifications: boolean;
+  markReadDelayMs: number;
+  minimizeOnClose: boolean;
+  readerZoom: number;
+  aiEnabled: boolean;
+  sidebarW: number;
+  listW: number;
+  signatures: Record<string, NamedSignature[]>;
+  templates: EmailTemplate[];
+  cryptoPrefs: CryptoPrefs;
+  mutedThreads: number[];
+  contactGroups: ContactGroup[];
+  aliases?: Record<string, AccountAlias[]>;
+  tags?: MailTag[];
+  messageTags?: Record<string, string[]>;
+  spellcheck?: boolean;
+  secondaryTz?: string;
+  autoCheckUpdates?: boolean;
+  autoDownloadUpdates?: boolean;
+  skippedUpdateVersion?: string;
+  showAvatars?: boolean;
+}
+
+export function exportAppPrefsSnapshot(): AppPrefsSnapshot {
+  const { sidebarW, listW } = getPaneWidthsPref();
+  return {
+    accent: getAccentPref(),
+    backdrop: getBackdropPref(),
+    density: getDensityPref(),
+    locale: getLocalePref(),
+    undoHoldSecs: getUndoHoldSecs(),
+    notifications: getNotificationsPref(),
+    markReadDelayMs: getMarkReadDelayMs(),
+    minimizeOnClose: getMinimizeOnClosePref(),
+    readerZoom: getReaderZoomPref(),
+    aiEnabled: getAiEnabledPref(),
+    sidebarW,
+    listW,
+    signatures: readAllSignatures(),
+    templates: getEmailTemplatesPref(),
+    cryptoPrefs: getCryptoPrefs(),
+    mutedThreads: [...getMutedThreads()],
+    contactGroups: getContactGroups(),
+    aliases: readAllAliases(),
+    tags: getMailTags(),
+    messageTags: getMessageTagsMap(),
+    spellcheck: getSpellcheckPref(),
+    secondaryTz: getSecondaryTzPref(),
+    autoCheckUpdates: getAutoCheckUpdatesPref(),
+    autoDownloadUpdates: getAutoDownloadUpdatesPref(),
+    skippedUpdateVersion: getSkippedUpdateVersionPref(),
+    showAvatars: getShowAvatarsPref(),
+  };
+}
+
+export function importAppPrefsSnapshot(snap: Partial<AppPrefsSnapshot>): void {
+  if (typeof snap.accent === "string" && snap.accent.trim()) setAccentPref(snap.accent);
+  if (
+    snap.backdrop === "neutral" ||
+    snap.backdrop === "sunset" ||
+    snap.backdrop === "ocean" ||
+    snap.backdrop === "forest" ||
+    snap.backdrop === "amber"
+  ) {
+    setBackdropPref(snap.backdrop);
+  }
+  if (snap.density === "compact" || snap.density === "comfortable") setDensityPref(snap.density);
+  if (
+    snap.locale === "system" ||
+    snap.locale === "en" ||
+    snap.locale === "es" ||
+    snap.locale === "fr" ||
+    snap.locale === "ar"
+  ) {
+    setLocalePref(snap.locale);
+  }
+  if (typeof snap.undoHoldSecs === "number" && Number.isFinite(snap.undoHoldSecs)) {
+    setUndoHoldSecs(snap.undoHoldSecs);
+  }
+  if (typeof snap.notifications === "boolean") setNotificationsPref(snap.notifications);
+  if (snap.markReadDelayMs === 0 || snap.markReadDelayMs === 2000 || snap.markReadDelayMs === -1) {
+    setMarkReadDelayMs(snap.markReadDelayMs);
+  }
+  if (typeof snap.minimizeOnClose === "boolean") setMinimizeOnClosePref(snap.minimizeOnClose);
+  if (typeof snap.readerZoom === "number" && Number.isFinite(snap.readerZoom)) {
+    setReaderZoomPref(snap.readerZoom);
+  }
+  if (typeof snap.aiEnabled === "boolean") setAiEnabledPref(snap.aiEnabled);
+  if (typeof snap.sidebarW === "number" && Number.isFinite(snap.sidebarW)) {
+    setSidebarWidthPref(snap.sidebarW);
+  }
+  if (typeof snap.listW === "number" && Number.isFinite(snap.listW)) {
+    setListWidthPref(snap.listW);
+  }
+  if (snap.signatures && typeof snap.signatures === "object") {
+    try {
+      localStorage.setItem(SIGNATURES_KEY, JSON.stringify(snap.signatures));
+    } catch {
+      // ignore
+    }
+  }
+  if (Array.isArray(snap.templates)) saveEmailTemplatesPref(snap.templates);
+  if (snap.cryptoPrefs && typeof snap.cryptoPrefs === "object") {
+    setCryptoPrefs({
+      protocol: snap.cryptoPrefs.protocol === "smime" ? "smime" : "pgp",
+      defaultKeyId:
+        typeof snap.cryptoPrefs.defaultKeyId === "string" ? snap.cryptoPrefs.defaultKeyId : "",
+      signByDefault: Boolean(snap.cryptoPrefs.signByDefault),
+    });
+  }
+  if (Array.isArray(snap.mutedThreads)) {
+    const clean = snap.mutedThreads.filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+    try {
+      localStorage.setItem(MUTED_THREADS_KEY, JSON.stringify(clean));
+    } catch {
+      // ignore
+    }
+  }
+  if (Array.isArray(snap.contactGroups)) {
+    saveContactGroups(snap.contactGroups);
+  }
+  if (snap.aliases && typeof snap.aliases === "object") {
+    try {
+      localStorage.setItem(ALIASES_KEY, JSON.stringify(snap.aliases));
+    } catch {
+      // ignore
+    }
+  }
+  if (Array.isArray(snap.tags)) saveMailTags(snap.tags);
+  if (snap.messageTags && typeof snap.messageTags === "object") {
+    saveMessageTagsMap(snap.messageTags);
+  }
+  if (typeof snap.spellcheck === "boolean") setSpellcheckPref(snap.spellcheck);
+  if (typeof snap.secondaryTz === "string") setSecondaryTzPref(snap.secondaryTz);
+  if (typeof snap.autoCheckUpdates === "boolean") setAutoCheckUpdatesPref(snap.autoCheckUpdates);
+  if (typeof snap.autoDownloadUpdates === "boolean") setAutoDownloadUpdatesPref(snap.autoDownloadUpdates);
+  if (typeof snap.skippedUpdateVersion === "string") setSkippedUpdateVersionPref(snap.skippedUpdateVersion);
+  if (typeof snap.showAvatars === "boolean") setShowAvatarsPref(snap.showAvatars);
+  applyAppearancePrefs();
+}
+
+export function applyAppearancePrefs(): void {
+  setAccentPref(getAccentPref());
+  setDensityPref(getDensityPref());
+  setBackdropPref(getBackdropPref());
+  setActiveLocale(getLocalePref());
+  const { sidebarW, listW } = getPaneWidthsPref();
+  if (typeof document !== "undefined") {
+    document.documentElement.style.setProperty("--sidebar-width", `${sidebarW}px`);
+    document.documentElement.style.setProperty("--list-width", `${listW}px`);
+  }
+}

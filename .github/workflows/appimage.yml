@@ -1,0 +1,621 @@
+name: Build & Release
+
+# Builds the AppImage on the glibc 2.35 baseline and launch-tests it across the
+# full support matrix (docs/11-packaging-appimage.md §9).
+
+# `push` is limited to main and v* tags deliberately. A feature branch with an
+# open PR matches both `push` and `pull_request`, which would run this whole
+# workflow twice per commit.
+on:
+  push:
+    branches: [main]
+    tags:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: appimage-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build AppImage (Ubuntu 22.04 base)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: Vendor build tools
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash packaging/fetch-tools.sh
+
+      - name: Build base image
+        run: |
+          # ca-bundle.crt is a proxy-trust hook; empty here so the layer no-ops.
+          : > packaging/ca-bundle.crt
+          docker build \
+            -f packaging/Dockerfile.build-base \
+            -t lm-mail/build-base:22.04 \
+            packaging/
+
+      - name: Build AppImage
+        run: |
+          # GITHUB_ACTIONS is forwarded so the build's self-guard can tell a CI
+          # runner from a developer machine.
+          mkdir -p ~/.cargo/registry ~/.cargo/git
+          docker run --rm -v "$PWD:/work" -w /work \
+            -v "$HOME/.cargo/registry:/root/.cargo/registry" \
+            -v "$HOME/.cargo/git:/root/.cargo/git" \
+            -e GITHUB_ACTIONS="$GITHUB_ACTIONS" \
+            lm-mail/build-base:22.04 bash packaging/build-appimage.sh
+          sudo chown -R "$(id -u):$(id -g)" \
+            ~/.cargo target dist apps/ui-next/node_modules apps/ui-next/dist crates/lm-app/gen \
+            2>/dev/null || true
+
+      - name: Check size budget
+        run: |
+          # NFR-9: <=120 MB compressed, excluding model weights.
+          bytes=$(stat -c%s dist/Amalgative-Mail-*.AppImage)
+          mb=$((bytes / 1024 / 1024))
+          echo "AppImage size: ${mb} MB"
+          if [ "$mb" -gt 120 ]; then
+            echo "::error::AppImage is ${mb} MB, over the 120 MB budget (NFR-9)"
+            exit 1
+          fi
+          echo "size_mb=$mb" >> "$GITHUB_ENV"
+
+      - name: Validate legal, desktop metadata, and tripwires
+        run: |
+          bash packaging/check-legal.sh
+          bash packaging/tripwires.sh
+          docker run --rm -v "$PWD:/work" -w /work lm-mail/build-base:22.04 bash -c '
+            desktop-file-validate packaging/amalgative-mail.desktop'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appimage-x86_64
+          path: |
+            dist/*.AppImage
+            dist/*.zsync
+            dist/SHA256SUMS*
+            dist/.provenance
+          include-hidden-files: true
+          retention-days: 14
+
+  build-aarch64:
+    name: Build AppImage (aarch64)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-aarch64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-aarch64-
+
+      - name: Vendor aarch64 tools
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ARCH=aarch64 bash packaging/fetch-tools.sh
+
+      - name: Build aarch64 base image & package
+        run: |
+          : > packaging/ca-bundle.crt
+          docker build \
+            --build-arg NODE_ARCH=arm64 \
+            --build-arg APPIMAGE_ARCH=aarch64 \
+            -f packaging/Dockerfile.build-base \
+            -t lm-mail/build-base:22.04 \
+            packaging/
+          mkdir -p ~/.cargo/registry ~/.cargo/git
+          docker run --rm -v "$PWD:/work" -w /work \
+            -v "$HOME/.cargo/registry:/root/.cargo/registry" \
+            -v "$HOME/.cargo/git:/root/.cargo/git" \
+            -e GITHUB_ACTIONS="$GITHUB_ACTIONS" -e ARCH=aarch64 \
+            lm-mail/build-base:22.04 bash packaging/build-appimage.sh
+          sudo chown -R "$(id -u):$(id -g)" \
+            ~/.cargo target dist apps/ui-next/node_modules apps/ui-next/dist crates/lm-app/gen \
+            2>/dev/null || true
+
+      - name: Check size budget
+        run: |
+          bytes=$(stat -c%s dist/Amalgative-Mail-*.AppImage)
+          mb=$((bytes / 1024 / 1024))
+          echo "AppImage (aarch64) size: ${mb} MB"
+          if [ "$mb" -gt 120 ]; then
+            echo "::error::aarch64 AppImage is ${mb} MB, over the 120 MB budget (NFR-9)"
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appimage-aarch64
+          path: |
+            dist/*.AppImage
+            dist/*.zsync
+            dist/SHA256SUMS*
+            dist/.provenance
+          include-hidden-files: true
+          retention-days: 14
+
+  matrix:
+    name: Launch test — ${{ matrix.image }}
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: "ubuntu:22.04",            pm: apt }
+          - { image: "ubuntu:24.04",            pm: apt }
+          - { image: "debian:12",               pm: apt }
+          - { image: "debian:13",               pm: apt }
+          - { image: "fedora:41",               pm: dnf }
+          - { image: "fedora:42",               pm: dnf }
+          - { image: "archlinux:latest",        pm: pacman }
+          - { image: "opensuse/tumbleweed",     pm: zypper }
+          - { image: "linuxmintd/mint22-amd64", pm: apt }
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: appimage-x86_64
+          path: dist
+
+      - name: Launch test
+        run: |
+          chmod +x dist/*.AppImage
+          MATRIX="${{ matrix.image }}|${{ matrix.pm }}" \
+            bash packaging/test-matrix.sh
+
+      - name: Upload result log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: matrix-log-${{ strategy.job-index }}
+          path: dist/matrix-results/
+          retention-days: 14
+
+  lint:
+    name: Lint and dependency policy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-lint-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-lint-${{ runner.os }}-
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.90.0"
+          components: rustfmt, clippy
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/ui-next/package-lock.json
+
+      - name: Build frontend
+        working-directory: apps/ui-next
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Install system deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libicu-dev
+
+      - name: Verify command registry and legal checks
+        run: |
+          bash packaging/command-registry.sh
+          bash packaging/check-legal.sh
+
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+
+      # Installed from the release tarball rather than via cargo-deny-action, so
+      # the version is pinned here and visible.
+      - name: Install cargo-deny
+        env:
+          CARGO_DENY_VERSION: "0.20.2"
+        run: |
+          curl -fsSL "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
+            | tar -xz --strip-components=1 -C /usr/local/bin \
+                "cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl/cargo-deny"
+          cargo-deny --version
+
+      - run: cargo deny check
+
+  package-x86_64:
+    name: Build native packages (x86_64)
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: appimage-x86_64
+          path: dist
+
+      - name: Install packaging tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends rpm zstd flatpak flatpak-builder
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub org.gnome.Platform//47 org.gnome.Sdk//47
+
+      - name: Build .deb, .rpm, .pkg.tar.zst, and .flatpak
+        run: |
+          APPIMAGE=$(ls dist/Amalgative-Mail-*-x86_64.AppImage | head -n 1)
+          VER=$(basename "$APPIMAGE" | sed -E 's/^Amalgative-Mail-(.+)-x86_64\.AppImage$/\1/')
+          chmod +x "$APPIMAGE"
+          bash packaging/build-deb.sh "$APPIMAGE" "$VER" amd64
+          bash packaging/build-rpm.sh "$APPIMAGE" "$VER" x86_64
+          bash packaging/build-arch.sh "$APPIMAGE" "$VER" x86_64
+          bash packaging/build-flatpak.sh "$APPIMAGE" "$VER" x86_64
+
+      - name: Smoke-test packages
+        run: |
+          DEB=$(ls dist/Amalgative-Mail-*-amd64.deb | head -n 1)
+          RPM=$(ls dist/Amalgative-Mail-*-x86_64.rpm | head -n 1)
+          ARCHPKG=$(ls dist/amalgative-mail-*-x86_64.pkg.tar.zst | head -n 1)
+          FP=$(ls dist/Amalgative-Mail-*-x86_64.flatpak | head -n 1)
+          dpkg-deb --info "$DEB"
+          docker run --rm -v "$PWD/dist:/dist:ro" ubuntu:24.04 bash -c '
+            set -e
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "/dist/'"$(basename "$DEB")"'"
+            test -x /usr/bin/amalgative-mail
+            test -x /opt/amalgative-mail/usr/bin/lm-mail
+            ls -la /usr/share/applications/amalgative-mail.desktop
+          '
+          rpm -qip "$RPM"
+          docker run --rm -v "$PWD/dist:/dist:ro" fedora:41 bash -c '
+            set -e
+            dnf install -y -q "/dist/'"$(basename "$RPM")"'"
+            test -x /usr/bin/amalgative-mail
+            test -x /opt/amalgative-mail/usr/bin/lm-mail
+          '
+          tar --zstd -tf "$ARCHPKG" | grep -q '^\.PKGINFO$'
+          tar --zstd -tf "$ARCHPKG" | grep -q '^usr/bin/amalgative-mail$'
+          test -s "$FP"
+          ls -lh "$DEB" "$RPM" "$ARCHPKG" "$FP"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-x86_64
+          path: |
+            dist/*.deb
+            dist/*.rpm
+            dist/*.pkg.tar.zst
+            dist/*.flatpak
+          retention-days: 14
+
+  package-aarch64:
+    name: Build native packages (aarch64)
+    needs: build-aarch64
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: appimage-aarch64
+          path: dist
+
+      - name: Install packaging tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends rpm zstd flatpak flatpak-builder
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub org.gnome.Platform//47 org.gnome.Sdk//47
+
+      - name: Build .deb, .rpm, .pkg.tar.zst, and .flatpak (aarch64)
+        run: |
+          APPIMAGE=$(ls dist/Amalgative-Mail-*-aarch64.AppImage | head -n 1)
+          VER=$(basename "$APPIMAGE" | sed -E 's/^Amalgative-Mail-(.+)-aarch64\.AppImage$/\1/')
+          chmod +x "$APPIMAGE"
+          bash packaging/build-deb.sh "$APPIMAGE" "$VER" arm64
+          bash packaging/build-rpm.sh "$APPIMAGE" "$VER" aarch64
+          bash packaging/build-arch.sh "$APPIMAGE" "$VER" aarch64
+          bash packaging/build-flatpak.sh "$APPIMAGE" "$VER" aarch64
+
+      - name: Smoke-test packages (aarch64)
+        run: |
+          DEB=$(ls dist/Amalgative-Mail-*-arm64.deb | head -n 1)
+          RPM=$(ls dist/Amalgative-Mail-*-aarch64.rpm | head -n 1)
+          ARCHPKG=$(ls dist/amalgative-mail-*-aarch64.pkg.tar.zst | head -n 1)
+          FP=$(ls dist/Amalgative-Mail-*-aarch64.flatpak | head -n 1)
+          dpkg-deb --info "$DEB"
+          rpm -qip "$RPM"
+          tar --zstd -tf "$ARCHPKG" | grep -q '^\.PKGINFO$'
+          tar --zstd -tf "$ARCHPKG" | grep -q '^usr/bin/amalgative-mail$'
+          test -s "$FP"
+          ls -lh "$DEB" "$RPM" "$ARCHPKG" "$FP"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-aarch64
+          path: |
+            dist/*.deb
+            dist/*.rpm
+            dist/*.pkg.tar.zst
+            dist/*.flatpak
+          retention-days: 14
+
+  build-macos:
+    name: Build macOS (${{ matrix.arch }})
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, arch: aarch64 }
+          - { target: x86_64-apple-darwin,  arch: x64 }
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-macos-${{ matrix.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-macos-${{ matrix.arch }}-
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.90.0"
+          targets: ${{ matrix.target }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/ui-next/package-lock.json
+
+      - name: Build frontend
+        working-directory: apps/ui-next
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Build macOS .dmg
+        working-directory: crates/lm-app
+        run: |
+          unset APPLE_SIGNING_IDENTITY
+          npx --yes @tauri-apps/cli@2 build --target "${{ matrix.target }}" --bundles dmg
+
+      - name: Stage macOS artifact
+        run: |
+          VER=$(node -p "require('./crates/lm-app/tauri.conf.json').version")
+          mkdir -p dist
+          DMG=$(find target crates/lm-app/target -type f -name '*.dmg' 2>/dev/null | head -n 1)
+          test -n "$DMG"
+          cp "$DMG" "dist/Amalgative-Mail-${VER}-macos-${{ matrix.arch }}.dmg"
+          ls -lh "dist/Amalgative-Mail-${VER}-macos-${{ matrix.arch }}.dmg"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: dist/*.dmg
+          retention-days: 14
+
+  build-windows:
+    name: Build Windows (x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-windows-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-windows-
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.90.0"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/ui-next/package-lock.json
+
+      - name: Build frontend
+        working-directory: apps/ui-next
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Build Windows installers (.exe & .msi)
+        working-directory: crates/lm-app
+        run: npx --yes @tauri-apps/cli@2 build --bundles nsis,msi
+
+      - name: Stage Windows artifacts
+        shell: pwsh
+        run: |
+          $ver = (Get-Content crates/lm-app/tauri.conf.json -Raw | ConvertFrom-Json).version
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $exe = Get-ChildItem -Path target,crates/lm-app/target -Recurse -Filter "*.exe" -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match 'bundle\\nsis' } | Select-Object -First 1
+          $msi = Get-ChildItem -Path target,crates/lm-app/target -Recurse -Filter "*.msi" -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match 'bundle\\msi' } | Select-Object -First 1
+          if (-not $exe) { throw "NSIS .exe installer not found" }
+          if (-not $msi) { throw "MSI installer not found" }
+          Copy-Item $exe.FullName "dist/Amalgative-Mail-$ver-windows-x64-setup.exe"
+          Copy-Item $msi.FullName "dist/Amalgative-Mail-$ver-windows-x64.msi"
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: |
+            dist/*.exe
+            dist/*.msi
+          retention-days: 14
+
+  release:
+    name: Publish GitHub Release
+    needs: [build, build-aarch64, package-x86_64, package-aarch64, build-macos, build-windows, matrix, lint]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: appimage-x86_64
+          path: release-assets
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: appimage-aarch64
+          path: release-assets
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages-x86_64
+          path: release-assets
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages-aarch64
+          path: release-assets
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-aarch64
+          path: release-assets
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-x64
+          path: release-assets
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-x64
+          path: release-assets
+
+      - name: Generate combined checksums
+        working-directory: release-assets
+        run: |
+          sha256sum \
+            Amalgative-Mail-*.AppImage \
+            Amalgative-Mail-*.AppImage.zsync \
+            Amalgative-Mail-*.deb \
+            Amalgative-Mail-*.rpm \
+            Amalgative-Mail-*.flatpak \
+            amalgative-mail-*.pkg.tar.zst \
+            Amalgative-Mail-*.dmg \
+            Amalgative-Mail-*.exe \
+            Amalgative-Mail-*.msi \
+            > SHA256SUMS
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}"
+          cat > /tmp/release-notes.md <<EOF
+          ### Downloads
+
+          | Platform / Format | Primary | Alternate / Arch | Notes |
+          | --- | --- | --- | --- |
+          | **Linux AppImage** | [\`Amalgative-Mail-${VER}-x86_64.AppImage\`](${BASE}/Amalgative-Mail-${VER}-x86_64.AppImage) | [\`Amalgative-Mail-${VER}-aarch64.AppImage\`](${BASE}/Amalgative-Mail-${VER}-aarch64.AppImage) | Portable single-file binary (recommended for most Linux users) |
+          | **Debian / Ubuntu (\`.deb\`)** | [\`Amalgative-Mail-${VER}-amd64.deb\`](${BASE}/Amalgative-Mail-${VER}-amd64.deb) | [\`Amalgative-Mail-${VER}-arm64.deb\`](${BASE}/Amalgative-Mail-${VER}-arm64.deb) | No FUSE required (\`sudo apt install ./Amalgative-Mail-*.deb\`) |
+          | **Fedora / RHEL / openSUSE (\`.rpm\`)** | [\`Amalgative-Mail-${VER}-x86_64.rpm\`](${BASE}/Amalgative-Mail-${VER}-x86_64.rpm) | [\`Amalgative-Mail-${VER}-aarch64.rpm\`](${BASE}/Amalgative-Mail-${VER}-aarch64.rpm) | No FUSE required (\`sudo dnf install ./Amalgative-Mail-*.rpm\`) |
+          | **Flatpak (\`.flatpak\`)** | [\`Amalgative-Mail-${VER}-x86_64.flatpak\`](${BASE}/Amalgative-Mail-${VER}-x86_64.flatpak) | [\`Amalgative-Mail-${VER}-aarch64.flatpak\`](${BASE}/Amalgative-Mail-${VER}-aarch64.flatpak) | Sandboxed bundle (\`flatpak install --user ./Amalgative-Mail-*.flatpak\`) |
+          | **Arch Linux (\`.pkg.tar.zst\`)** | [\`amalgative-mail-${VER}-1-x86_64.pkg.tar.zst\`](${BASE}/amalgative-mail-${VER}-1-x86_64.pkg.tar.zst) | [\`amalgative-mail-${VER}-1-aarch64.pkg.tar.zst\`](${BASE}/amalgative-mail-${VER}-1-aarch64.pkg.tar.zst) | No FUSE required (\`sudo pacman -U ./amalgative-mail-*.pkg.tar.zst\`) |
+          | **macOS (\`.dmg\`)** | [\`Amalgative-Mail-${VER}-macos-aarch64.dmg\`](${BASE}/Amalgative-Mail-${VER}-macos-aarch64.dmg) | [\`Amalgative-Mail-${VER}-macos-x64.dmg\`](${BASE}/Amalgative-Mail-${VER}-macos-x64.dmg) | Apple Silicon (M1–M4) & Intel (unsigned; right-click → Open or \`xattr -cr\`) |
+          | **Windows (x64)** | [\`Amalgative-Mail-${VER}-windows-x64-setup.exe\`](${BASE}/Amalgative-Mail-${VER}-windows-x64-setup.exe) | [\`Amalgative-Mail-${VER}-windows-x64.msi\`](${BASE}/Amalgative-Mail-${VER}-windows-x64.msi) | NSIS installer & MSI package |
+          | Checksums | [\`SHA256SUMS\`](${BASE}/SHA256SUMS) | — | SHA-256 verification for all artifacts |
+
+          EOF
+          gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+            -f "tag_name=${GITHUB_REF_NAME}" -q '.body' >> /tmp/release-notes.md || true
+          gh release create "${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "Amalgative Mail ${GITHUB_REF_NAME}" \
+            --notes-file /tmp/release-notes.md \
+            release-assets/Amalgative-Mail-*-x86_64.AppImage \
+            release-assets/Amalgative-Mail-*-aarch64.AppImage \
+            release-assets/Amalgative-Mail-*.AppImage.zsync \
+            release-assets/Amalgative-Mail-*.deb \
+            release-assets/Amalgative-Mail-*.rpm \
+            release-assets/Amalgative-Mail-*.flatpak \
+            release-assets/amalgative-mail-*.pkg.tar.zst \
+            release-assets/Amalgative-Mail-*.dmg \
+            release-assets/Amalgative-Mail-*.exe \
+            release-assets/Amalgative-Mail-*.msi \
+            release-assets/SHA256SUMS
+
+      - name: Publish APT & RPM repositories to GitHub Pages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends dpkg-dev createrepo-c rpm gnupg
+          if [ -n "${GPG_PRIVATE_KEY:-}" ]; then
+            export GNUPGHOME="$(mktemp -d)"
+            chmod 700 "$GNUPGHOME"
+            trap 'rm -rf "$GNUPGHOME"' EXIT
+            printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
+          fi
+          bash packaging/build-repo-site.sh release-assets repo-site "${VER}" "${GITHUB_REPOSITORY}"
+          cd repo-site
+          git init -b gh-pages
+          git config user.name "amalgative-luke"
+          git config user.email "luke.r@amalgative.com"
+          touch .nojekyll
+          git add -A
+          git commit -m "Publish APT & RPM package repo for ${GITHUB_REF_NAME}"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" gh-pages
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/pages" \
+            -f build_type=legacy \
+            -f "source[branch]=gh-pages" \
+            -f "source[path]=/" || true

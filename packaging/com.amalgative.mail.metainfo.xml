@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.amalgative.mail</id>
+  <name>Amalgative Mail</name>
+  <summary>Fast, private email, calendar, and contacts client</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <developer id="com.amalgative">
+    <name>Amalgative</name>
+  </developer>
+  <description>
+    <p>
+      Amalgative Mail is a fast, local-first desktop email, calendar, and contacts client
+      for Linux, macOS, and Windows. It stores your mail, schedules, and contacts locally
+      in SQLite, works offline by default, and includes optional AI assistance and
+      user-approved automations.
+    </p>
+  </description>
+  <launchable type="desktop-id">amalgative-mail.desktop</launchable>
+  <categories>
+    <category>Network</category>
+    <category>Email</category>
+    <category>Calendar</category>
+  </categories>
+  <provides>
+    <binary>lm-mail</binary>
+  </provides>
+  <content_rating type="oars-1.1" />
+  <url type="homepage">https://github.com/amalgative/Mail</url>
+  <url type="bugtracker">https://github.com/amalgative/Mail/issues</url>
+
+  <releases>
+    <release version="0.2.17" date="2026-12-19">
+      <description>
+        <p>Rebrand to Amalgative Mail with the new Compact Orange Amalgative M/A icon (PNG, ICO, ICNS), cross-platform macOS (Apple Silicon &amp; Intel .dmg) and Windows (NSIS .exe &amp; .msi) builds, macOS Keychain and Windows DPAPI credential storage, fresh amalgative/Mail repository, and GPG-signed APT/RPM repositories.</p>
+      </description>
+    </release>
+    <release version="0.2.16" date="2026-12-19">
+      <description>
+        <p>Seamless auto-updater with launch checks, background download option, in-app Update &amp; Restart banner, safe atomic AppImage replacement, automatic desktop/autostart entry rewrite, post-boot cleanup of old AppImages, and package-manager detection; GPG-signed APT &amp; RPM GitHub Pages repositories; RFC 8058 one-click unsubscribe, Blocked Senders manager, and automatic archiving of muted thread replies; keyboard-first Quick-Move (V) and Quick-Tag (L) popovers plus frameless pop-out message windows; and local contact photos, deterministic coloured sender avatars, and meeting RSVP status badges.</p>
+      </description>
+    </release>
+  </releases>
+</component>

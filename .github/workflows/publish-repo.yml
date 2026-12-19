@@ -1,0 +1,58 @@
+name: Publish APT & RPM Repo
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v0.2.17)"
+        required: true
+        type: string
+
+jobs:
+  publish-repo:
+    name: Build & publish signed APT/RPM repo
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download release .deb and .rpm assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          mkdir -p release-assets
+          gh release download "$TAG" \
+            --repo "${GITHUB_REPOSITORY}" \
+            -p 'Amalgative-Mail-*.deb' \
+            -p 'Amalgative-Mail-*.rpm' \
+            -D release-assets
+          ls -lh release-assets
+
+      - name: Sign & publish repositories to gh-pages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          VER="${TAG#v}"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends dpkg-dev createrepo-c rpm gnupg
+          if [ -n "${GPG_PRIVATE_KEY:-}" ]; then
+            export GNUPGHOME="$(mktemp -d)"
+            chmod 700 "$GNUPGHOME"
+            trap 'rm -rf "$GNUPGHOME"' EXIT
+            printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
+          fi
+          bash packaging/build-repo-site.sh release-assets repo-site "${VER}" "${GITHUB_REPOSITORY}"
+          cd repo-site
+          git init -b gh-pages
+          git config user.name "amalgative-luke"
+          git config user.email "luke.r@amalgative.com"
+          touch .nojekyll
+          git add -A
+          git commit -m "Publish signed APT & RPM package repo for ${TAG}"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" gh-pages

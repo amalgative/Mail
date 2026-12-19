@@ -1,0 +1,183 @@
+/* Design tokens — 03 §2.1 verbatim, and §2.2 as ratios.
+   Sizes are rem against a 16px base: the proportions are the design, the
+   absolute size belongs to the user (§15 text scaling). */
+
+:root {
+  --bg-window: #F2F2F4;
+  --bg-content: rgba(255, 255, 255, 0.92);
+  --bg-list: rgba(250, 248, 250, 0.88);
+  --bg-sidebar: rgba(242, 238, 242, 0.68);
+  --bg-chrome: rgba(244, 240, 243, 0.78);
+  --bg-raised: #FFFFFF;
+  --sidebar-blur: blur(30px) saturate(180%);
+  --fill-selected: #28CD41;
+  --fill-selected-inactive: #D4D4D6;
+  --fill-hover: rgba(0, 0, 0, 0.045);
+  --text-primary: #000000;
+  --text-secondary: rgba(0, 0, 0, 0.55);
+  --text-tertiary: rgba(0, 0, 0, 0.30);
+  --separator: rgba(0, 0, 0, 0.10);
+  --shadow-sheet: 0 18px 50px rgba(0, 0, 0, 0.28);
+  --radius-selection: 6px;
+  --radius-popover: 10px;
+  --sidebar-width: 220px;
+  --list-width: 320px;
+  --motion-fast: 120ms;
+  --motion-medium: 200ms;
+}
+
+/* Pre-JS default so the first paint is not a flash of the wrong theme. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) { color-scheme: dark; }
+}
+
+:root[data-theme="dark"], :root:not([data-theme]) {
+  color-scheme: dark;
+  --bg-window: #242426;
+  --bg-content: rgba(31, 29, 34, 0.92);
+  --bg-list: rgba(33, 31, 36, 0.88);
+  --bg-sidebar: rgba(38, 35, 40, 0.70);
+  --bg-chrome: rgba(44, 40, 45, 0.78);
+  --bg-raised: #2C2A2F;
+  --fill-selected-inactive: #3A3A3C;
+  --fill-hover: rgba(255, 255, 255, 0.06);
+  --text-primary: #FFFFFF;
+  --text-secondary: rgba(255, 255, 255, 0.55);
+  --text-tertiary: rgba(255, 255, 255, 0.30);
+  --separator: rgba(255, 255, 255, 0.10);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg-window: #F2F2F4;
+  --bg-content: rgba(255, 255, 255, 0.92);
+  --bg-list: rgba(250, 248, 250, 0.88);
+  --bg-sidebar: rgba(242, 238, 242, 0.68);
+  --bg-chrome: rgba(244, 240, 243, 0.78);
+  --bg-raised: #FFFFFF;
+  --fill-selected-inactive: #D4D4D6;
+  --fill-hover: rgba(0, 0, 0, 0.045);
+  --text-primary: #000000;
+  --text-secondary: rgba(0, 0, 0, 0.55);
+  --text-tertiary: rgba(0, 0, 0, 0.30);
+  --separator: rgba(0, 0, 0, 0.10);
+}
+
+:root[data-backdrop="neutral"][data-theme="dark"],
+:root[data-backdrop="neutral"]:not([data-theme]),
+:root:not([data-backdrop])[data-theme="dark"],
+:root:not([data-backdrop]):not([data-theme]) {
+  --bg-chrome: #2C2C2E;
+  --bg-sidebar: #262628;
+  --bg-list: #222224;
+  --bg-content: #202022;
+  --bg-raised: #2C2C2E;
+}
+:root[data-backdrop="neutral"][data-theme="light"],
+:root:not([data-backdrop])[data-theme="light"] {
+  --bg-chrome: #EFEFF1;
+  --bg-sidebar: #EBEBED;
+  --bg-list: #F7F7F9;
+  --bg-content: #FFFFFF;
+  --bg-raised: #FFFFFF;
+}
+
+/* OLED: true #000 so the pixel is switched off, #E8E8EA rather than pure white
+   to avoid halation, separators lifted to 0.16 because low-alpha whites band
+   against true black, and translucency DROPPED not reduced — blurring a
+   backdrop into black yields black, so the blur pass is pure cost (§2.1). */
+:root[data-theme="oled"] {
+  color-scheme: dark;
+  --bg-window: #000000;
+  --bg-content: #000000;
+  --bg-list: #000000;
+  --bg-sidebar: #000000;
+  --bg-chrome: #000000;
+  --bg-raised: #0E0E10;
+  --sidebar-blur: none;
+  --fill-selected: #30D158;
+  --fill-selected-inactive: #1C1C1E;
+  --fill-hover: rgba(255, 255, 255, 0.08);
+  --text-primary: #E8E8EA;
+  --text-secondary: rgba(232, 232, 234, 0.60);
+  --text-tertiary: rgba(232, 232, 234, 0.36);
+  --separator: rgba(255, 255, 255, 0.16);
+}
+
+/* §15 high contrast: materials go solid. Vibrancy is a contrast hazard, so
+   translucency is removed rather than reduced — and this is deliberately NOT
+   the OLED set, which optimises for switching pixels off rather than for
+   legibility, and disagrees about text luminance. */
+@media (prefers-contrast: more) {
+  :root, :root[data-theme="light"], :root[data-backdrop][data-theme="light"] {
+    --bg-sidebar: #FFFFFF; --bg-chrome: #FFFFFF; --bg-list: #FFFFFF; --bg-content: #FFFFFF; --sidebar-blur: none;
+    --fill-selected: #0B47B8; --fill-hover: rgba(0,0,0,.12);
+    --text-secondary: #1A1A1A; --text-tertiary: #333333;
+    --separator: rgba(0,0,0,.55);
+  }
+  :root[data-theme="dark"], :root[data-theme="oled"], :root[data-backdrop][data-theme="dark"] {
+    --bg-sidebar: #000000; --bg-chrome: #000000; --bg-list: #000000; --bg-content: #000000; --sidebar-blur: none;
+    --fill-selected: #7AB0FF; --fill-hover: rgba(255,255,255,.20);
+    --text-primary: #FFFFFF; --text-secondary: #EDEDED; --text-tertiary: #D5D5D5;
+    --separator: rgba(255,255,255,.60);
+  }
+  .backdrop { display: none; }
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+/* §15: 2px accent ring at 2px offset on keyboard focus, never suppressed
+   without an equivalent put back in its place. */
+:focus-visible {
+  outline: 2px solid var(--fill-selected);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+html, body, #root { height: 100%; }
+body {
+  font: 0.8125rem/1.4 system-ui, sans-serif;
+  color: var(--text-primary);
+  background: var(--bg-window);
+  overflow: hidden;
+}
+svg { display: block; flex: none; }
+
+/* Soft vibrancy backdrops for frosted Light & Dark chrome (Neutral default). */
+.backdrop {
+  position: fixed; inset: 0; z-index: -1;
+  display: none;
+}
+:root[data-backdrop="sunset"] .backdrop {
+  display: block;
+  background:
+    radial-gradient(circle at 22% 24%, rgba(140, 168, 245, 0.35) 0%, transparent 48%),
+    radial-gradient(circle at 75% 62%, rgba(224, 152, 206, 0.55) 0%, transparent 50%),
+    linear-gradient(155deg, #ebb8be 0%, #df9eb0 50%, #cc9ed4 100%);
+}
+:root[data-backdrop="neutral"] .backdrop {
+  display: none;
+  background: var(--bg-window);
+}
+:root[data-backdrop="ocean"] .backdrop {
+  display: block;
+  background:
+    radial-gradient(circle at 20% 25%, rgba(120, 198, 232, 0.45) 0%, transparent 50%),
+    radial-gradient(circle at 75% 65%, rgba(116, 152, 235, 0.50) 0%, transparent 52%),
+    linear-gradient(155deg, #9ec5e8 0%, #7da9d9 52%, #8c9fd9 100%);
+}
+:root[data-backdrop="forest"] .backdrop {
+  display: block;
+  background:
+    radial-gradient(circle at 22% 28%, rgba(154, 212, 182, 0.42) 0%, transparent 50%),
+    radial-gradient(circle at 74% 62%, rgba(114, 168, 162, 0.48) 0%, transparent 52%),
+    linear-gradient(155deg, #a8cab8 0%, #86ae9e 52%, #7d9aa6 100%);
+}
+:root[data-backdrop="amber"] .backdrop {
+  display: block;
+  background:
+    radial-gradient(circle at 24% 26%, rgba(246, 206, 148, 0.48) 0%, transparent 50%),
+    radial-gradient(circle at 76% 64%, rgba(226, 152, 162, 0.48) 0%, transparent 52%),
+    linear-gradient(155deg, #f0c9a2 0%, #e4ab90 52%, #cf98ae 100%);
+}
+:root[data-theme="oled"] .backdrop { display: none; }

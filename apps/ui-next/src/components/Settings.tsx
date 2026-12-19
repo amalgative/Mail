@@ -1,0 +1,2293 @@
+import { useEffect, useRef, useState } from "react";
+import { LOCALE_OPTIONS, t, type AppLocale } from "../i18n";
+import { modLabel, type MenuState, type Theme } from "../lib/menus";
+import {
+  ACCENT_SWATCHES,
+  BACKDROP_OPTIONS,
+  formatHoldDuration,
+  getAccentPref,
+  getBackdropPref,
+  getCryptoPrefs,
+  getDensityPref,
+  getEmailTemplatesPref,
+  getLocalePref,
+  getMarkReadDelayMs,
+  getMinimizeOnClosePref,
+  getNamedSignatures,
+  getNotificationsPref,
+  getAutoCheckUpdatesPref,
+  getAutoDownloadUpdatesPref,
+  getShowAvatarsPref,
+  getSkippedUpdateVersionPref,
+  getUndoHoldSecs,
+  MARK_READ_DELAY_OPTIONS,
+  MAX_UNDO_HOLD_SECS,
+  saveEmailTemplatesPref,
+  saveNamedSignatures,
+  setAccentPref,
+  setAutoCheckUpdatesPref,
+  setAutoDownloadUpdatesPref,
+  setCryptoPrefs,
+  setShowAvatarsPref,
+  setSkippedUpdateVersionPref,
+  type CryptoPrefs,
+  type EmailTemplate,
+  type NamedSignature,
+  exportAppPrefsSnapshot,
+  importAppPrefsSnapshot,
+  type AppPrefsSnapshot,
+  setBackdropPref,
+  setDensityPref,
+  setLocalePref,
+  setMarkReadDelayMs,
+  setMinimizeOnClosePref,
+  setNotificationsPref,
+  setUndoHoldSecs,
+  UNDO_HOLD_OPTIONS,
+  type BackdropTint,
+  type ListDensity,
+} from "../lib/prefs";
+import { callHost } from "../lib/host";
+import {
+  applyAppimageUpdate,
+  checkForUpdates,
+  clearPreviousRecipients,
+  deleteMcpServer,
+  deleteProviderProfile,
+  exportContactsVcard,
+  exportMailboxMbox,
+  getAutostart,
+  importContactsVcard,
+  importMboxPath,
+  importThunderbirdProfile,
+  installDesktopIntegration,
+  loadAiSettings,
+  loadAiUsage,
+  loadDesktopIntegrationStatus,
+  loadMailboxes,
+  loadMcpServers,
+  loadPreviousRecipients,
+  loadProviderProfiles,
+  loadSmartMailboxes,
+  notifyDesktop,
+  pickLocalPath,
+  restartIntoUpdate,
+  runRulesOnMailbox,
+  saveAiSettings,
+  saveMcpServer,
+  saveProviderProfile,
+  saveSmartMailbox,
+  setAutostart,
+  syncCaldavSource,
+  syncCarddavSource,
+  deleteDavSource,
+  listDavSources,
+  loadCryptoStatus,
+  saveDavSource,
+  syncDavSourceNow,
+  type CryptoStatusDto,
+  type DavSourceDto,
+  type AiSettingsDraft,
+} from "../lib/store";
+import type { DesktopIntegrationStatusDto } from "../ipc/DesktopIntegrationStatusDto";
+import type { UpdateCheckResultDto } from "../ipc/UpdateCheckResultDto";
+import type { AccountStatus } from "../ipc/AccountStatus";
+import type { McpServerDto } from "../ipc/McpServerDto";
+import type { PreviousRecipient } from "../ipc/PreviousRecipient";
+import type { ProviderProfileDto } from "../ipc/ProviderProfileDto";
+import type { Rule } from "../ipc/Rule";
+import type { UsageSummary } from "../ipc/UsageSummary";
+import { Accounts } from "./Accounts";
+import { Icon, type IconName } from "./Icon";
+
+interface Props {
+  readonly state: MenuState;
+  readonly onClose: () => void;
+  readonly setMenubar: (on: boolean) => void;
+  readonly setAddresses: (on: boolean) => void;
+  readonly setTheme: (t: Theme) => void;
+  readonly setModifier: (m: "ctrl" | "super") => void;
+  /** Every account, enabled or not — see [`Accounts`]. */
+  readonly accounts: readonly AccountStatus[] | undefined;
+  /** Re-read the store after the Accounts pane changes anything. */
+  readonly onAccountsChanged: () => void;
+  /** 10 §2.3's re-consent, owned by the shell because it opens a browser. */
+  readonly onReconsent: (a: AccountStatus) => void;
+  readonly initialTab?: SettingsTab;
+  readonly ruleSeed?: { readonly name: string; readonly field: "from" | "subject"; readonly value: string } | null;
+  readonly onConsumedRuleSeed?: () => void;
+  readonly aiEnabled: boolean;
+  readonly onSetAiEnabled: (on: boolean) => void;
+  readonly onSettingsRestored?: () => void;
+  readonly onShowAvatarsChange?: (on: boolean) => void;
+}
+
+export type SettingsTab =
+  | "general"
+  | "accounts"
+  | "composing"
+  | "rules"
+  | "ai"
+  | "data"
+  | "updates";
+
+const NAV_ITEMS: readonly {
+  readonly id: SettingsTab;
+  readonly label: string;
+  readonly icon: IconName;
+}[] = [
+  { id: "general", label: "General", icon: "gear" },
+  { id: "accounts", label: "Accounts", icon: "contacts" },
+  { id: "composing", label: "Composing", icon: "compose" },
+  { id: "rules", label: "Rules", icon: "flag" },
+  { id: "ai", label: "AI & MCP", icon: "sparkles" },
+  { id: "data", label: "Import", icon: "archive" },
+  { id: "updates", label: "Updates", icon: "download" },
+];
+
+/**
+ * 03 §11's Settings, styled as a compact classic desktop Preferences window.
+ *
+ * This exists because of 03 §3.2 rule 1: *Settings is never only in the menu
+ * bar*. `View ▸ Show Menu Bar` can hide the surface it lives on, so a build
+ * where Settings is reachable only from the menus has a preference that can
+ * hide its own undo. The toolbar gear and the shortcut both open this, which
+ * is what makes hiding the bar recoverable.
+ *
+ * Focus is moved into the sheet on open and returned on close. Escape closes.
+ * A modal that keeps focus behind it is a keyboard trap in the other
+ * direction — the user tabs into a dialog they cannot see.
+ */
+export function Settings({
+  state,
+  onClose,
+  setMenubar,
+  setAddresses,
+  setTheme,
+  setModifier,
+  accounts,
+  onAccountsChanged,
+  onReconsent,
+  initialTab = "general",
+  ruleSeed = null,
+  onConsumedRuleSeed,
+  aiEnabled,
+  onSetAiEnabled,
+  onSettingsRestored,
+  onShowAvatarsChange,
+}: Props) {
+  const sheet = useRef<HTMLDivElement | null>(null);
+  const returnTo = useRef<Element | null>(null);
+  const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const [undoSecs, setUndoSecs] = useState<number>(() => getUndoHoldSecs());
+  const [recallUnit, setRecallUnit] = useState<"sec" | "min">(() => {
+    const initial = getUndoHoldSecs();
+    return initial >= 60 && initial % 60 === 0 ? "min" : "sec";
+  });
+  const [sigAccountId, setSigAccountId] = useState<string>("");
+  const [sigList, setSigList] = useState<readonly NamedSignature[]>([]);
+  const [selectedSigId, setSelectedSigId] = useState<string>("");
+  const [sigName, setSigName] = useState<string>("Default");
+  const [sigText, setSigText] = useState<string>("");
+  const [sigStatus, setSigStatus] = useState<string>("");
+  const [rules, setRules] = useState<readonly Rule[]>([]);
+  const [ruleName, setRuleName] = useState("");
+  const [ruleField, setRuleField] = useState<"from" | "subject">("from");
+  const [ruleMatch, setRuleMatch] = useState("");
+  const [ruleAction, setRuleAction] = useState<"delete" | "markRead" | "flag" | "markJunk">("markRead");
+  const [ruleStatus, setRuleStatus] = useState("");
+  const [prevRecipients, setPrevRecipients] = useState<readonly PreviousRecipient[]>([]);
+  const [aiSettings, setAiSettings] = useState<AiSettingsDraft>({
+    enabled: false,
+    egressMode: "configured",
+    monthlyCapMicros: null,
+    features: {
+      summarise: false,
+      draftReply: false,
+      extract: false,
+      semanticFind: false,
+      nlFallback: false,
+      triage: false,
+      schedule: false,
+    },
+  });
+  const [aiCapUsd, setAiCapUsd] = useState("");
+  const [aiStatus, setAiStatus] = useState("");
+  const [usage, setUsage] = useState<UsageSummary | null>(null);
+  const [profiles, setProfiles] = useState<readonly ProviderProfileDto[]>([]);
+  const [profName, setProfName] = useState("");
+  const [profKind, setProfKind] = useState<"local" | "anthropic" | "openai-compatible">("local");
+  const [profModel, setProfModel] = useState("qwen3-8b-instruct");
+  const [profUrl, setProfUrl] = useState("");
+  const [mcpServers, setMcpServers] = useState<readonly McpServerDto[]>([]);
+  const [mcpName, setMcpName] = useState("");
+  const [mcpCmd, setMcpCmd] = useState("");
+  const [mcpStatus, setMcpStatus] = useState("");
+  const [locale, setLocale] = useState<AppLocale>(() => getLocalePref());
+  const [accent, setAccent] = useState<string>(() => getAccentPref());
+  const [backdrop, setBackdrop] = useState<BackdropTint>(() => getBackdropPref());
+  const [density, setDensity] = useState<ListDensity>(() => getDensityPref());
+  const [desktopNotifs, setDesktopNotifs] = useState<boolean>(() => getNotificationsPref());
+  const [notifStatus, setNotifStatus] = useState("");
+  const [markReadDelay, setMarkReadDelay] = useState<number>(() => getMarkReadDelayMs());
+  const [minimizeOnClose, setMinimizeOnClose] = useState<boolean>(() => getMinimizeOnClosePref());
+  const [autostartOn, setAutostartOn] = useState<boolean>(false);
+  const [mboxInput, setMboxInput] = useState("");
+  const [tbInput, setTbInput] = useState("");
+  const [exportMbList, setExportMbList] = useState<readonly { id: number; name: string }[]>([]);
+  const [exportMbId, setExportMbId] = useState<string>("");
+  const [backupStatus, setBackupStatus] = useState("");
+  const backupInputRef = useRef<HTMLInputElement | null>(null);
+  const [vcardInput, setVcardInput] = useState("");
+  const [importStatus, setImportStatus] = useState("");
+  const [davUrl, setDavUrl] = useState("");
+  const [davUser, setDavUser] = useState("");
+  const [davPass, setDavPass] = useState("");
+  const [davStatus, setDavStatus] = useState("");
+  const [davBusy, setDavBusy] = useState(false);
+  const [updateApplyStatus, setUpdateApplyStatus] = useState("");
+  const [updateBusy, setUpdateBusy] = useState(false);
+  const [autoCheckUpdates, setAutoCheckUpdates] = useState<boolean>(() => getAutoCheckUpdatesPref());
+  const [autoDownloadUpdates, setAutoDownloadUpdates] = useState<boolean>(() =>
+    getAutoDownloadUpdatesPref(),
+  );
+  const [skippedVersion, setSkippedVersion] = useState<string>(() => getSkippedUpdateVersionPref());
+  const [showAvatars, setShowAvatars] = useState<boolean>(() => getShowAvatarsPref());
+  const [blockInput, setBlockInput] = useState("");
+  const [templates, setTemplates] = useState<readonly EmailTemplate[]>(() =>
+    getEmailTemplatesPref(),
+  );
+  const [tplName, setTplName] = useState("");
+  const [tplSubject, setTplSubject] = useState("");
+  const [tplBody, setTplBody] = useState("");
+  const [editingTplId, setEditingTplId] = useState<string | null>(null);
+  const [davSources, setDavSources] = useState<readonly DavSourceDto[]>([]);
+  const [davKind, setDavKind] = useState<"caldav" | "carddav">("caldav");
+  const [davName, setDavName] = useState("");
+  const [davInterval, setDavInterval] = useState(900);
+  const [davEnabled, setDavEnabled] = useState(true);
+  const [cryptoStatusInfo, setCryptoStatusInfo] = useState<CryptoStatusDto | null>(null);
+  const [cryptoPrefsState, setCryptoPrefsState] = useState<CryptoPrefs>(() => getCryptoPrefs());
+
+  useEffect(() => {
+    void listDavSources().then(setDavSources);
+    void loadCryptoStatus().then(setCryptoStatusInfo);
+  }, []);
+
+  useEffect(() => {
+    if (!ruleSeed) return;
+    setTab("rules");
+    setRuleName(ruleSeed.name);
+    setRuleField(ruleSeed.field);
+    setRuleMatch(ruleSeed.value);
+    onConsumedRuleSeed?.();
+  }, [ruleSeed, onConsumedRuleSeed]);
+  const [desktopStatus, setDesktopStatus] = useState<DesktopIntegrationStatusDto | null>(null);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResultDto | null>(null);
+  const [updateErr, setUpdateErr] = useState("");
+
+  useEffect(() => {
+    const first = accounts?.[0];
+    if (first && !sigAccountId) {
+      setSigAccountId(String(first.id));
+    }
+  }, [accounts, sigAccountId]);
+
+  useEffect(() => {
+    if (!sigAccountId) return;
+    let active = true;
+    const saved = getNamedSignatures(sigAccountId);
+    if (saved.length > 0) {
+      setSigList(saved);
+      const def = saved.find((x) => x.isDefault) ?? saved[0]!;
+      setSelectedSigId(def.id);
+      setSigName(def.name);
+      setSigText(def.text);
+      return;
+    }
+    void callHost<string | null>("get_signature", {
+      accountId: Number(sigAccountId),
+    }).then((s) => {
+      if (!active) return;
+      const seed: NamedSignature = {
+        id: `sig-${sigAccountId}-default`,
+        name: "Default",
+        text: s ?? "",
+        isDefault: true,
+      };
+      setSigList([seed]);
+      setSelectedSigId(seed.id);
+      setSigName(seed.name);
+      setSigText(seed.text);
+    });
+    return () => {
+      active = false;
+    };
+  }, [sigAccountId]);
+
+  useEffect(() => {
+    let active = true;
+    void callHost<Rule[]>("list_rules").then((r) => {
+      if (active && r) setRules(r);
+    });
+    void loadPreviousRecipients().then((p) => {
+      if (active) setPrevRecipients(p);
+    });
+    void loadAiSettings().then((s) => {
+      if (!active || !s) return;
+      const cap = s.monthlyCapMicros === null ? null : Number(s.monthlyCapMicros);
+      setAiSettings({
+        enabled: s.enabled,
+        egressMode: s.egressMode,
+        monthlyCapMicros: cap,
+        features: s.features,
+      });
+      setAiCapUsd(cap !== null ? String((cap / 1_000_000).toFixed(2)) : "");
+    });
+    void loadAiUsage().then((u) => {
+      if (active) setUsage(u);
+    });
+    void loadProviderProfiles().then((ps) => {
+      if (active) setProfiles(ps);
+    });
+    void loadMcpServers().then((ms) => {
+      if (active) setMcpServers(ms);
+    });
+    void loadDesktopIntegrationStatus().then((ds) => {
+      if (active) setDesktopStatus(ds);
+    });
+    void getAutostart().then((on) => {
+      if (active) setAutostartOn(on);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    returnTo.current = document.activeElement;
+    sheet.current?.querySelector<HTMLElement>(".settings-nav-item.active, button, input, select")?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      (returnTo.current as HTMLElement | null)?.focus?.();
+    };
+  }, [onClose]);
+
+  const activeNav = NAV_ITEMS.find((item) => item.id === tab) ?? NAV_ITEMS[0]!;
+
+  useEffect(() => {
+    if (tab !== "data" && tab !== "rules") return;
+    void loadMailboxes().then((list) => {
+      if (!list) return;
+      const mapped = list.map((m) => ({ id: Number(m.id), name: m.name }));
+      setExportMbList(mapped);
+      setExportMbId((prev) => prev || (mapped[0] ? String(mapped[0].id) : ""));
+    });
+  }, [tab]);
+
+  const handleExportSettingsJson = async () => {
+    try {
+      const [allRules, allSmart] = await Promise.all([
+        callHost<Rule[]>("list_rules").catch(() => [] as Rule[]),
+        loadSmartMailboxes().catch(() => []),
+      ]);
+      const payload = {
+        schemaVersion: 1,
+        appVersion: "0.2.17",
+        exportedAt: new Date().toISOString(),
+        prefs: exportAppPrefsSnapshot(),
+        rules: allRules ?? [],
+        smartMailboxes: allSmart ?? [],
+      };
+      const jsonText = JSON.stringify(
+        payload,
+        (_k, v: unknown) => (typeof v === "bigint" ? Number(v) : v),
+        2,
+      );
+      const blob = new Blob([jsonText], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "amalgative-mail-settings.json";
+      a.click();
+      URL.revokeObjectURL(url);
+      setBackupStatus(
+        `Exported settings, ${String((allRules ?? []).length)} rule(s), and ${String((allSmart ?? []).length)} smart mailbox(es).`,
+      );
+    } catch (e) {
+      setBackupStatus(String(e));
+    }
+  };
+
+  const handleImportSettingsFile = async (file: File) => {
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as {
+        prefs?: Partial<AppPrefsSnapshot>;
+        rules?: Rule[];
+        smartMailboxes?: { name?: string; predicate?: string }[];
+      };
+      if (parsed.prefs && typeof parsed.prefs === "object") {
+        importAppPrefsSnapshot(parsed.prefs);
+      }
+      let addedRules = 0;
+      if (Array.isArray(parsed.rules) && parsed.rules.length > 0) {
+        const existing = (await callHost<Rule[]>("list_rules").catch(() => [] as Rule[])) ?? [];
+        const existingNames = new Set(existing.map((r) => r.name.trim().toLowerCase()));
+        for (const r of parsed.rules) {
+          if (!r || typeof r.name !== "string" || existingNames.has(r.name.trim().toLowerCase())) {
+            continue;
+          }
+          await callHost<number>("save_rule", {
+            rule: {
+              id: null,
+              name: r.name,
+              enabled: Boolean(r.enabled),
+              sortOrder: typeof r.sortOrder === "number" ? r.sortOrder : 0,
+              matchMode: r.matchMode || "all",
+              conditions: r.conditions ?? [],
+              actions: r.actions ?? [],
+            },
+          }).catch(() => 0);
+          addedRules += 1;
+        }
+      }
+      let addedSmart = 0;
+      if (Array.isArray(parsed.smartMailboxes) && parsed.smartMailboxes.length > 0) {
+        const existing = (await loadSmartMailboxes().catch(() => [])) ?? [];
+        const existingNames = new Set(existing.map((s) => s.name.trim().toLowerCase()));
+        for (const sm of parsed.smartMailboxes) {
+          if (!sm || typeof sm.name !== "string" || typeof sm.predicate !== "string") continue;
+          if (existingNames.has(sm.name.trim().toLowerCase())) continue;
+          await saveSmartMailbox(sm.name, sm.predicate).catch(() => null);
+          addedSmart += 1;
+        }
+      }
+      setAccent(getAccentPref());
+      setBackdrop(getBackdropPref());
+      setDensity(getDensityPref());
+      setLocale(getLocalePref());
+      setUndoSecs(getUndoHoldSecs());
+      setDesktopNotifs(getNotificationsPref());
+      setMarkReadDelay(getMarkReadDelayMs());
+      setMinimizeOnClose(getMinimizeOnClosePref());
+      onSettingsRestored?.();
+      setBackupStatus(
+        `Restored preferences, ${String(addedRules)} new rule(s), and ${String(addedSmart)} new smart mailbox(es).`,
+      );
+    } catch (e) {
+      setBackupStatus(`Failed to import settings: ${String(e)}`);
+    }
+  };
+
+  return (
+    <div className="sheet-scrim" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div
+        className="sheet settings-dialog"
+        id="settings"
+        ref={sheet}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Settings"
+      >
+        <div className="prefs-top">
+          <div className="prefs-titlebar">
+            <h2 className="settings-heading">{activeNav.label}</h2>
+            <button
+              type="button"
+              className="settings-close"
+              aria-label="Close Settings"
+              onClick={onClose}
+            >
+              <Icon name="close" size={12} />
+            </button>
+          </div>
+          <div className="settings-nav-list" role="tablist" aria-label="Settings sections">
+            {NAV_ITEMS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                aria-selected={tab === item.id}
+                className={`settings-nav-item${tab === item.id ? " active" : ""}`}
+                onClick={() => setTab(item.id)}
+              >
+                <Icon name={item.icon} size={17} />
+                <span>{item.label}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="settings-scroll" role="tabpanel" aria-label={activeNav.label}>
+          {tab === "general" && (
+            <div className="prefs-form">
+              <label className="prefs-label" htmlFor="pref-theme">
+                Theme:
+              </label>
+              <div className="prefs-control">
+                <select
+                  id="pref-theme"
+                  value={state.theme}
+                  onChange={(e) => setTheme(e.target.value as Theme)}
+                >
+                  <option value="light">Light</option>
+                  <option value="dark">Dark</option>
+                  <option value="oled">OLED</option>
+                </select>
+              </div>
+
+              <label className="prefs-label" htmlFor="pref-backdrop">
+                Window tint:
+              </label>
+              <div className="prefs-control">
+                <select
+                  id="pref-backdrop"
+                  value={backdrop}
+                  onChange={(e) => {
+                    const v = e.target.value as BackdropTint;
+                    setBackdrop(v);
+                    setBackdropPref(v);
+                  }}
+                >
+                  {BACKDROP_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <span className="prefs-label">{t("settings-accent")}:</span>
+              <div className="prefs-control">
+                <div className="ob-swatches" role="radiogroup" aria-label={t("settings-accent")}>
+                  {ACCENT_SWATCHES.map((sw) => (
+                    <button
+                      key={sw.value}
+                      type="button"
+                      className={`ob-swatch${accent === sw.value ? " active" : ""}`}
+                      style={{ background: sw.value }}
+                      aria-label={sw.name}
+                      aria-pressed={accent === sw.value}
+                      onClick={() => {
+                        setAccent(sw.value);
+                        setAccentPref(sw.value);
+                      }}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              <label className="prefs-label" htmlFor="pref-density">
+                {t("settings-density")}:
+              </label>
+              <div className="prefs-control">
+                <select
+                  id="pref-density"
+                  value={density}
+                  onChange={(e) => {
+                    const v = e.target.value as ListDensity;
+                    setDensity(v);
+                    setDensityPref(v);
+                  }}
+                >
+                  <option value="comfortable">{t("settings-density-comfortable")}</option>
+                  <option value="compact">{t("settings-density-compact")}</option>
+                </select>
+              </div>
+
+              <label className="prefs-label" htmlFor="pref-lang">
+                {t("settings-language")}:
+              </label>
+              <div className="prefs-control">
+                <select
+                  id="pref-lang"
+                  value={locale}
+                  onChange={(e) => {
+                    const v = e.target.value as AppLocale;
+                    setLocale(v);
+                    setLocalePref(v);
+                  }}
+                >
+                  {LOCALE_OPTIONS.map((opt) => (
+                    <option key={opt.code} value={opt.code}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <span className="prefs-label top">Interface:</span>
+              <div className="prefs-control">
+                <label className="prefs-check">
+                  <input
+                    type="checkbox"
+                    checked={state.menubar}
+                    onChange={(e) => setMenubar(e.target.checked)}
+                  />
+                  <span>Show menu bar in window</span>
+                </label>
+                <label className="prefs-check">
+                  <input
+                    type="checkbox"
+                    checked={state.addresses}
+                    onChange={(e) => setAddresses(e.target.checked)}
+                  />
+                  <span>Show email addresses in the reading pane</span>
+                </label>
+                <div className="prefs-inline-check">
+                  <label className="prefs-check">
+                    <input
+                      type="checkbox"
+                      checked={desktopNotifs}
+                      onChange={(e) => {
+                        setDesktopNotifs(e.target.checked);
+                        setNotificationsPref(e.target.checked);
+                      }}
+                    />
+                    <span>Desktop notifications for new mail</span>
+                  </label>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      setNotifStatus("");
+                      void notifyDesktop("Amalgative Mail", "Desktop notifications are active.")
+                        .then((ok) =>
+                          setNotifStatus(
+                            ok
+                              ? "Sent test notification."
+                              : "No D-Bus notification daemon responded.",
+                          ),
+                        )
+                        .catch((err) => setNotifStatus(String(err)));
+                    }}
+                  >
+                    Test notification
+                  </button>
+                </div>
+                {notifStatus && <p className="prefs-note">{notifStatus}</p>}
+                <label className="prefs-check">
+                  <input
+                    type="checkbox"
+                    checked={autostartOn}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setAutostartOn(next);
+                      void setAutostart(next).catch(() => setAutostartOn(!next));
+                    }}
+                  />
+                  <span>Start Amalgative Mail automatically on login</span>
+                </label>
+                <label className="prefs-check">
+                  <input
+                    type="checkbox"
+                    checked={minimizeOnClose}
+                    onChange={(e) => {
+                      setMinimizeOnClose(e.target.checked);
+                      setMinimizeOnClosePref(e.target.checked);
+                    }}
+                  />
+                  <span>Minimize window instead of quitting on close</span>
+                </label>
+                <label className="prefs-check">
+                  <input
+                    type="checkbox"
+                    id="pref-ai-toggle"
+                    checked={aiEnabled}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      onSetAiEnabled(next);
+                      const updated = { ...aiSettings, enabled: next };
+                      setAiSettings(updated);
+                      void saveAiSettings(updated).catch(() => undefined);
+                    }}
+                  />
+                  <span>Enable AI Assistant</span>
+                </label>
+                <label className="prefs-check">
+                  <input
+                    type="checkbox"
+                    checked={showAvatars}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setShowAvatars(next);
+                      setShowAvatarsPref(next);
+                      onShowAvatarsChange?.(next);
+                    }}
+                  />
+                  <span>Show sender avatars in message list</span>
+                </label>
+              </div>
+
+              <label className="prefs-label" htmlFor="pref-mark-read">
+                Mark read:
+              </label>
+              <div className="prefs-control">
+                <select
+                  id="pref-mark-read"
+                  value={String(markReadDelay)}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    setMarkReadDelay(v);
+                    setMarkReadDelayMs(v);
+                  }}
+                >
+                  {MARK_READ_DELAY_OPTIONS.map((opt) => (
+                    <option key={opt.ms} value={String(opt.ms)}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <label className="prefs-label top" htmlFor="pref-mod">
+                Shortcut key:
+              </label>
+              <div className="prefs-control">
+                <select
+                  id="pref-mod"
+                  value={state.modifier}
+                  onChange={(e) => setModifier(e.target.value as "ctrl" | "super")}
+                >
+                  <option value="ctrl">Ctrl</option>
+                  <option value="super">Super</option>
+                </select>
+                {/* Not decoration. On a default Plasma session 11 of §12's 30 bindings
+                    are KWin grabs the app never sees, so the default is Ctrl there and
+                    Super elsewhere — and a user who switches this on KDE needs to know
+                    why some of it will not work rather than filing it as broken. */}
+                <p className="prefs-note">
+                  Currently <strong>{modLabel(state.modifier)}</strong> (KDE Plasma reserves many{" "}
+                  <code>Super</code> shortcuts).
+                </p>
+              </div>
+
+              <label className="prefs-label top" htmlFor="pref-undo">
+                Message recall:
+              </label>
+              <div className="prefs-control">
+                <div className="prefs-recall-row">
+                  <select
+                    id="pref-undo"
+                    value={
+                      (UNDO_HOLD_OPTIONS as readonly number[]).includes(undoSecs)
+                        ? String(undoSecs)
+                        : "custom"
+                    }
+                    onChange={(e) => {
+                      if (e.target.value === "custom") return;
+                      const v = Number(e.target.value);
+                      setUndoSecs(v);
+                      setUndoHoldSecs(v);
+                      setRecallUnit(v >= 60 && v % 60 === 0 ? "min" : "sec");
+                    }}
+                  >
+                    {UNDO_HOLD_OPTIONS.map((sec) => (
+                      <option key={sec} value={String(sec)}>
+                        {sec === 0
+                          ? "Off (0 s)"
+                          : sec < 60
+                            ? `${sec} seconds`
+                            : `${sec / 60} ${sec === 60 ? "minute" : "minutes"}`}
+                      </option>
+                    ))}
+                    {!(UNDO_HOLD_OPTIONS as readonly number[]).includes(undoSecs) && (
+                      <option value="custom">Custom ({formatHoldDuration(undoSecs)})</option>
+                    )}
+                  </select>
+                  <input
+                    type="number"
+                    className="prefs-recall-num"
+                    aria-label="Custom recall duration"
+                    min={0}
+                    max={recallUnit === "min" ? Math.floor(MAX_UNDO_HOLD_SECS / 60) : MAX_UNDO_HOLD_SECS}
+                    value={recallUnit === "min" ? Math.round(undoSecs / 60) : undoSecs}
+                    onChange={(e) => {
+                      const raw = Number(e.target.value);
+                      if (!Number.isFinite(raw)) return;
+                      const secs = Math.max(
+                        0,
+                        Math.min(MAX_UNDO_HOLD_SECS, Math.round(recallUnit === "min" ? raw * 60 : raw)),
+                      );
+                      setUndoSecs(secs);
+                      setUndoHoldSecs(secs);
+                    }}
+                  />
+                  <select
+                    className="prefs-recall-unit"
+                    aria-label="Recall duration unit"
+                    value={recallUnit}
+                    onChange={(e) => {
+                      const next = e.target.value as "sec" | "min";
+                      setRecallUnit(next);
+                      if (next === "min" && undoSecs > 0 && undoSecs < 60) {
+                        setUndoSecs(60);
+                        setUndoHoldSecs(60);
+                      }
+                    }}
+                  >
+                    <option value="sec">sec</option>
+                    <option value="min">min</option>
+                  </select>
+                </div>
+                <p className="prefs-note">
+                  Holds outgoing mail locally before SMTP delivery so you can recall it (up to 60 min).
+                </p>
+              </div>
+            </div>
+          )}
+
+          {tab === "accounts" && (
+            /* ⚠⚠ 03 §11's Accounts pane lives HERE rather than only in a menu,
+               for the same reason Settings itself does: `View ▸ Show Menu Bar` can
+               hide the menu surface, and an account you cannot reach is one you
+               cannot pause when it is the thing going wrong. */
+            <div className="settings-accounts-wrap">
+              <Accounts
+                accounts={accounts}
+                onChanged={onAccountsChanged}
+                onReconsent={onReconsent}
+              />
+            </div>
+          )}
+
+          {tab === "composing" && (
+            <>
+              <h3 className="prefs-subhead">Signature</h3>
+              {accounts && accounts.length > 0 ? (
+                <div className="prefs-form">
+                  <label className="prefs-label" htmlFor="sig-acct">
+                    Account:
+                  </label>
+                  <div className="prefs-control">
+                    <select
+                      id="sig-acct"
+                      value={sigAccountId}
+                      onChange={(e) => {
+                        setSigAccountId(e.target.value);
+                        setSigStatus("");
+                      }}
+                    >
+                      {accounts.map((a) => (
+                        <option key={String(a.id)} value={String(a.id)}>
+                          {a.displayName} &lt;{a.email}&gt;
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <label className="prefs-label" htmlFor="sig-pick">
+                    Signatures:
+                  </label>
+                  <div className="prefs-control full sig-row-bar">
+                    <select
+                      id="sig-pick"
+                      className="prefs-select"
+                      value={selectedSigId}
+                      onChange={(e) => {
+                        const found = sigList.find((x) => x.id === e.target.value);
+                        if (!found) return;
+                        setSelectedSigId(found.id);
+                        setSigName(found.name);
+                        setSigText(found.text);
+                        setSigStatus("");
+                      }}
+                    >
+                      {sigList.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name}{s.isDefault ? " (default)" : ""}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        const newSig: NamedSignature = {
+                          id: `sig-${Date.now()}`,
+                          name: `Signature ${sigList.length + 1}`,
+                          text: "",
+                          isDefault: sigList.length === 0,
+                        };
+                        const next = [...sigList, newSig];
+                        setSigList(next);
+                        setSelectedSigId(newSig.id);
+                        setSigName(newSig.name);
+                        setSigText("");
+                        setSigStatus("");
+                      }}
+                    >
+                      + New
+                    </button>
+                  </div>
+
+                  <label className="prefs-label" htmlFor="sig-name">
+                    Name:
+                  </label>
+                  <div className="prefs-control full">
+                    <input
+                      id="sig-name"
+                      type="text"
+                      className="s-field"
+                      value={sigName}
+                      onChange={(e) => {
+                        setSigName(e.target.value);
+                        setSigStatus("");
+                      }}
+                    />
+                  </div>
+
+                  <label className="prefs-label top" htmlFor="sig-text">
+                    Signature:
+                  </label>
+                  <div className="prefs-control full">
+                    <textarea
+                      id="sig-text"
+                      className="s-sig"
+                      rows={3}
+                      placeholder="Signature appended to new messages"
+                      value={sigText}
+                      onChange={(e) => {
+                        setSigText(e.target.value);
+                        setSigStatus("");
+                      }}
+                    />
+                    <div className="settings-form-actions">
+                      <button
+                        type="button"
+                        className="btn primary"
+                        onClick={() => {
+                          if (!sigAccountId) return;
+                          const cleanName = sigName.trim() || "Signature";
+                          const next = sigList.map((s) =>
+                            s.id === selectedSigId
+                              ? { ...s, name: cleanName, text: sigText }
+                              : s,
+                          );
+                          setSigList(next);
+                          saveNamedSignatures(sigAccountId, next);
+                          const def = next.find((s) => s.isDefault) ?? next[0];
+                          if (def) {
+                            void callHost("save_signature", {
+                              accountId: Number(sigAccountId),
+                              signatureText: def.text,
+                            });
+                          }
+                          setSigStatus("Saved");
+                        }}
+                      >
+                        Save signature
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => {
+                          if (!sigAccountId || !selectedSigId) return;
+                          const next = sigList.map((s) => ({
+                            ...s,
+                            isDefault: s.id === selectedSigId,
+                          }));
+                          setSigList(next);
+                          saveNamedSignatures(sigAccountId, next);
+                          const chosen = next.find((s) => s.id === selectedSigId);
+                          if (chosen) {
+                            void callHost("save_signature", {
+                              accountId: Number(sigAccountId),
+                              signatureText: chosen.text,
+                            });
+                          }
+                          setSigStatus("Default updated");
+                        }}
+                      >
+                        Set default
+                      </button>
+                      {sigList.length > 1 && (
+                        <button
+                          type="button"
+                          className="btn danger"
+                          onClick={() => {
+                            if (!sigAccountId) return;
+                            const filtered = sigList.filter((s) => s.id !== selectedSigId);
+                            if (filtered.length === 0) return;
+                            const next = filtered.some((s) => s.isDefault)
+                              ? filtered
+                              : [{ ...filtered[0]!, isDefault: true }, ...filtered.slice(1)];
+                            setSigList(next);
+                            saveNamedSignatures(sigAccountId, next);
+                            const def = next.find((s) => s.isDefault) ?? next[0]!;
+                            setSelectedSigId(def.id);
+                            setSigName(def.name);
+                            setSigText(def.text);
+                            void callHost("save_signature", {
+                              accountId: Number(sigAccountId),
+                              signatureText: def.text,
+                            });
+                            setSigStatus("Deleted");
+                          }}
+                        >
+                          Delete
+                        </button>
+                      )}
+                      {sigStatus && <span className="settings-status">{sigStatus}</span>}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <p className="prefs-note">Add a mail account first to edit signatures.</p>
+              )}
+
+              <div className="prefs-divider" />
+
+              <div className="prefs-subhead-row">
+                <h3 className="prefs-subhead">Email Templates ({templates.length})</h3>
+              </div>
+              <div className="sig-editor">
+                {templates.length > 0 && (
+                  <div className="sig-tabs" role="tablist">
+                    {templates.map((tpl) => (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={editingTplId === tpl.id}
+                        className={`sig-tab${editingTplId === tpl.id ? " on" : ""}`}
+                        onClick={() => {
+                          setEditingTplId(tpl.id);
+                          setTplName(tpl.name);
+                          setTplSubject(tpl.subject);
+                          setTplBody(tpl.body);
+                        }}
+                      >
+                        {tpl.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <div className="sig-fields">
+                  <input
+                    type="text"
+                    placeholder="Template name"
+                    value={tplName}
+                    onChange={(e) => setTplName(e.currentTarget.value)}
+                  />
+                  <input
+                    type="text"
+                    placeholder="Default subject (optional)"
+                    value={tplSubject}
+                    onChange={(e) => setTplSubject(e.currentTarget.value)}
+                  />
+                  <textarea
+                    rows={3}
+                    placeholder="Template body…"
+                    value={tplBody}
+                    onChange={(e) => setTplBody(e.currentTarget.value)}
+                  />
+                  <div className="sig-actions">
+                    <button
+                      type="button"
+                      className="btn primary"
+                      disabled={!tplName.trim()}
+                      onClick={() => {
+                        const cleanName = tplName.trim();
+                        if (!cleanName) return;
+                        const next = editingTplId
+                          ? templates.map((t) =>
+                              t.id === editingTplId
+                                ? { ...t, name: cleanName, subject: tplSubject, body: tplBody }
+                                : t,
+                            )
+                          : [
+                              ...templates,
+                              {
+                                id: `tpl-${Date.now()}`,
+                                name: cleanName,
+                                subject: tplSubject,
+                                body: tplBody,
+                              },
+                            ];
+                        saveEmailTemplatesPref(next);
+                        setTemplates(next);
+                        setEditingTplId(null);
+                        setTplName("");
+                        setTplSubject("");
+                        setTplBody("");
+                      }}
+                    >
+                      {editingTplId ? "Update template" : "Add template"}
+                    </button>
+                    {editingTplId && (
+                      <>
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => {
+                            setEditingTplId(null);
+                            setTplName("");
+                            setTplSubject("");
+                            setTplBody("");
+                          }}
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          className="btn danger"
+                          onClick={() => {
+                            const next = templates.filter((t) => t.id !== editingTplId);
+                            saveEmailTemplatesPref(next);
+                            setTemplates(next);
+                            setEditingTplId(null);
+                            setTplName("");
+                            setTplSubject("");
+                            setTplBody("");
+                          }}
+                        >
+                          Delete
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="prefs-divider" />
+
+              <div className="prefs-subhead-row">
+                <h3 className="prefs-subhead">PGP &amp; S/MIME Security</h3>
+              </div>
+              <div className="crypto-settings-box">
+                <p className="prefs-note">
+                  System tools: gpg{" "}
+                  <strong>{cryptoStatusInfo?.gpgAvailable ? "detected" : "missing"}</strong> · gpgsm{" "}
+                  <strong>{cryptoStatusInfo?.gpgsmAvailable ? "detected" : "missing"}</strong> · openssl{" "}
+                  <strong>{cryptoStatusInfo?.opensslAvailable ? "detected" : "missing"}</strong>
+                </p>
+                <div className="settings-inline-form">
+                  <select
+                    aria-label="Default security protocol"
+                    value={cryptoPrefsState.protocol}
+                    onChange={(e) => {
+                      const next: CryptoPrefs = {
+                        ...cryptoPrefsState,
+                        protocol: e.currentTarget.value === "smime" ? "smime" : "pgp",
+                      };
+                      setCryptoPrefsState(next);
+                      setCryptoPrefs(next);
+                    }}
+                  >
+                    <option value="pgp">OpenPGP (gpg)</option>
+                    <option value="smime">S/MIME (gpgsm / openssl)</option>
+                  </select>
+                  <select
+                    aria-label="Default signing key"
+                    value={cryptoPrefsState.defaultKeyId}
+                    onChange={(e) => {
+                      const next: CryptoPrefs = {
+                        ...cryptoPrefsState,
+                        defaultKeyId: e.currentTarget.value,
+                      };
+                      setCryptoPrefsState(next);
+                      setCryptoPrefs(next);
+                    }}
+                  >
+                    <option value="">System default key</option>
+                    {(cryptoStatusInfo?.keys ?? [])
+                      .filter((k) => k.protocol === cryptoPrefsState.protocol)
+                      .map((k) => (
+                        <option key={k.fingerprint} value={k.keyId}>
+                          {k.userId} ({k.keyId.slice(-8)})
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <label className="msgopt-item">
+                  <input
+                    type="checkbox"
+                    checked={cryptoPrefsState.signByDefault}
+                    onChange={(e) => {
+                      const next: CryptoPrefs = {
+                        ...cryptoPrefsState,
+                        signByDefault: e.currentTarget.checked,
+                      };
+                      setCryptoPrefsState(next);
+                      setCryptoPrefs(next);
+                    }}
+                  />
+                  <span>Sign outgoing mail by default</span>
+                </label>
+              </div>
+
+              <div className="prefs-divider" />
+
+              <div className="prefs-subhead-row">
+                <h3 className="prefs-subhead">Previous Recipients ({prevRecipients.length})</h3>
+                {prevRecipients.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn danger"
+                    onClick={() => {
+                      void clearPreviousRecipients(null).then(() => setPrevRecipients([]));
+                    }}
+                  >
+                    Clear All
+                  </button>
+                )}
+              </div>
+              {prevRecipients.length === 0 ? (
+                <p className="prefs-note">No saved recipients yet.</p>
+              ) : (
+                prevRecipients.slice(0, 20).map((pr) => (
+                  <div key={pr.addr} className="prefs-list-row">
+                    <span>{pr.name ? `${pr.name} <${pr.addr}>` : pr.addr}</span>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        void clearPreviousRecipients(pr.addr).then(() =>
+                          setPrevRecipients((prev) => prev.filter((x) => x.addr !== pr.addr)),
+                        );
+                      }}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))
+              )}
+            </>
+          )}
+
+          {tab === "rules" && (
+            <>
+              <h3 className="prefs-subhead">Active Rules</h3>
+              {rules.length === 0 ? (
+                <p className="prefs-note">No mail rules yet.</p>
+              ) : (
+                rules.map((r) => (
+                  <div key={String(r.id)} className="prefs-list-row">
+                    <span>{r.name}</span>
+                    <button
+                      type="button"
+                      className="btn danger"
+                      onClick={() => {
+                        void callHost<boolean>("delete_rule", {
+                          ruleId: Number(r.id),
+                        }).then((ok) => {
+                          if (ok) {
+                            setRules((prev) => prev.filter((x) => x.id !== r.id));
+                          }
+                        });
+                      }}
+                    >
+                      Delete
+                    </button>
+                  </div>
+                ))
+              )}
+
+              <div className="prefs-divider" />
+
+              <h3 className="prefs-subhead">Add Rule</h3>
+              <div className="settings-form-grid">
+                <input
+                  type="text"
+                  placeholder="Rule name"
+                  value={ruleName}
+                  onChange={(e) => setRuleName(e.target.value)}
+                />
+                <select
+                  value={ruleField}
+                  onChange={(e) => setRuleField(e.target.value as "from" | "subject")}
+                >
+                  <option value="from">From contains</option>
+                  <option value="subject">Subject contains</option>
+                </select>
+                <input
+                  type="text"
+                  placeholder="Match text"
+                  value={ruleMatch}
+                  onChange={(e) => setRuleMatch(e.target.value)}
+                />
+                <select
+                  value={ruleAction}
+                  onChange={(e) =>
+                    setRuleAction(
+                      e.target.value as "delete" | "markRead" | "flag" | "markJunk",
+                    )
+                  }
+                >
+                  <option value="markRead">Mark Read</option>
+                  <option value="flag">Flag</option>
+                  <option value="markJunk">Mark Junk</option>
+                  <option value="delete">Move to Trash</option>
+                </select>
+                <div className="settings-form-actions">
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={() => {
+                      if (!ruleName.trim() || !ruleMatch.trim()) {
+                        setRuleStatus("Enter rule name and match text");
+                        return;
+                      }
+                      const condition =
+                        ruleField === "from"
+                          ? ({ kind: "from", value: ruleMatch.trim() } as const)
+                          : ({ kind: "subject", value: ruleMatch.trim() } as const);
+                      const action = { kind: ruleAction } as const;
+                      void callHost<number>("save_rule", {
+                        rule: {
+                          id: null,
+                          name: ruleName.trim(),
+                          enabled: true,
+                          sortOrder: rules.length + 1,
+                          matchMode: "all",
+                          conditions: [condition],
+                          actions: [action],
+                        },
+                      })
+                        .then(() => callHost<Rule[]>("list_rules"))
+                        .then((next) => {
+                          if (next) setRules(next);
+                          setRuleName("");
+                          setRuleMatch("");
+                          setRuleStatus("Rule saved");
+                        })
+                        .catch((e) => setRuleStatus(String(e)));
+                    }}
+                  >
+                    Add rule
+                  </button>
+                  {ruleStatus && <span className="settings-status">{ruleStatus}</span>}
+                </div>
+              </div>
+
+              <div className="prefs-divider" />
+
+              <h3 className="prefs-subhead">Run Rules on Folder</h3>
+              <div className="settings-inline-form">
+                <select
+                  aria-label="Folder to run rules on"
+                  value={exportMbId}
+                  onChange={(e) => setExportMbId(e.currentTarget.value)}
+                >
+                  {exportMbList.length === 0 ? (
+                    <option value="">No mailboxes</option>
+                  ) : (
+                    exportMbList.map((mb) => (
+                      <option key={mb.id} value={String(mb.id)}>
+                        {mb.name}
+                      </option>
+                    ))
+                  )}
+                </select>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={!exportMbId || rules.length === 0}
+                  onClick={() => {
+                    const id = Number(exportMbId);
+                    if (!Number.isFinite(id)) return;
+                    setRuleStatus("Running rules…");
+                    void runRulesOnMailbox(id)
+                      .then((rep) => {
+                        setRuleStatus(
+                          `Scanned ${String(rep.scanned)} message(s) in ${rep.mailboxName}: ${String(rep.matched)} matched.`,
+                        );
+                        onSettingsRestored?.();
+                      })
+                      .catch((e) => setRuleStatus(String(e)));
+                  }}
+                >
+                  Run Now
+                </button>
+              </div>
+
+              <div className="prefs-divider" />
+
+              <h3 className="prefs-subhead">Blocked Senders</h3>
+              <div className="blocked-senders-add">
+                <input
+                  type="text"
+                  placeholder="sender@example.com or domain.com"
+                  value={blockInput}
+                  onChange={(e) => setBlockInput(e.currentTarget.value)}
+                />
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    const addr = blockInput.trim();
+                    if (!addr) return;
+                    void callHost<number>("save_rule", {
+                      rule: {
+                        id: null,
+                        name: `Block ${addr}`,
+                        enabled: true,
+                        sortOrder: 100,
+                        matchMode: "all",
+                        conditions: [{ kind: "from", value: addr }],
+                        actions: [{ kind: "markJunk" }],
+                      },
+                    })
+                      .then(() => {
+                        setBlockInput("");
+                        setRuleStatus(`Blocked ${addr}.`);
+                        void callHost<Rule[]>("list_rules").then((rows) => {
+                          if (Array.isArray(rows)) setRules(rows);
+                        });
+                      })
+                      .catch((e) => setRuleStatus(String(e)));
+                  }}
+                >
+                  Block
+                </button>
+              </div>
+              {(() => {
+                const blocked = rules.filter(
+                  (r) =>
+                    r.name.startsWith("Block ") &&
+                    r.actions.some((a) => a.kind === "markJunk"),
+                );
+                return blocked.length === 0 ? (
+                  <p className="prefs-note">No blocked senders.</p>
+                ) : (
+                  blocked.map((r) => (
+                    <div key={`blk-${String(r.id)}`} className="prefs-list-row">
+                      <span>{r.name.replace(/^Block\s+/, "")}</span>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => {
+                          void callHost<boolean>("delete_rule", {
+                            ruleId: Number(r.id),
+                          }).then((ok) => {
+                            if (ok) {
+                              setRules((prev) => prev.filter((x) => x.id !== r.id));
+                            }
+                          });
+                        }}
+                      >
+                        Unblock
+                      </button>
+                    </div>
+                  ))
+                );
+              })()}
+            </>
+          )}
+
+          {tab === "ai" && (
+            <>
+              <div className="prefs-form">
+                <span className="prefs-label">AI Assistant:</span>
+                <div className="prefs-control">
+                  <label className="prefs-check">
+                    <input
+                      type="checkbox"
+                      checked={aiSettings.enabled}
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        onSetAiEnabled(next);
+                        const updated = { ...aiSettings, enabled: next };
+                        setAiSettings(updated);
+                        void saveAiSettings(updated).catch(() => undefined);
+                      }}
+                    />
+                    <span>Enable optional AI features</span>
+                  </label>
+                </div>
+
+                <label className="prefs-label" htmlFor="ai-egress">
+                  Egress policy:
+                </label>
+                <div className="prefs-control">
+                  <select
+                    id="ai-egress"
+                    value={aiSettings.egressMode}
+                    onChange={(e) => setAiSettings({ ...aiSettings, egressMode: e.target.value })}
+                  >
+                    <option value="local-only">local-only</option>
+                    <option value="configured">configured</option>
+                    <option value="open">open</option>
+                  </select>
+                </div>
+
+                <label className="prefs-label" htmlFor="ai-cap">
+                  Monthly cap (USD):
+                </label>
+                <div className="prefs-control">
+                  <input
+                    id="ai-cap"
+                    type="text"
+                    placeholder="Optional e.g. 25.00"
+                    value={aiCapUsd}
+                    onChange={(e) => setAiCapUsd(e.target.value)}
+                  />
+                </div>
+
+                <span className="prefs-label top">Features:</span>
+                <div className="prefs-control full">
+                  <div className="s-feature-grid">
+                    {(
+                      [
+                        ["summarise", "Summarise thread"],
+                        ["draftReply", "Draft reply"],
+                        ["extract", "Extract items"],
+                        ["semanticFind", "Semantic find"],
+                        ["triage", "Triage inbox"],
+                        ["schedule", "Meeting schedule"],
+                      ] as const
+                    ).map(([k, label]) => (
+                      <label key={k} className="prefs-check">
+                        <input
+                          type="checkbox"
+                          checked={aiSettings.features[k]}
+                          onChange={(e) =>
+                            setAiSettings({
+                              ...aiSettings,
+                              features: { ...aiSettings.features, [k]: e.target.checked },
+                            })
+                          }
+                        />
+                        <span>{label}</span>
+                      </label>
+                    ))}
+                  </div>
+                  <div className="settings-form-actions">
+                    <button
+                      type="button"
+                      className="btn primary"
+                      onClick={() => {
+                        const capMicros = aiCapUsd.trim()
+                          ? Math.round(Number(aiCapUsd.trim()) * 1_000_000)
+                          : null;
+                        if (capMicros !== null && (!Number.isFinite(capMicros) || capMicros < 0)) {
+                          setAiStatus("Invalid spend cap");
+                          return;
+                        }
+                        const next: AiSettingsDraft = {
+                          ...aiSettings,
+                          monthlyCapMicros: capMicros,
+                        };
+                        void saveAiSettings(next)
+                          .then(() => {
+                            setAiSettings(next);
+                            setAiStatus("AI settings saved");
+                          })
+                          .catch((e) => setAiStatus(String(e)));
+                      }}
+                    >
+                      Save AI Settings
+                    </button>
+                    {aiStatus && <span className="settings-status">{aiStatus}</span>}
+                  </div>
+                  {usage && (
+                    <p className="prefs-note">
+                      30-day usage: {String(usage.requestCount)} requests ·{" "}
+                      {String(usage.monthInputTokens)} in / {String(usage.monthOutputTokens)} out
+                      tokens · ${(Number(usage.monthCostMicros) / 1_000_000).toFixed(4)}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="prefs-divider" />
+
+              <h3 className="prefs-subhead">Provider Profiles</h3>
+              {profiles.map((p) => (
+                <div key={String(p.id)} className="prefs-list-row">
+                  <span>
+                    {p.name} ({p.kind}: {p.model}) {p.isLocal ? "[local]" : "[hosted]"}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn danger"
+                    onClick={() => {
+                      void deleteProviderProfile(Number(p.id)).then(() =>
+                        setProfiles((prev) => prev.filter((x) => x.id !== p.id)),
+                      );
+                    }}
+                  >
+                    Delete
+                  </button>
+                </div>
+              ))}
+              <div className="settings-form-grid">
+                <input
+                  type="text"
+                  placeholder="Profile name"
+                  value={profName}
+                  onChange={(e) => setProfName(e.target.value)}
+                />
+                <select
+                  value={profKind}
+                  onChange={(e) =>
+                    setProfKind(e.target.value as "local" | "anthropic" | "openai-compatible")
+                  }
+                >
+                  <option value="local">local</option>
+                  <option value="anthropic">anthropic</option>
+                  <option value="openai-compatible">openai-compatible</option>
+                </select>
+                <input
+                  type="text"
+                  placeholder="Model"
+                  value={profModel}
+                  onChange={(e) => setProfModel(e.target.value)}
+                />
+                <input
+                  type="text"
+                  placeholder="Base URL (optional)"
+                  value={profUrl}
+                  onChange={(e) => setProfUrl(e.target.value)}
+                />
+                <div className="settings-form-actions">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      void saveProviderProfile({
+                        id: null,
+                        name: profName || "default",
+                        kind: profKind,
+                        model: profModel,
+                        baseUrl: profUrl.trim() || null,
+                        secretHandle: null,
+                        isDefault: profiles.length === 0,
+                      })
+                        .then(() => loadProviderProfiles())
+                        .then((next) => {
+                          setProfiles(next);
+                          setProfName("");
+                          setProfUrl("");
+                        })
+                        .catch((e) => setAiStatus(String(e)));
+                    }}
+                  >
+                    Add Profile
+                  </button>
+                </div>
+              </div>
+
+              <div className="prefs-divider" />
+
+              <h3 className="prefs-subhead">MCP Servers</h3>
+              {mcpServers.map((m) => (
+                <div key={String(m.id)} className="prefs-list-row">
+                  <span>
+                    {m.name} ({m.transport}) — {m.state}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn danger"
+                    onClick={() => {
+                      void deleteMcpServer(Number(m.id)).then(() =>
+                        setMcpServers((prev) => prev.filter((x) => x.id !== m.id)),
+                      );
+                    }}
+                  >
+                    Remove
+                  </button>
+                </div>
+              ))}
+              <div className="settings-form-grid">
+                <input
+                  type="text"
+                  placeholder="Server name (e.g. github)"
+                  value={mcpName}
+                  onChange={(e) => setMcpName(e.target.value)}
+                />
+                <input
+                  type="text"
+                  placeholder="Command (stdio)"
+                  value={mcpCmd}
+                  onChange={(e) => setMcpCmd(e.target.value)}
+                />
+                <div className="settings-form-actions">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      void saveMcpServer({
+                        id: null,
+                        name: mcpName.trim(),
+                        transport: "stdio",
+                        configJson: JSON.stringify({
+                          command: mcpCmd.trim(),
+                          args: [],
+                          env: {},
+                        }),
+                        enabled: true,
+                      })
+                        .then(() => loadMcpServers())
+                        .then((next) => {
+                          setMcpServers(next);
+                          setMcpName("");
+                          setMcpCmd("");
+                          setMcpStatus("MCP server saved");
+                        })
+                        .catch((e) => setMcpStatus(String(e)));
+                    }}
+                  >
+                    Add Server
+                  </button>
+                  {mcpStatus && <span className="settings-status">{mcpStatus}</span>}
+                </div>
+              </div>
+            </>
+          )}
+
+          {tab === "data" && (
+            <>
+              <h3 className="prefs-subhead">{t("settings-import-export")}</h3>
+              <div className="settings-stack">
+                <div className="settings-inline-form">
+                  <input
+                    type="text"
+                    placeholder="Local .mbox file or folder path"
+                    value={mboxInput}
+                    onChange={(e) => setMboxInput(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      void pickLocalPath("file", "Select .mbox archive or folder").then((p) => {
+                        if (p) setMboxInput(p);
+                      });
+                    }}
+                  >
+                    Browse…
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      if (!mboxInput.trim()) return;
+                      void importMboxPath(mboxInput.trim(), null)
+                        .then((r) =>
+                          setImportStatus(
+                            `Imported ${String(r.imported)} message(s) into ${r.mailboxName} (${String(r.skippedDuplicates)} duplicates skipped).`,
+                          ),
+                        )
+                        .catch((e) => setImportStatus(String(e)));
+                    }}
+                  >
+                    Import .mbox
+                  </button>
+                </div>
+                <div className="settings-inline-form">
+                  <input
+                    type="text"
+                    placeholder="Thunderbird profile directory"
+                    value={tbInput}
+                    onChange={(e) => setTbInput(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      void pickLocalPath("dir", "Select Thunderbird profile folder").then((p) => {
+                        if (p) setTbInput(p);
+                      });
+                    }}
+                  >
+                    Browse…
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      if (!tbInput.trim()) return;
+                      void importThunderbirdProfile(tbInput.trim())
+                        .then((r) =>
+                          setImportStatus(
+                            `Imported ${String(r.imported)} Thunderbird message(s) (${String(r.skippedDuplicates)} duplicates skipped).`,
+                          ),
+                        )
+                        .catch((e) => setImportStatus(String(e)));
+                    }}
+                  >
+                    Import Thunderbird
+                  </button>
+                </div>
+              </div>
+
+              <div className="prefs-divider" />
+
+              <h3 className="prefs-subhead">Contacts (vCard 4.0)</h3>
+              <div className="settings-stack">
+                <div className="settings-form-actions">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      void exportContactsVcard()
+                        .then((vc) => {
+                          setVcardInput(vc);
+                          setImportStatus(
+                            `Exported contacts as vCard 4.0 (${String(vc.length)} bytes).`,
+                          );
+                        })
+                        .catch((e) => setImportStatus(String(e)));
+                    }}
+                  >
+                    Export vCard 4.0
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      if (!vcardInput.trim()) return;
+                      void importContactsVcard(vcardInput)
+                        .then((n) => setImportStatus(`Imported ${String(n)} vCard contact(s).`))
+                        .catch((e) => setImportStatus(String(e)));
+                    }}
+                  >
+                    Import vCard text
+                  </button>
+                </div>
+                <textarea
+                  className="s-sig"
+                  rows={3}
+                  placeholder="Paste vCard (.vcf) content here or click Export vCard 4.0"
+                  value={vcardInput}
+                  onChange={(e) => setVcardInput(e.target.value)}
+                />
+                {importStatus && <p className="prefs-note">{importStatus}</p>}
+              </div>
+
+              <div className="prefs-divider" />
+
+              <h3 className="prefs-subhead">Export Mailbox (.mbox)</h3>
+              <div className="settings-stack">
+                <div className="settings-inline-form">
+                  <select
+                    aria-label="Mailbox to export"
+                    value={exportMbId}
+                    onChange={(e) => setExportMbId(e.currentTarget.value)}
+                  >
+                    {exportMbList.length === 0 ? (
+                      <option value="">No mailboxes</option>
+                    ) : (
+                      exportMbList.map((mb) => (
+                        <option key={mb.id} value={String(mb.id)}>
+                          {mb.name}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={!exportMbId}
+                    onClick={() => {
+                      const id = Number(exportMbId);
+                      if (!Number.isFinite(id)) return;
+                      void exportMailboxMbox(id, null)
+                        .then((rep) =>
+                          setImportStatus(
+                            `Exported ${String(rep.exported)} message(s) from ${rep.mailboxName} to ${rep.path}.`,
+                          ),
+                        )
+                        .catch((e) => setImportStatus(String(e)));
+                    }}
+                  >
+                    Export .mbox
+                  </button>
+                </div>
+              </div>
+
+              <div className="prefs-divider" />
+
+              <h3 className="prefs-subhead">Settings Backup &amp; Restore</h3>
+              <div className="settings-stack">
+                <div className="settings-form-actions">
+                  <input
+                    ref={backupInputRef}
+                    type="file"
+                    accept=".json,application/json"
+                    style={{ display: "none" }}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = "";
+                      if (file) void handleImportSettingsFile(file);
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => void handleExportSettingsJson()}
+                  >
+                    Export Settings (.json)
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => backupInputRef.current?.click()}
+                  >
+                    Import Settings (.json)
+                  </button>
+                </div>
+                {backupStatus && <p className="prefs-note">{backupStatus}</p>}
+              </div>
+
+              <div className="prefs-divider" />
+
+              <h3 className="prefs-subhead">CalDAV &amp; CardDAV Sync</h3>
+              <div className="settings-stack">
+                <div className="dav-presets">
+                  {[
+                    { label: "iCloud", url: "https://caldav.icloud.com/" },
+                    { label: "Fastmail", url: "https://caldav.fastmail.com/" },
+                    { label: "Nextcloud", url: "https://cloud.example.com/remote.php/dav/" },
+                    { label: ".ics Feed", url: "https://example.com/calendar.ics" },
+                  ].map((pr) => (
+                    <button
+                      key={pr.label}
+                      type="button"
+                      className="btn ob-provider-pill"
+                      onClick={() => setDavUrl(pr.url)}
+                    >
+                      {pr.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="settings-inline-form">
+                  <input
+                    type="text"
+                    placeholder="CalDAV / CardDAV server or .ics URL"
+                    value={davUrl}
+                    onChange={(e) => setDavUrl(e.target.value)}
+                  />
+                </div>
+                <div className="settings-inline-form">
+                  <input
+                    type="text"
+                    placeholder="Username (email)"
+                    value={davUser}
+                    onChange={(e) => setDavUser(e.target.value)}
+                  />
+                  <input
+                    type="password"
+                    placeholder="App password"
+                    value={davPass}
+                    onChange={(e) => setDavPass(e.target.value)}
+                  />
+                </div>
+                <div className="settings-inline-form">
+                  <select
+                    aria-label="DAV source type"
+                    value={davKind}
+                    onChange={(e) =>
+                      setDavKind(e.currentTarget.value === "carddav" ? "carddav" : "caldav")
+                    }
+                  >
+                    <option value="caldav">CalDAV / .ics</option>
+                    <option value="carddav">CardDAV</option>
+                  </select>
+                  <input
+                    type="text"
+                    placeholder="Label (e.g. Nextcloud Work)"
+                    value={davName}
+                    onChange={(e) => setDavName(e.target.value)}
+                  />
+                  <select
+                    aria-label="Background sync interval"
+                    value={String(davInterval)}
+                    onChange={(e) => setDavInterval(Number(e.currentTarget.value))}
+                  >
+                    <option value="300">Every 5 min</option>
+                    <option value="900">Every 15 min</option>
+                    <option value="1800">Every 30 min</option>
+                    <option value="3600">Every hour</option>
+                  </select>
+                </div>
+                <label className="msgopt-item">
+                  <input
+                    type="checkbox"
+                    checked={davEnabled}
+                    onChange={(e) => setDavEnabled(e.currentTarget.checked)}
+                  />
+                  <span>Enable automatic two-way background sync</span>
+                </label>
+                <div className="settings-form-actions">
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={davBusy || !davUrl.trim()}
+                    onClick={() => {
+                      setDavBusy(true);
+                      setDavStatus("");
+                      void saveDavSource({
+                        id: null,
+                        kind: davKind,
+                        name: davName.trim(),
+                        url: davUrl.trim(),
+                        username: davUser.trim(),
+                        password: davPass ? davPass : null,
+                        intervalSecs: davInterval,
+                        enabled: davEnabled,
+                      })
+                        .then(async (saved) => {
+                          setDavName("");
+                          setDavUrl("");
+                          setDavUser("");
+                          setDavPass("");
+                          setDavSources(await listDavSources());
+                          setDavStatus(`Saved auto-sync source “${saved.name}” (password stored in OS keyring).`);
+                        })
+                        .catch((e) => setDavStatus(String(e)))
+                        .finally(() => setDavBusy(false));
+                    }}
+                  >
+                    Save Auto-Sync Source
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={davBusy || !davUrl.trim()}
+                    onClick={() => {
+                      setDavBusy(true);
+                      setDavStatus("");
+                      void syncCaldavSource(davUrl.trim(), davUser.trim(), davPass)
+                        .then((msg) => setDavStatus(msg))
+                        .catch((e) => setDavStatus(String(e)))
+                        .finally(() => {
+                          setDavPass("");
+                          setDavBusy(false);
+                        });
+                    }}
+                  >
+                    Sync CalDAV / .ics
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={davBusy || !davUrl.trim()}
+                    onClick={() => {
+                      setDavBusy(true);
+                      setDavStatus("");
+                      void syncCarddavSource(davUrl.trim(), davUser.trim(), davPass)
+                        .then((msg) => setDavStatus(msg))
+                        .catch((e) => setDavStatus(String(e)))
+                        .finally(() => {
+                          setDavPass("");
+                          setDavBusy(false);
+                        });
+                    }}
+                  >
+                    Sync CardDAV
+                  </button>
+                </div>
+                {davStatus && <p className="prefs-note">{davStatus}</p>}
+                {davSources.length > 0 && (
+                  <div className="dav-source-list">
+                    {davSources.map((src) => (
+                      <div key={src.id} className="dav-source-row">
+                        <div className="dav-source-meta">
+                          <strong>
+                            {src.name} ({src.kind.toUpperCase()})
+                          </strong>
+                          <span>
+                            {src.url} · every {Math.round(src.intervalSecs / 60)}m
+                            {src.lastSyncAt
+                              ? ` · synced ${new Date(src.lastSyncAt * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`
+                              : " · not synced yet"}
+                          </span>
+                          {src.lastError && <span className="dav-source-err">{src.lastError}</span>}
+                        </div>
+                        <div className="dav-source-acts">
+                          <button
+                            type="button"
+                            className="btn"
+                            disabled={davBusy}
+                            onClick={() => {
+                              setDavBusy(true);
+                              setDavStatus("");
+                              void syncDavSourceNow(src.id)
+                                .then(async (msg) => {
+                                  setDavStatus(msg);
+                                  setDavSources(await listDavSources());
+                                })
+                                .catch(async (e) => {
+                                  setDavStatus(String(e));
+                                  setDavSources(await listDavSources());
+                                })
+                                .finally(() => setDavBusy(false));
+                            }}
+                          >
+                            Sync Now
+                          </button>
+                          <button
+                            type="button"
+                            className="btn danger"
+                            disabled={davBusy}
+                            onClick={() => {
+                              void deleteDavSource(src.id).then(async () => {
+                                setDavSources(await listDavSources());
+                              });
+                            }}
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+
+          {tab === "updates" && (
+            <div className="prefs-form">
+              <span className="prefs-label">{t("settings-updates")}:</span>
+              <div className="prefs-control">
+                <label className="prefs-check">
+                  <input
+                    type="checkbox"
+                    checked={autoCheckUpdates}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setAutoCheckUpdates(next);
+                      setAutoCheckUpdatesPref(next);
+                    }}
+                  />
+                  <span>Automatically check for updates on launch</span>
+                </label>
+                <label className="prefs-check">
+                  <input
+                    type="checkbox"
+                    checked={autoDownloadUpdates}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setAutoDownloadUpdates(next);
+                      setAutoDownloadUpdatesPref(next);
+                    }}
+                  />
+                  <span>Automatically download AppImage updates in background</span>
+                </label>
+                {skippedVersion && (
+                  <div className="prefs-inline-row">
+                    <span className="prefs-note">Skipped version: v{skippedVersion}</span>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        setSkippedUpdateVersionPref("");
+                        setSkippedVersion("");
+                      }}
+                    >
+                      Clear skipped
+                    </button>
+                  </div>
+                )}
+                <div className="prefs-inline-row">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      setUpdateErr("");
+                      void checkForUpdates()
+                        .then((r) => setUpdateResult(r))
+                        .catch((e) => setUpdateErr(String(e)));
+                    }}
+                  >
+                    {t("settings-check-updates")}
+                  </button>
+                  {updateResult && (
+                    <span className="prefs-note">
+                      Install: <strong>{updateResult.installMethod}</strong>
+                    </span>
+                  )}
+                </div>
+                {updateResult && (
+                  <p className="prefs-note">
+                    {updateResult.blockedReason
+                      ? updateResult.blockedReason
+                      : updateResult.updateAvailable
+                        ? `Update v${updateResult.latestVersion ?? ""} available (${updateResult.mode})`
+                        : `Up to date (v${updateResult.currentVersion}, mode: ${updateResult.mode})`}
+                  </p>
+                )}
+                {updateResult?.updateAvailable && updateResult.latestVersion && updateResult.installMethod === "appimage" && (
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={updateBusy}
+                    onClick={() => {
+                      setUpdateBusy(true);
+                      setUpdateApplyStatus("Downloading & verifying update…");
+                      void applyAppimageUpdate(updateResult.latestVersion!)
+                        .then(async (res) => {
+                          setUpdateApplyStatus("Restarting into new version…");
+                          await restartIntoUpdate(res.newPath);
+                        })
+                        .catch((e) => setUpdateApplyStatus(String(e)))
+                        .finally(() => setUpdateBusy(false));
+                    }}
+                  >
+                    {updateBusy ? "Updating…" : "Update & Restart"}
+                  </button>
+                )}
+                {updateResult?.updateAvailable && updateResult.upgradeHint && (
+                  <div className="prefs-inline-row">
+                    <code className="update-cmd-hint">{updateResult.upgradeHint}</code>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(updateResult.upgradeHint!).catch(() => undefined);
+                        setUpdateApplyStatus("Upgrade command copied.");
+                      }}
+                    >
+                      Copy
+                    </button>
+                  </div>
+                )}
+                {updateResult?.releaseNotes && (
+                  <pre className="update-notes-box">{updateResult.releaseNotes}</pre>
+                )}
+                {updateApplyStatus && <p className="prefs-note">{updateApplyStatus}</p>}
+              </div>
+
+              <span className="prefs-label">Desktop launcher:</span>
+              <div className="prefs-control">
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    void installDesktopIntegration()
+                      .then((ds) => setDesktopStatus(ds))
+                      .catch((e) => setUpdateErr(String(e)));
+                  }}
+                >
+                  {desktopStatus?.integrated && desktopStatus.execMatchesCurrent
+                    ? "Launcher installed"
+                    : t("settings-install-desktop")}
+                </button>
+                {updateErr && <p className="prefs-note">{updateErr}</p>}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <footer className="settings-footer">
+          <span className="settings-esc-hint">Esc closes</span>
+          <button type="button" className="btn primary" onClick={onClose}>
+            Done
+          </button>
+        </footer>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,38 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Amalgative Mail",
+  "version": "0.2.17",
+  "identifier": "com.amalgative.mail",
+  "build": {
+    "frontendDist": "../../apps/ui-next/dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "Amalgative Mail",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 720,
+        "minHeight": 480,
+        "resizable": true,
+        "decorations": false,
+        "transparent": false,
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-src 'self' lmmail-body: lmmail-link:"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "../../packaging/icon.png",
+      "../../packaging/icon.ico",
+      "../../packaging/icon.icns"
+    ]
+  }
+}

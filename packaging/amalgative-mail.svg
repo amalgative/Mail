@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="Amalgative Mail">
+  <title>Amalgative Mail</title>
+  <rect width="100" height="100" rx="22" fill="#000000"/>
+  <path d="M 20 76.5 L 20 23.5 L 54 61.04 L 46 70.09 L 32 54.6 L 32 76.5 Z" fill="#F97316"/>
+  <g transform="translate(26,0)">
+    <path d="M 6 76.5 L 54 23.5 L 54 76.5 L 42 76.5 L 42 54.6 L 22.2 76.5 Z" fill="#ffffff"/>
+  </g>
+</svg>

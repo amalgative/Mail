@@ -1,0 +1,658 @@
+//! Automatic two-way CalDAV & CardDAV background sync and write-back.
+//! Passwords are stored exclusively in the OS keyring via `lm_secrets` — never in SQLite.
+
+use lm_caldav::{CalDavClient, PutOutcome};
+use lm_carddav::CardDavClient;
+use lm_secrets::record::SecretRecord;
+use lm_secrets::store::BlockingSecretStore;
+use lm_secrets::Secret;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
+#[serde(rename_all = "camelCase")]
+pub struct DavSourceDto {
+    pub id: i64,
+    pub kind: String,
+    pub name: String,
+    pub url: String,
+    pub username: String,
+    pub has_password: bool,
+    pub interval_secs: i64,
+    pub enabled: bool,
+    pub last_sync_at: Option<i64>,
+    pub last_status: Option<String>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, ts_rs::TS)]
+#[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
+#[serde(rename_all = "camelCase")]
+pub struct DavSourceInput {
+    pub id: Option<i64>,
+    pub kind: String,
+    pub name: String,
+    pub url: String,
+    pub username: String,
+    pub password: Option<String>,
+    pub interval_secs: i64,
+    pub enabled: bool,
+}
+
+fn secret_handle_for(id: i64) -> String {
+    format!("dav-source:{id}")
+}
+
+fn b64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 63) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn extract_host(url: &str) -> Option<String> {
+    let after = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let authority = after.split('/').next()?;
+    let host_port = authority.rsplit('@').next()?;
+    if host_port.starts_with('[') {
+        let end = host_port.find(']')?;
+        Some(host_port[1..end].to_string())
+    } else {
+        Some(host_port.split(':').next()?.to_string())
+    }
+}
+
+fn load_password_for_handle(handle: Option<&str>) -> String {
+    let Some(h) = handle.filter(|s| !s.trim().is_empty()) else {
+        return String::new();
+    };
+    let Ok(store) = BlockingSecretStore::open() else {
+        return String::new();
+    };
+    match store.get(h) {
+        Ok(Some(SecretRecord::Password { password })) => {
+            String::from_utf8_lossy(password.expose()).into_owned()
+        }
+        _ => String::new(),
+    }
+}
+
+fn build_auth_header(username: &str, password: &str) -> Option<String> {
+    if username.trim().is_empty() {
+        None
+    } else {
+        Some(format!(
+            "Basic {}",
+            b64_encode(format!("{}:{}", username.trim(), password).as_bytes())
+        ))
+    }
+}
+
+fn resolve_resource_url(collection_url: &str, href: Option<&str>, uid: &str, ext: &str) -> String {
+    if let Some(h) = href.filter(|s| !s.trim().is_empty()) {
+        return lm_caldav::xml::resolve_href(collection_url, h);
+    }
+    let base = if collection_url.ends_with('/') {
+        collection_url.to_string()
+    } else {
+        format!("{collection_url}/")
+    };
+    let safe_uid: String = uid
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("{base}{safe_uid}.{ext}")
+}
+
+pub fn list_dav_sources(conn: &Connection) -> Result<Vec<DavSourceDto>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, kind, name, url, username, secret_handle, interval_secs, enabled,
+                    last_sync_at, last_status, last_error
+             FROM dav_sources ORDER BY kind, name, id",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| {
+            let handle: Option<String> = r.get(5)?;
+            Ok(DavSourceDto {
+                id: r.get(0)?,
+                kind: r.get(1)?,
+                name: r.get(2)?,
+                url: r.get(3)?,
+                username: r.get(4)?,
+                has_password: handle.as_deref().is_some_and(|s| !s.trim().is_empty()),
+                interval_secs: r.get(6)?,
+                enabled: r.get::<_, i64>(7)? != 0,
+                last_sync_at: r.get(8)?,
+                last_status: r.get(9)?,
+                last_error: r.get(10)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())
+}
+
+pub fn save_dav_source(
+    conn: &Connection,
+    input: DavSourceInput,
+    now_utc: i64,
+) -> Result<DavSourceDto, String> {
+    let kind = input.kind.trim().to_ascii_lowercase();
+    if kind != "caldav" && kind != "carddav" {
+        return Err("source kind must be 'caldav' or 'carddav'".into());
+    }
+    let url = input.url.trim().to_string();
+    if url.is_empty()
+        || !(url.starts_with("https://")
+            || url.starts_with("http://")
+            || (kind == "caldav" && url.starts_with("webcal://")))
+    {
+        return Err("enter a valid https://, http://, or webcal:// URL".into());
+    }
+    let name = if input.name.trim().is_empty() {
+        extract_host(&url.replace("webcal://", "https://")).unwrap_or_else(|| "DAV Source".into())
+    } else {
+        input.name.trim().to_string()
+    };
+    let interval = input.interval_secs.clamp(60, 86_400);
+    let username = input.username.trim().to_string();
+
+    let id = if let Some(existing_id) = input.id {
+        conn.execute(
+            "UPDATE dav_sources SET kind=?2, name=?3, url=?4, username=?5, interval_secs=?6, enabled=?7 WHERE id=?1",
+            params![
+                existing_id,
+                kind,
+                name,
+                url,
+                username,
+                interval,
+                if input.enabled { 1i64 } else { 0i64 }
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        existing_id
+    } else {
+        conn.execute(
+            "INSERT INTO dav_sources (kind, name, url, username, secret_handle, interval_secs, enabled, created_at)
+             VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7)",
+            params![
+                kind,
+                name,
+                url,
+                username,
+                interval,
+                if input.enabled { 1i64 } else { 0i64 },
+                now_utc
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.last_insert_rowid()
+    };
+
+    if let Some(pw) = input.password.as_deref().filter(|s| !s.is_empty()) {
+        let handle = secret_handle_for(id);
+        let store = BlockingSecretStore::open()
+            .map_err(|e| format!("OS keyring unavailable to store DAV password: {e}"))?;
+        store
+            .put(
+                &handle,
+                &SecretRecord::Password {
+                    password: Secret::new(pw.as_bytes().to_vec()),
+                },
+            )
+            .map_err(|e| format!("could not save DAV password in keyring: {e}"))?;
+        conn.execute(
+            "UPDATE dav_sources SET secret_handle = ?2 WHERE id = ?1",
+            params![id, handle],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    list_dav_sources(conn)?
+        .into_iter()
+        .find(|s| s.id == id)
+        .ok_or_else(|| "saved DAV source not found".into())
+}
+
+pub fn delete_dav_source(conn: &Connection, id: i64) -> Result<(), String> {
+    let handle: Option<String> = conn
+        .query_row(
+            "SELECT secret_handle FROM dav_sources WHERE id = ?1",
+            [id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+        .flatten();
+    let _ = conn.execute(
+        "UPDATE calendars SET source_id = NULL WHERE source_id = ?1",
+        [id],
+    );
+    let _ = conn.execute(
+        "UPDATE address_books SET source_id = NULL WHERE source_id = ?1",
+        [id],
+    );
+    conn.execute("DELETE FROM dav_sources WHERE id = ?1", [id])
+        .map_err(|e| e.to_string())?;
+    if let Some(h) = handle.filter(|s| !s.trim().is_empty()) {
+        if let Ok(store) = BlockingSecretStore::open() {
+            let _ = store.delete(&h);
+        }
+    }
+    Ok(())
+}
+
+pub fn due_dav_source_ids(conn: &Connection, now_utc: i64) -> Vec<i64> {
+    let mut stmt = match conn.prepare(
+        "SELECT id FROM dav_sources
+         WHERE enabled = 1 AND (last_sync_at IS NULL OR (?1 - last_sync_at) >= interval_secs)
+         ORDER BY COALESCE(last_sync_at, 0), id",
+    ) {
+        Ok(s) => s,
+        Err(_) => return Vec::new(),
+    };
+    stmt.query_map([now_utc], |r| r.get::<_, i64>(0))
+        .map(|it| it.filter_map(Result::ok).collect())
+        .unwrap_or_default()
+}
+
+pub fn sync_dav_source_by_id(conn: &Connection, id: i64, now_utc: i64) -> Result<String, String> {
+    let settings = crate::ai::get_ai_settings(conn).map_err(|e| e.to_string())?;
+    if settings.egress_mode == "local-only" {
+        let msg = "DAV sync is disabled in local-only egress mode.".to_string();
+        let _ = conn.execute(
+            "UPDATE dav_sources SET last_error = ?2 WHERE id = ?1",
+            params![id, msg],
+        );
+        return Err(msg);
+    }
+    let row: Option<(String, String, String, Option<String>)> = conn
+        .query_row(
+            "SELECT kind, url, username, secret_handle FROM dav_sources WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some((kind, url, username, handle)) = row else {
+        return Err("DAV source not found".into());
+    };
+    let password = load_password_for_handle(handle.as_deref());
+    let res = if kind == "caldav" {
+        crate::calendar::sync_caldav_or_ics_with_source(
+            conn,
+            &url,
+            &username,
+            &password,
+            now_utc,
+            Some(id),
+        )
+    } else {
+        crate::contacts::sync_carddav_with_source(conn, &url, &username, &password, Some(id))
+    };
+    match res {
+        Ok(msg) => {
+            let _ = conn.execute(
+                "UPDATE dav_sources SET last_sync_at=?2, last_status=?3, last_error=NULL WHERE id=?1",
+                params![id, now_utc, msg],
+            );
+            Ok(msg)
+        }
+        Err(err) => {
+            let _ = conn.execute(
+                "UPDATE dav_sources SET last_sync_at=?2, last_error=?3 WHERE id=?1",
+                params![id, now_utc, err],
+            );
+            Err(err)
+        }
+    }
+}
+
+pub fn push_event_writeback(conn: &Connection, event_id: i64) -> Option<String> {
+    let settings = crate::ai::get_ai_settings(conn).ok()?;
+    if settings.egress_mode == "local-only" {
+        return None;
+    }
+    struct EventWriteRow {
+        uid: String,
+        href: Option<String>,
+        etag: Option<String>,
+        raw_ical: String,
+        kind: String,
+        cal_url: String,
+        source_id: Option<i64>,
+        read_only: i64,
+    }
+    let row: Option<EventWriteRow> = conn
+        .query_row(
+            "SELECT e.uid, e.href, e.etag, e.raw_ical,
+                    c.kind, COALESCE(c.url, ''), c.source_id, c.read_only
+             FROM events e JOIN calendars c ON c.id = e.calendar_id
+             WHERE e.id = ?1",
+            [event_id],
+            |r| {
+                Ok(EventWriteRow {
+                    uid: r.get(0)?,
+                    href: r.get(1)?,
+                    etag: r.get(2)?,
+                    raw_ical: r.get(3)?,
+                    kind: r.get(4)?,
+                    cal_url: r.get(5)?,
+                    source_id: r.get(6)?,
+                    read_only: r.get(7)?,
+                })
+            },
+        )
+        .optional()
+        .ok()
+        .flatten();
+    let EventWriteRow {
+        uid,
+        href,
+        etag,
+        raw_ical,
+        kind,
+        cal_url,
+        source_id,
+        read_only,
+    } = row?;
+    if kind != "caldav" || read_only != 0 || cal_url.is_empty() {
+        return None;
+    }
+    let (username, handle): (String, Option<String>) = source_id
+        .and_then(|sid| {
+            conn.query_row(
+                "SELECT username, secret_handle FROM dav_sources WHERE id = ?1",
+                [sid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok()
+        })
+        .unwrap_or_else(|| (String::new(), None));
+    let password = load_password_for_handle(handle.as_deref());
+    let host = extract_host(&cal_url)?;
+    let mut policy = lm_policy::EgressPolicy::new(lm_policy::EgressMode::Configured);
+    policy
+        .allow(&host, lm_policy::HostKind::MailOrCalendar)
+        .ok()?;
+    let http = lm_policy::HttpClient::new(policy, std::time::Duration::from_secs(15)).ok()?;
+    let client = CalDavClient::new(&http, build_auth_header(&username, &password));
+    let res_url = resolve_resource_url(&cal_url, href.as_deref(), &uid, "ics");
+    match client.put_event(&res_url, &raw_ical, etag.as_deref()) {
+        Ok(PutOutcome::Created { etag: new_etag }) | Ok(PutOutcome::Updated { etag: new_etag }) => {
+            let _ = conn.execute(
+                "UPDATE events SET href = ?2, etag = COALESCE(?3, etag) WHERE id = ?1",
+                params![event_id, res_url, new_etag],
+            );
+            None
+        }
+        Ok(PutOutcome::Conflict { .. }) => {
+            Some("CalDAV conflict detected; refresh calendar to reconcile.".into())
+        }
+        Err(e) => Some(format!("CalDAV write-back failed: {e}")),
+    }
+}
+
+pub fn delete_event_writeback(
+    conn: &Connection,
+    calendar_id: i64,
+    href: Option<&str>,
+    etag: Option<&str>,
+) -> Option<String> {
+    let href = href.filter(|s| !s.trim().is_empty())?;
+    let settings = crate::ai::get_ai_settings(conn).ok()?;
+    if settings.egress_mode == "local-only" {
+        return None;
+    }
+    let row: Option<(String, String, Option<i64>, i64)> = conn
+        .query_row(
+            "SELECT kind, COALESCE(url, ''), source_id, read_only FROM calendars WHERE id = ?1",
+            [calendar_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    let (kind, cal_url, source_id, read_only) = row?;
+    if kind != "caldav" || read_only != 0 || cal_url.is_empty() {
+        return None;
+    }
+    let (username, handle): (String, Option<String>) = source_id
+        .and_then(|sid| {
+            conn.query_row(
+                "SELECT username, secret_handle FROM dav_sources WHERE id = ?1",
+                [sid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok()
+        })
+        .unwrap_or_else(|| (String::new(), None));
+    let password = load_password_for_handle(handle.as_deref());
+    let host = extract_host(&cal_url)?;
+    let mut policy = lm_policy::EgressPolicy::new(lm_policy::EgressMode::Configured);
+    policy
+        .allow(&host, lm_policy::HostKind::MailOrCalendar)
+        .ok()?;
+    let http = lm_policy::HttpClient::new(policy, std::time::Duration::from_secs(15)).ok()?;
+    let client = CalDavClient::new(&http, build_auth_header(&username, &password));
+    let res_url = lm_caldav::xml::resolve_href(&cal_url, href);
+    client
+        .delete_event(&res_url, etag)
+        .err()
+        .map(|e| format!("CalDAV delete write-back failed: {e}"))
+}
+
+pub fn push_contact_writeback(conn: &Connection, contact_id: i64) -> Option<String> {
+    let settings = crate::ai::get_ai_settings(conn).ok()?;
+    if settings.egress_mode == "local-only" {
+        return None;
+    }
+    struct ContactWriteRow {
+        uid: String,
+        href: Option<String>,
+        etag: Option<String>,
+        raw_vcard: String,
+        ab_url: String,
+        source_id: Option<i64>,
+        read_only: i64,
+    }
+    let row: Option<ContactWriteRow> = conn
+        .query_row(
+            "SELECT c.uid, c.href, c.etag, c.raw_vcard, COALESCE(ab.url, ''), ab.source_id, ab.read_only
+             FROM contacts c JOIN address_books ab ON ab.id = c.address_book_id
+             WHERE c.id = ?1",
+            [contact_id],
+            |r| {
+                Ok(ContactWriteRow {
+                    uid: r.get(0)?,
+                    href: r.get(1)?,
+                    etag: r.get(2)?,
+                    raw_vcard: r.get(3)?,
+                    ab_url: r.get(4)?,
+                    source_id: r.get(5)?,
+                    read_only: r.get(6)?,
+                })
+            },
+        )
+        .optional()
+        .ok()
+        .flatten();
+    let ContactWriteRow {
+        uid,
+        href,
+        etag,
+        raw_vcard,
+        ab_url,
+        source_id,
+        read_only,
+    } = row?;
+    if read_only != 0 || ab_url.is_empty() {
+        return None;
+    }
+    let (username, handle): (String, Option<String>) = source_id
+        .and_then(|sid| {
+            conn.query_row(
+                "SELECT username, secret_handle FROM dav_sources WHERE id = ?1",
+                [sid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok()
+        })
+        .unwrap_or_else(|| (String::new(), None));
+    let password = load_password_for_handle(handle.as_deref());
+    let host = extract_host(&ab_url)?;
+    let mut policy = lm_policy::EgressPolicy::new(lm_policy::EgressMode::Configured);
+    policy
+        .allow(&host, lm_policy::HostKind::MailOrCalendar)
+        .ok()?;
+    let http = lm_policy::HttpClient::new(policy, std::time::Duration::from_secs(15)).ok()?;
+    let client = CardDavClient::new(&http, build_auth_header(&username, &password));
+    let res_url = resolve_resource_url(&ab_url, href.as_deref(), &uid, "vcf");
+    match client.put_vcard(&res_url, &raw_vcard, etag.as_deref()) {
+        Ok(new_etag) => {
+            let _ = conn.execute(
+                "UPDATE contacts SET href = ?2, etag = COALESCE(?3, etag) WHERE id = ?1",
+                params![contact_id, res_url, new_etag],
+            );
+            None
+        }
+        Err(e) => Some(format!("CardDAV write-back failed: {e}")),
+    }
+}
+
+pub fn delete_contact_writeback(
+    conn: &Connection,
+    address_book_id: i64,
+    href: Option<&str>,
+    etag: Option<&str>,
+) -> Option<String> {
+    let href = href.filter(|s| !s.trim().is_empty())?;
+    let settings = crate::ai::get_ai_settings(conn).ok()?;
+    if settings.egress_mode == "local-only" {
+        return None;
+    }
+    let row: Option<(String, Option<i64>, i64)> = conn
+        .query_row(
+            "SELECT COALESCE(url, ''), source_id, read_only FROM address_books WHERE id = ?1",
+            [address_book_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    let (ab_url, source_id, read_only) = row?;
+    if read_only != 0 || ab_url.is_empty() {
+        return None;
+    }
+    let (username, handle): (String, Option<String>) = source_id
+        .and_then(|sid| {
+            conn.query_row(
+                "SELECT username, secret_handle FROM dav_sources WHERE id = ?1",
+                [sid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok()
+        })
+        .unwrap_or_else(|| (String::new(), None));
+    let password = load_password_for_handle(handle.as_deref());
+    let host = extract_host(&ab_url)?;
+    let mut policy = lm_policy::EgressPolicy::new(lm_policy::EgressMode::Configured);
+    policy
+        .allow(&host, lm_policy::HostKind::MailOrCalendar)
+        .ok()?;
+    let http = lm_policy::HttpClient::new(policy, std::time::Duration::from_secs(15)).ok()?;
+    let client = CardDavClient::new(&http, build_auth_header(&username, &password));
+    let res_url = lm_carddav::xml::resolve_href(&ab_url, href);
+    client
+        .delete_vcard(&res_url, etag)
+        .err()
+        .map(|e| format!("CardDAV delete write-back failed: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dav_sources_crud_due_check_and_local_only_block() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = lm_store::Store::open(dir.path().join("store.db")).unwrap();
+        let conn = store.conn();
+
+        let saved = save_dav_source(
+            conn,
+            DavSourceInput {
+                id: None,
+                kind: "caldav".into(),
+                name: "Nextcloud".into(),
+                url: "https://dav.example.org/cal/".into(),
+                username: "alice".into(),
+                password: None,
+                interval_secs: 600,
+                enabled: true,
+            },
+            1000,
+        )
+        .unwrap();
+        assert_eq!(saved.name, "Nextcloud");
+        assert_eq!(saved.interval_secs, 600);
+        assert!(!saved.has_password);
+
+        // Never synced -> due immediately
+        assert_eq!(due_dav_source_ids(conn, 1000), vec![saved.id]);
+
+        // Mark synced at 1000 -> not due at 1200, due at 1700
+        conn.execute(
+            "UPDATE dav_sources SET last_sync_at = 1000 WHERE id = ?1",
+            [saved.id],
+        )
+        .unwrap();
+        assert!(due_dav_source_ids(conn, 1200).is_empty());
+        assert_eq!(due_dav_source_ids(conn, 1700), vec![saved.id]);
+
+        // Blocks in local-only mode
+        conn.execute(
+            "UPDATE ai_settings SET egress_mode = 'local-only' WHERE id = 1",
+            [],
+        )
+        .ok();
+        // If ai_settings row isn't present yet, create it
+        let mut s = crate::ai::get_ai_settings(conn).unwrap();
+        s.egress_mode = "local-only".into();
+        let _ = crate::ai::save_ai_settings(conn, s);
+        let err = sync_dav_source_by_id(conn, saved.id, 1700);
+        assert!(err.is_err());
+
+        delete_dav_source(conn, saved.id).unwrap();
+        assert!(list_dav_sources(conn).unwrap().is_empty());
+    }
+}

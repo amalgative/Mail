@@ -1,0 +1,2099 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { CalendarInfo } from "../ipc/CalendarInfo";
+import type { EventOccurrence } from "../ipc/EventOccurrence";
+import type { ParsedEventPreview } from "../ipc/ParsedEventPreview";
+import {
+  createCalendar,
+  deleteCalendar,
+  deleteCalendarEvent,
+  deleteEventOccurrence,
+  editEventOccurrence,
+  exportCalendarIcs,
+  importCalendarIcs,
+  loadCalendars,
+  loadOccurrences,
+  parseNaturalEventText,
+  pickLocalPath,
+  saveCalendarEvent,
+  sendEventInvites,
+  setCalendarVisible,
+  suggestRecipients,
+  updateCalendar,
+} from "../lib/store";
+import { COMMON_TIMEZONES, getSecondaryTzPref, setSecondaryTzPref } from "../lib/prefs";
+import type { RecipientSuggestion } from "../ipc/RecipientSuggestion";
+import { Icon } from "./Icon";
+
+const CAL_COLOURS = ["#3478F6", "#AF52DE", "#FF2D55", "#FF9500", "#28CD41"] as const;
+const HOUR_START = 0;
+const HOUR_COUNT = 24; // full 00:00 .. 23:00 scrollable day
+const HOUR_PX = 44;
+
+export type CalendarSpan = "day" | "week" | "month" | "year" | "agenda";
+
+interface EventDraft {
+  id: number | null;
+  calendarId: number;
+  summary: string;
+  location: string;
+  description: string;
+  startLocal: string;
+  endLocal: string;
+  isAllDay: boolean;
+  rrule: string;
+  alarmOffsetSecs: number | null;
+  readOnly: boolean;
+  attendees: string[];
+  sendInvites: boolean;
+  isRecurringSeries: boolean;
+  isOverride: boolean;
+  origStartUtc: number;
+  tzid: string;
+}
+
+function toLocalInputValue(unixSecs: number): string {
+  const d = new Date(unixSecs * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function fromLocalInputValue(val: string): number {
+  const ms = Date.parse(val);
+  return Number.isFinite(ms) ? Math.floor(ms / 1000) : Math.floor(Date.now() / 1000);
+}
+
+function startOfDay(d: Date): Date {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0);
+}
+
+function addDays(d: Date, n: number): Date {
+  const copy = new Date(d.getTime());
+  copy.setDate(copy.getDate() + n);
+  return copy;
+}
+
+function computeWindow(anchor: Date, span: CalendarSpan): { start: Date; end: Date } {
+  const base = startOfDay(anchor);
+  if (span === "day") {
+    return { start: base, end: addDays(base, 1) };
+  }
+  if (span === "week") {
+    const dow = base.getDay();
+    const start = addDays(base, -dow);
+    return { start, end: addDays(start, 7) };
+  }
+  if (span === "month") {
+    const first = new Date(base.getFullYear(), base.getMonth(), 1);
+    const start = addDays(first, -first.getDay());
+    return { start, end: addDays(start, 42) };
+  }
+  if (span === "agenda") {
+    return { start: addDays(base, -14), end: addDays(base, 90) };
+  }
+  const yStart = new Date(base.getFullYear(), 0, 1);
+  const yEnd = new Date(base.getFullYear() + 1, 0, 1);
+  return { start: yStart, end: yEnd };
+}
+
+function sameDay(a: Date, b: Date): boolean {
+  return (
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate()
+  );
+}
+
+function formatTimeShort(unixSecs: number): string {
+  const d = new Date(unixSecs * 1000);
+  return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+interface PositionedEvent {
+  readonly occ: EventOccurrence;
+  readonly startMins: number;
+  readonly endMins: number;
+  readonly col: number;
+  colCount: number;
+}
+
+function layoutDayEvents(timedOccs: readonly EventOccurrence[]): PositionedEvent[] {
+  const items: PositionedEvent[] = timedOccs.map((o) => {
+    const sd = new Date(Number(o.startUtc) * 1000);
+    const ed = new Date(Number(o.endUtc) * 1000);
+    const startMins = sd.getHours() * 60 + sd.getMinutes();
+    const rawEndMins = ed.getHours() * 60 + ed.getMinutes();
+    const endMins =
+      Number(o.endUtc) > Number(o.startUtc) && rawEndMins > startMins
+        ? rawEndMins
+        : startMins + 60;
+    const clampedStart = Math.max(
+      HOUR_START * 60,
+      Math.min((HOUR_START + HOUR_COUNT) * 60 - 30, startMins),
+    );
+    const clampedEnd = Math.min(
+      (HOUR_START + HOUR_COUNT) * 60,
+      Math.max(clampedStart + 30, endMins),
+    );
+    return { occ: o, startMins: clampedStart, endMins: clampedEnd, col: 0, colCount: 1 };
+  });
+  items.sort((a, b) => a.startMins - b.startMins || b.endMins - a.endMins);
+
+  let cluster: PositionedEvent[] = [];
+  let clusterEnd = -1;
+  const colEnds: number[] = [];
+
+  const flushCluster = () => {
+    const maxCols = Math.max(1, colEnds.length);
+    for (const c of cluster) c.colCount = maxCols;
+    cluster = [];
+    colEnds.length = 0;
+  };
+
+  for (const item of items) {
+    if (cluster.length > 0 && item.startMins >= clusterEnd) {
+      flushCluster();
+    }
+    let assigned = colEnds.findIndex((end) => end <= item.startMins);
+    if (assigned === -1) {
+      assigned = colEnds.length;
+      colEnds.push(item.endMins);
+    } else {
+      colEnds[assigned] = item.endMins;
+    }
+    (item as { col: number }).col = assigned;
+    cluster.push(item);
+    clusterEnd = Math.max(clusterEnd, item.endMins);
+  }
+  if (cluster.length > 0) flushCluster();
+  return items;
+}
+
+function buildEventIcs(draft: EventDraft): string {
+  const fmt = (unixSec: number): string => {
+    const d = new Date(unixSec * 1000);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return (
+      `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}` +
+      `T${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}00Z`
+    );
+  };
+  const esc = (s: string) =>
+    s.replace(/\\/g, "\\\\").replace(/\r?\n/g, "\\n").replace(/,/g, "\\,").replace(/;/g, "\\;");
+  const startUtc = fromLocalInputValue(draft.startLocal);
+  const endUtc = Math.max(startUtc + 1800, fromLocalInputValue(draft.endLocal));
+  const lines = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//Amalgative Mail//Calendar//EN",
+    "BEGIN:VEVENT",
+    `UID:lm-ev-${draft.id ?? Date.now()}@amalgative.local`,
+    `DTSTAMP:${fmt(Math.floor(Date.now() / 1000))}`,
+    `DTSTART:${fmt(startUtc)}`,
+    `DTEND:${fmt(endUtc)}`,
+    `SUMMARY:${esc(draft.summary.trim() || "Event")}`,
+    ...(draft.location.trim() ? [`LOCATION:${esc(draft.location.trim())}`] : []),
+    ...(draft.description.trim() ? [`DESCRIPTION:${esc(draft.description.trim())}`] : []),
+    ...(draft.rrule.trim() ? [`RRULE:${draft.rrule.trim().replace(/^RRULE:/i, "")}`] : []),
+    ...(draft.alarmOffsetSecs !== null
+      ? [
+          "BEGIN:VALARM",
+          "ACTION:DISPLAY",
+          "DESCRIPTION:Reminder",
+          `TRIGGER:-PT${Math.max(0, Math.round(draft.alarmOffsetSecs / 60))}M`,
+          "END:VALARM",
+        ]
+      : []),
+    "END:VEVENT",
+    "END:VCALENDAR",
+  ];
+  return lines.join("\r\n") + "\r\n";
+}
+
+export function CalendarView({
+  span,
+  onSpanChange,
+  anchor,
+  onAnchorChange,
+  searchQuery = "",
+  newEventTick = 0,
+  onConsumedNewEvent,
+  pendingImportIcsPath = null,
+  onConsumedImportIcs,
+  showRail = true,
+  onOpenContacts,
+  refreshTick,
+}: {
+  readonly span: CalendarSpan;
+  readonly onSpanChange: (span: CalendarSpan) => void;
+  readonly anchor: Date;
+  readonly onAnchorChange: (d: Date) => void;
+  readonly searchQuery?: string;
+  readonly newEventTick?: number;
+  readonly onConsumedNewEvent?: () => void;
+  readonly pendingImportIcsPath?: string | null;
+  readonly onConsumedImportIcs?: () => void;
+  readonly showRail?: boolean;
+  readonly onOpenContacts?: () => void;
+  readonly refreshTick?: number;
+}) {
+  const setSpan = onSpanChange;
+  const setAnchor = onAnchorChange;
+  const [calendars, setCalendars] = useState<readonly CalendarInfo[]>([]);
+  const [occurrences, setOccurrences] = useState<readonly EventOccurrence[]>([]);
+  const [addingCal, setAddingCal] = useState(false);
+  const [newCalName, setNewCalName] = useState("");
+  const [newCalColour, setNewCalColour] = useState<string>(CAL_COLOURS[0]);
+  const [editingCalId, setEditingCalId] = useState<number | null>(null);
+  const [editCalName, setEditCalName] = useState("");
+  const [editCalColour, setEditCalColour] = useState<string>(CAL_COLOURS[0]);
+  const [confirmDeleteCalId, setConfirmDeleteCalId] = useState<number | null>(null);
+  const [calNotice, setCalNotice] = useState<string | null>(null);
+  const [nlText, setNlText] = useState("");
+  const [nlPreview, setNlPreview] = useState<ParsedEventPreview | null>(null);
+  const [eventDraft, setEventDraft] = useState<EventDraft | null>(null);
+  const [eventModalState, setEventModalState] = useState<"normal" | "minimised" | "maximised">(
+    "normal",
+  );
+  const [inviteInput, setInviteInput] = useState("");
+  const [inviteSuggestions, setInviteSuggestions] = useState<readonly RecipientSuggestion[]>([]);
+  const [seriesScope, setSeriesScope] = useState<"this" | "all">("this");
+  const [confirmRecurringDelete, setConfirmRecurringDelete] = useState(false);
+  const [secondaryTz, setSecondaryTz] = useState<string>(() => getSecondaryTzPref());
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const dragOccRef = useRef<EventOccurrence | null>(null);
+  const [dragOverKey, setDragOverKey] = useState<string | null>(null);
+  const [upcomingOccs, setUpcomingOccs] = useState<readonly EventOccurrence[]>([]);
+  const timeScrollRef = useRef<HTMLDivElement | null>(null);
+  const wheelLockRef = useRef(0);
+  const [resizingState, setResizingState] = useState<{
+    key: string;
+    occ: EventOccurrence;
+    startY: number;
+    origEndUtc: number;
+    previewEndUtc: number;
+  } | null>(null);
+
+  const win = useMemo(() => computeWindow(anchor, span), [anchor, span]);
+
+  const reload = useCallback(async () => {
+    const startSec = Math.floor(win.start.getTime() / 1000);
+    const endSec = Math.floor(win.end.getTime() / 1000);
+    const upStart = Math.floor(startOfDay(new Date()).getTime() / 1000);
+    const upEnd = Math.floor(addDays(startOfDay(new Date()), 14).getTime() / 1000);
+    const [cals, occs, up] = await Promise.all([
+      loadCalendars(),
+      loadOccurrences(startSec, endSec),
+      loadOccurrences(upStart, upEnd),
+    ]);
+    if (cals) setCalendars(cals);
+    if (occs) setOccurrences(occs);
+    if (up) setUpcomingOccs(up);
+  }, [win]);
+
+  useEffect(() => {
+    if (span !== "day" && span !== "week") return;
+    const el = timeScrollRef.current;
+    if (!el) return;
+    const now = new Date();
+    const targetHour = Math.max(0, Math.min(18, now.getHours() >= 7 ? now.getHours() - 1 : 8));
+    el.scrollTop = targetHour * HOUR_PX;
+  }, [span]);
+
+  useEffect(() => {
+    if (!resizingState) return;
+    const onMove = (e: PointerEvent) => {
+      const dy = e.clientY - resizingState.startY;
+      const deltaSteps = Math.round(dy / (HOUR_PX / 4)); // 15-minute snaps
+      const minEnd = Number(resizingState.occ.startUtc) + 15 * 60;
+      const dayStart = startOfDay(new Date(Number(resizingState.occ.startUtc) * 1000));
+      const maxEnd = Math.floor(addDays(dayStart, 1).getTime() / 1000);
+      const nextEnd = Math.max(minEnd, Math.min(maxEnd, resizingState.origEndUtc + deltaSteps * 15 * 60));
+      setResizingState((prev) => (prev ? { ...prev, previewEndUtc: nextEnd } : null));
+    };
+    const onUp = () => {
+      const current = resizingState;
+      setResizingState(null);
+      if (current.previewEndUtc !== current.origEndUtc) {
+        void saveCalendarEvent({
+          id: Number(current.occ.eventId),
+          calendarId: Number(current.occ.calendarId),
+          summary: current.occ.summary,
+          location: current.occ.location,
+          description: current.occ.description,
+          startUtc: Number(current.occ.startUtc),
+          endUtc: current.previewEndUtc,
+          tzid: Intl.DateTimeFormat().resolvedOptions().timeZone || null,
+          isAllDay: current.occ.isAllDay,
+          rrule: current.occ.rrule,
+          alarmOffsetSecs:
+            current.occ.alarmOffsetSecs !== null && current.occ.alarmOffsetSecs !== undefined
+              ? Number(current.occ.alarmOffsetSecs)
+              : null,
+        })
+          .then(reload)
+          .catch((e) => setStatusError(String(e)));
+      }
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp, { once: true });
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+  }, [resizingState, reload]);
+
+  useEffect(() => {
+    void reload();
+  }, [reload, refreshTick]);
+
+  useEffect(() => {
+    const q = nlText.trim();
+    if (!q) {
+      setNlPreview(null);
+      return;
+    }
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    const t = setTimeout(() => {
+      void parseNaturalEventText(q, tz).then((p) => setNlPreview(p));
+    }, 180);
+    return () => clearTimeout(t);
+  }, [nlText]);
+
+  const defaultWritableCalId = useMemo(
+    () => Number(calendars.find((c) => !c.readOnly)?.id ?? calendars[0]?.id ?? 1),
+    [calendars],
+  );
+
+  const visibleOccurrences = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return occurrences;
+    const calNameById = new Map(calendars.map((c) => [Number(c.id), c.name.toLowerCase()]));
+    return occurrences.filter(
+      (o) =>
+        o.summary.toLowerCase().includes(q) ||
+        (o.location ?? "").toLowerCase().includes(q) ||
+        (calNameById.get(Number(o.calendarId)) ?? "").includes(q),
+    );
+  }, [occurrences, calendars, searchQuery]);
+
+  const yearDayEvents = useMemo(() => {
+    const map = new Map<string, { colours: string[]; titles: string[] }>();
+    if (span !== "year") return map;
+    const yr = anchor.getFullYear();
+    for (const o of visibleOccurrences) {
+      const s = new Date(Number(o.startUtc) * 1000);
+      const rawEnd = new Date(Number(o.endUtc) * 1000);
+      const startDay = startOfDay(s);
+      const endDay = o.isAllDay
+        ? new Date(rawEnd.getFullYear(), rawEnd.getMonth(), rawEnd.getDate() - 1)
+        : startOfDay(rawEnd);
+      const lastDay = endDay.getTime() >= startDay.getTime() ? endDay : startDay;
+      for (
+        let cur = new Date(Math.max(startDay.getTime(), new Date(yr, 0, 1).getTime()));
+        cur.getTime() <= Math.min(lastDay.getTime(), new Date(yr, 11, 31).getTime());
+        cur = addDays(cur, 1)
+      ) {
+        const key = `${cur.getFullYear()}-${cur.getMonth()}-${cur.getDate()}`;
+        let entry = map.get(key);
+        if (!entry) {
+          entry = { colours: [], titles: [] };
+          map.set(key, entry);
+        }
+        if (!entry.colours.includes(o.calendarColour) && entry.colours.length < 3) {
+          entry.colours.push(o.calendarColour);
+        }
+        entry.titles.push(o.summary);
+      }
+    }
+    return map;
+  }, [visibleOccurrences, span, anchor]);
+
+  const createFromNl = useCallback(async () => {
+    if (!nlPreview) return;
+    setStatusError(null);
+    try {
+      await saveCalendarEvent({
+        id: null,
+        calendarId: defaultWritableCalId,
+        summary: nlPreview.title,
+        description: null,
+        location: nlPreview.location,
+        startUtc: Number(nlPreview.startUtc),
+        endUtc: Number(nlPreview.endUtc),
+        tzid: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+        isAllDay: nlPreview.isAllDay,
+        rrule: nlPreview.rrule,
+        alarmOffsetSecs: nlPreview.alarmOffsetSecs !== null ? Number(nlPreview.alarmOffsetSecs) : 900,
+      });
+      setNlText("");
+      setNlPreview(null);
+      await reload();
+    } catch (e) {
+      setStatusError(String(e));
+    }
+  }, [nlPreview, defaultWritableCalId, reload]);
+
+  const openNewEvent = useCallback(
+    (day?: Date, hour = 9) => {
+      const base = day ?? anchor;
+      const startSec = Math.floor(
+        new Date(base.getFullYear(), base.getMonth(), base.getDate(), hour, 0, 0).getTime() / 1000,
+      );
+      setEventDraft({
+        id: null,
+        calendarId: defaultWritableCalId,
+        summary: "",
+        location: "",
+        description: "",
+        startLocal: toLocalInputValue(startSec),
+        endLocal: toLocalInputValue(startSec + 3600),
+        isAllDay: false,
+        rrule: "",
+        alarmOffsetSecs: 900,
+        readOnly: false,
+        attendees: [],
+        sendInvites: true,
+        isRecurringSeries: false,
+        isOverride: false,
+        origStartUtc: startSec,
+        tzid: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+      });
+      setInviteInput("");
+      setInviteSuggestions([]);
+      setSeriesScope("all");
+      setConfirmRecurringDelete(false);
+    },
+    [anchor, defaultWritableCalId],
+  );
+
+  const openOccurrence = useCallback(
+    (occ: EventOccurrence) => {
+      if (occ.contactId !== null) {
+        onOpenContacts?.();
+        return;
+      }
+      setEventDraft({
+        id: Number(occ.eventId),
+        calendarId: Number(occ.calendarId),
+        summary: occ.summary,
+        location: occ.location ?? "",
+        description: occ.description ?? "",
+        startLocal: toLocalInputValue(Number(occ.startUtc)),
+        endLocal: toLocalInputValue(Number(occ.endUtc)),
+        isAllDay: occ.isAllDay,
+        rrule: occ.rrule ?? "",
+        alarmOffsetSecs:
+          occ.alarmOffsetSecs !== null && occ.alarmOffsetSecs !== undefined
+            ? Number(occ.alarmOffsetSecs)
+            : null,
+        readOnly: occ.readOnly,
+        attendees: [...(occ.attendees ?? [])],
+        sendInvites: false,
+        isRecurringSeries: Boolean(occ.isRecurring && !occ.isOverride),
+        isOverride: Boolean(occ.isOverride),
+        origStartUtc: Number(occ.startUtc),
+        tzid: occ.tzid ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"),
+      });
+      setInviteInput("");
+      setInviteSuggestions([]);
+      setSeriesScope(occ.isRecurring && !occ.isOverride ? "this" : "all");
+      setConfirmRecurringDelete(false);
+    },
+    [onOpenContacts],
+  );
+
+  useEffect(() => {
+    const q = inviteInput.trim();
+    if (!q || !eventDraft) {
+      setInviteSuggestions([]);
+      return;
+    }
+    let live = true;
+    const t = window.setTimeout(() => {
+      void suggestRecipients(q, null, 6).then((list) => {
+        if (live) setInviteSuggestions(list ?? []);
+      });
+    }, 150);
+    return () => {
+      live = false;
+      window.clearTimeout(t);
+    };
+  }, [inviteInput, eventDraft]);
+
+  const addInvitee = useCallback((raw: string) => {
+    const email = raw.trim().toLowerCase();
+    if (!email || !email.includes("@")) return;
+    setEventDraft((prev) => {
+      if (!prev || prev.attendees.includes(email)) return prev;
+      return { ...prev, attendees: [...prev.attendees, email] };
+    });
+    setInviteInput("");
+    setInviteSuggestions([]);
+  }, []);
+
+  const commitEventDraft = useCallback(async () => {
+    if (!eventDraft || eventDraft.readOnly) return;
+    setStatusError(null);
+    const pendingEmail = inviteInput.trim().toLowerCase();
+    const mergedAttendees =
+      pendingEmail && pendingEmail.includes("@") && !eventDraft.attendees.includes(pendingEmail)
+        ? [...eventDraft.attendees, pendingEmail]
+        : eventDraft.attendees;
+    const payload = {
+      id: eventDraft.id,
+      calendarId: eventDraft.calendarId,
+      summary: eventDraft.summary,
+      description: eventDraft.description.trim() || null,
+      location: eventDraft.location.trim() || null,
+      startUtc: fromLocalInputValue(eventDraft.startLocal),
+      endUtc: fromLocalInputValue(eventDraft.endLocal),
+      tzid: eventDraft.tzid || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+      isAllDay: eventDraft.isAllDay,
+      rrule: eventDraft.rrule.trim() || null,
+      alarmOffsetSecs: eventDraft.alarmOffsetSecs,
+      attendees: mergedAttendees,
+    };
+    try {
+      const savedId =
+        eventDraft.id !== null && eventDraft.isRecurringSeries && seriesScope === "this"
+          ? await editEventOccurrence(eventDraft.id, eventDraft.origStartUtc, {
+              ...payload,
+              id: null,
+              rrule: null,
+            })
+          : await saveCalendarEvent(payload);
+      if (eventDraft.sendInvites && mergedAttendees.length > 0) {
+        const count = await sendEventInvites(savedId);
+        setCalNotice(`Queued ${String(count)} calendar invite(s).`);
+      }
+      setInviteInput("");
+      setEventDraft(null);
+      setConfirmRecurringDelete(false);
+      await reload();
+    } catch (e) {
+      setStatusError(String(e));
+    }
+  }, [eventDraft, inviteInput, seriesScope, reload]);
+
+  const removeEventDraft = useCallback(
+    async (scope: "this" | "all" = "all") => {
+      if (!eventDraft?.id || eventDraft.readOnly) return;
+      setStatusError(null);
+      try {
+        if (eventDraft.isRecurringSeries && scope === "this") {
+          await deleteEventOccurrence(eventDraft.id, eventDraft.origStartUtc);
+        } else {
+          await deleteCalendarEvent(eventDraft.id);
+        }
+        setEventDraft(null);
+        setConfirmRecurringDelete(false);
+        await reload();
+      } catch (e) {
+        setStatusError(String(e));
+      }
+    },
+    [eventDraft, reload],
+  );
+
+  const rescheduleOccurrence = useCallback(
+    async (occ: EventOccurrence, targetDay: Date, targetHour: number | null) => {
+      if (occ.readOnly || occ.contactId !== null) return;
+      const oldStartSec = Number(occ.startUtc);
+      const oldEndSec = Number(occ.endUtc);
+      const durationSec = Math.max(1800, oldEndSec > oldStartSec ? oldEndSec - oldStartSec : 3600);
+      const oldStart = new Date(oldStartSec * 1000);
+      let newStart: Date;
+      if (occ.isAllDay) {
+        newStart = new Date(targetDay.getFullYear(), targetDay.getMonth(), targetDay.getDate(), 0, 0, 0);
+      } else if (targetHour !== null) {
+        newStart = new Date(targetDay.getFullYear(), targetDay.getMonth(), targetDay.getDate(), targetHour, 0, 0);
+      } else {
+        newStart = new Date(
+          targetDay.getFullYear(),
+          targetDay.getMonth(),
+          targetDay.getDate(),
+          oldStart.getHours(),
+          oldStart.getMinutes(),
+          0,
+        );
+      }
+      const newStartUtc = Math.floor(newStart.getTime() / 1000);
+      if (newStartUtc === oldStartSec) return;
+      setStatusError(null);
+      try {
+        await saveCalendarEvent({
+          id: Number(occ.eventId),
+          calendarId: Number(occ.calendarId),
+          summary: occ.summary,
+          description: occ.description ?? null,
+          location: occ.location ?? null,
+          startUtc: newStartUtc,
+          endUtc: newStartUtc + durationSec,
+          tzid: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+          isAllDay: occ.isAllDay,
+          rrule: occ.rrule ?? null,
+          alarmOffsetSecs:
+            occ.alarmOffsetSecs !== null && occ.alarmOffsetSecs !== undefined
+              ? Number(occ.alarmOffsetSecs)
+              : null,
+        });
+        await reload();
+      } catch (e) {
+        setStatusError(String(e));
+      }
+    },
+    [reload],
+  );
+
+  const createNewCalendar = useCallback(async () => {
+    const trimmed = newCalName.trim();
+    if (!trimmed) return;
+    setStatusError(null);
+    try {
+      await createCalendar(trimmed, newCalColour);
+      setNewCalName("");
+      setAddingCal(false);
+      await reload();
+    } catch (e) {
+      setStatusError(String(e));
+    }
+  }, [newCalName, newCalColour, reload]);
+
+  const applyNlPreview = useCallback(() => {
+    if (!nlPreview || !eventDraft) return;
+    setEventDraft({
+      ...eventDraft,
+      summary: nlPreview.title,
+      location: nlPreview.location ?? "",
+      startLocal: toLocalInputValue(Number(nlPreview.startUtc)),
+      endLocal: toLocalInputValue(Number(nlPreview.endUtc)),
+      isAllDay: nlPreview.isAllDay,
+      rrule: nlPreview.rrule ?? "",
+    });
+    setNlText("");
+    setNlPreview(null);
+  }, [nlPreview, eventDraft]);
+
+  const localWritableCount = useMemo(
+    () => calendars.filter((c) => c.kind === "local" && !c.readOnly).length,
+    [calendars],
+  );
+
+  const importIcsFromPath = useCallback(
+    async (filePath: string) => {
+      setStatusError(null);
+      setCalNotice(null);
+      try {
+        const count = await importCalendarIcs(defaultWritableCalId, filePath);
+        setCalNotice(`Imported ${count} event${count === 1 ? "" : "s"}.`);
+        await reload();
+      } catch (e) {
+        setStatusError(String(e));
+      }
+    },
+    [defaultWritableCalId, reload],
+  );
+
+  const onClickImportIcs = useCallback(async () => {
+    try {
+      const picked = await pickLocalPath("file", "Import calendar (.ics)");
+      if (!picked) return;
+      await importIcsFromPath(picked);
+    } catch (e) {
+      setStatusError(String(e));
+    }
+  }, [importIcsFromPath]);
+
+  const consumedIcsRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!pendingImportIcsPath) {
+      consumedIcsRef.current = null;
+      return;
+    }
+    if (consumedIcsRef.current === pendingImportIcsPath) return;
+    if (calendars.length === 0) return;
+    consumedIcsRef.current = pendingImportIcsPath;
+    void importIcsFromPath(pendingImportIcsPath).finally(() => {
+      onConsumedImportIcs?.();
+    });
+  }, [pendingImportIcsPath, calendars.length, importIcsFromPath, onConsumedImportIcs]);
+
+  const saveCalEdit = useCallback(async () => {
+    if (editingCalId === null) return;
+    const trimmed = editCalName.trim();
+    if (!trimmed) return;
+    setStatusError(null);
+    try {
+      await updateCalendar(editingCalId, trimmed, editCalColour);
+      setEditingCalId(null);
+      setConfirmDeleteCalId(null);
+      await reload();
+    } catch (e) {
+      setStatusError(String(e));
+    }
+  }, [editingCalId, editCalName, editCalColour, reload]);
+
+  const removeLocalCal = useCallback(
+    async (calId: number) => {
+      setStatusError(null);
+      try {
+        await deleteCalendar(calId);
+        setEditingCalId(null);
+        setConfirmDeleteCalId(null);
+        await reload();
+      } catch (e) {
+        setStatusError(String(e));
+      }
+    },
+    [reload],
+  );
+
+  const lastNewEventTickRef = useRef(0);
+  const openNewEventRef = useRef(openNewEvent);
+  openNewEventRef.current = openNewEvent;
+
+  useEffect(() => {
+    if (newEventTick > 0 && newEventTick !== lastNewEventTickRef.current) {
+      lastNewEventTickRef.current = newEventTick;
+      setNlText("");
+      setNlPreview(null);
+      setEventModalState("normal");
+      openNewEventRef.current();
+      onConsumedNewEvent?.();
+    } else if (newEventTick === 0) {
+      lastNewEventTickRef.current = 0;
+    }
+  }, [newEventTick, onConsumedNewEvent]);
+
+  useEffect(() => {
+    if (!eventDraft) setEventModalState("normal");
+  }, [eventDraft]);
+
+  const occsForDay = useCallback(
+    (day: Date) => {
+      const dStart = Math.floor(startOfDay(day).getTime() / 1000);
+      const dEnd = Math.floor(addDays(startOfDay(day), 1).getTime() / 1000);
+      return visibleOccurrences.filter(
+        (o) => Number(o.startUtc) < dEnd && Number(o.endUtc) > dStart,
+      );
+    },
+    [visibleOccurrences],
+  );
+
+  const weekDays = useMemo(() => {
+    const dow = anchor.getDay();
+    const start = addDays(startOfDay(anchor), -dow);
+    return Array.from({ length: 7 }, (_, i) => addDays(start, i));
+  }, [anchor]);
+
+  const monthDays = useMemo(() => {
+    const first = new Date(anchor.getFullYear(), anchor.getMonth(), 1);
+    const gridStart = addDays(first, -first.getDay());
+    return Array.from({ length: 42 }, (_, i) => addDays(gridStart, i));
+  }, [anchor]);
+
+  return (
+    <div className="cal-shell">
+      {showRail && (
+      <aside className="cal-rail">
+        <div className="cal-mini">
+          <div className="cal-mini-head">
+            {anchor.toLocaleDateString([], { month: "short", year: "numeric" })}
+          </div>
+          <div className="cal-mini-grid">
+            {["S", "M", "T", "W", "T", "F", "S"].map((w, i) => (
+              <span key={i} className="cal-mini-w">
+                {w}
+              </span>
+            ))}
+            {monthDays.map((d, i) => (
+              <button
+                key={i}
+                type="button"
+                className={`cal-mini-day${sameDay(d, anchor) ? " sel" : ""}${
+                  sameDay(d, new Date()) ? " today" : ""
+                }${d.getMonth() !== anchor.getMonth() ? " dim" : ""}`}
+                onClick={() => setAnchor(d)}
+              >
+                {d.getDate()}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="cal-list-section">
+          <div className="cal-list-head">
+            <div className="s-label">Calendars</div>
+            <div className="cal-head-acts">
+              <button
+                type="button"
+                className="cal-import-btn"
+                title="Import .ics calendar file"
+                onClick={() => void onClickImportIcs()}
+              >
+                Import
+              </button>
+              <button
+                type="button"
+                className="cal-add-btn"
+                title="New Calendar"
+                aria-label="New Calendar"
+                onClick={() => setAddingCal((v) => !v)}
+              >
+                +
+              </button>
+            </div>
+          </div>
+          {calNotice && <div className="cal-notice">{calNotice}</div>}
+          {addingCal && (
+            <div className="cal-new-form">
+              <input
+                type="text"
+                placeholder="Calendar name"
+                aria-label="New calendar name"
+                autoFocus
+                value={newCalName}
+                onChange={(e) => setNewCalName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void createNewCalendar();
+                  } else if (e.key === "Escape") {
+                    setAddingCal(false);
+                  }
+                }}
+              />
+              <div className="cal-colour-row">
+                {CAL_COLOURS.map((hex) => (
+                  <button
+                    key={hex}
+                    type="button"
+                    aria-label={hex}
+                    className={`cal-colour-dot${newCalColour === hex ? " active" : ""}`}
+                    style={{ background: hex }}
+                    onClick={() => setNewCalColour(hex)}
+                  />
+                ))}
+              </div>
+              <div className="cal-new-actions">
+                <button type="button" className="btn" onClick={() => setAddingCal(false)}>
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn primary"
+                  disabled={!newCalName.trim()}
+                  onClick={() => void createNewCalendar()}
+                >
+                  Add
+                </button>
+              </div>
+            </div>
+          )}
+          {calendars.map((c) => {
+            const idNum = Number(c.id);
+            const editable = c.kind === "local" && !c.readOnly;
+            const isEditing = editingCalId === idNum;
+            return (
+              <div key={String(c.id)} className="cal-item-wrap">
+                <div className="cal-item-row">
+                  <label className="cal-item">
+                    <input
+                      type="checkbox"
+                      checked={c.visible}
+                      onChange={(e) => {
+                        void setCalendarVisible(idNum, e.target.checked).then(reload);
+                      }}
+                    />
+                    <span className="cal-dot" style={{ background: c.colour }} />
+                    <span className="cal-name">{c.name}</span>
+                  </label>
+                  {editable && (
+                    <button
+                      type="button"
+                      className="cal-edit-btn"
+                      title={`Edit ${c.name}`}
+                      aria-label={`Edit ${c.name}`}
+                      onClick={() => {
+                        if (isEditing) {
+                          setEditingCalId(null);
+                          setConfirmDeleteCalId(null);
+                        } else {
+                          setEditingCalId(idNum);
+                          setEditCalName(c.name);
+                          setEditCalColour(c.colour);
+                          setConfirmDeleteCalId(null);
+                        }
+                      }}
+                    >
+                      <Icon name="gear" size={11} />
+                    </button>
+                  )}
+                </div>
+                {isEditing && (
+                  <div className="cal-new-form cal-edit-form">
+                    <input
+                      type="text"
+                      aria-label="Edit calendar name"
+                      value={editCalName}
+                      onChange={(e) => setEditCalName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          void saveCalEdit();
+                        } else if (e.key === "Escape") {
+                          setEditingCalId(null);
+                          setConfirmDeleteCalId(null);
+                        }
+                      }}
+                    />
+                    <div className="cal-colour-row">
+                      {CAL_COLOURS.map((hex) => (
+                        <button
+                          key={hex}
+                          type="button"
+                          aria-label={hex}
+                          className={`cal-colour-dot${editCalColour === hex ? " active" : ""}`}
+                          style={{ background: hex }}
+                          onClick={() => setEditCalColour(hex)}
+                        />
+                      ))}
+                    </div>
+                    <div className="cal-new-actions">
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => {
+                          void exportCalendarIcs(idNum)
+                            .then((ics) => {
+                              const blob = new Blob([ics], { type: "text/calendar;charset=utf-8" });
+                              const url = URL.createObjectURL(blob);
+                              const a = document.createElement("a");
+                              const slug = c.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+                              a.href = url;
+                              a.download = `${slug || "calendar"}.ics`;
+                              a.click();
+                              URL.revokeObjectURL(url);
+                              setCalNotice(`Exported ${c.name}.ics`);
+                            })
+                            .catch((e) => setStatusError(String(e)));
+                        }}
+                      >
+                        Export .ics
+                      </button>
+                      {localWritableCount > 1 &&
+                        (confirmDeleteCalId === idNum ? (
+                          <button
+                            type="button"
+                            className="btn danger"
+                            onClick={() => void removeLocalCal(idNum)}
+                          >
+                            Confirm delete
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn danger"
+                            onClick={() => setConfirmDeleteCalId(idNum)}
+                          >
+                            Delete
+                          </button>
+                        ))}
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => {
+                          setEditingCalId(null);
+                          setConfirmDeleteCalId(null);
+                        }}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        className="btn primary"
+                        disabled={!editCalName.trim()}
+                        onClick={() => void saveCalEdit()}
+                      >
+                        Save
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+        <div className="cal-sec-tz-row">
+          <label className="cal-sec-tz-lbl" htmlFor="cal-sec-tz">
+            2nd TZ
+          </label>
+          <select
+            id="cal-sec-tz"
+            className="cal-sec-tz-select"
+            value={secondaryTz}
+            onChange={(e) => {
+              const next = e.currentTarget.value;
+              setSecondaryTz(next);
+              setSecondaryTzPref(next);
+            }}
+          >
+            <option value="">Off</option>
+            {COMMON_TIMEZONES.map((tz) => (
+              <option key={tz} value={tz}>
+                {tz.replace("_", " ")}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className="btn cal-print-btn"
+            title="Print calendar view"
+            onClick={() => window.print()}
+          >
+            Print
+          </button>
+        </div>
+        <div className="cal-upcoming-section">
+          <div className="s-label">Upcoming</div>
+          <div className="cal-upcoming-scroll">
+            {(() => {
+              const nowSec = Math.floor(Date.now() / 1000);
+              const list = upcomingOccs
+                .filter((o) => Number(o.endUtc) >= nowSec)
+                .sort((a, b) => Number(a.startUtc) - Number(b.startUtc))
+                .slice(0, 25);
+              if (list.length === 0) {
+                return <div className="cal-upcoming-empty">No upcoming events</div>;
+              }
+              return list.map((o) => {
+                const startD = new Date(Number(o.startUtc) * 1000);
+                return (
+                  <button
+                    key={`up-${o.eventId}:${o.startUtc}`}
+                    type="button"
+                    className="cal-upcoming-item"
+                    onClick={() => {
+                      setAnchor(startOfDay(startD));
+                      openOccurrence(o);
+                    }}
+                  >
+                    <span className="cal-dot" style={{ background: o.calendarColour }} />
+                    <span className="cal-upcoming-body">
+                      <span className="cal-upcoming-title">{o.summary}</span>
+                      <span className="cal-upcoming-when">
+                        {startD.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })}
+                        {o.isAllDay ? " · All day" : ` · ${formatTimeShort(Number(o.startUtc))}`}
+                      </span>
+                    </span>
+                  </button>
+                );
+              });
+            })()}
+          </div>
+        </div>
+      </aside>
+      )}
+
+      <main className="cal-main">
+        <div className="cal-content-area">
+          {searchQuery.trim() && (
+            <div className="cal-search-bar" role="status">
+              <span className="cal-search-lbl">
+                {visibleOccurrences.length} matching {visibleOccurrences.length === 1 ? "event" : "events"}
+              </span>
+              <div className="cal-search-chips">
+                {visibleOccurrences.slice(0, 6).map((o) => (
+                  <button
+                    key={`${o.eventId}:${o.startUtc}`}
+                    type="button"
+                    className="cal-chip"
+                    onClick={() => openOccurrence(o)}
+                  >
+                    {o.summary}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {statusError && (
+          <div className="linkbar" role="alert">
+            <span className="linkbar-note">{statusError}</span>
+            <button type="button" className="linkbar-x" onClick={() => setStatusError(null)}>
+              <Icon name="close" size={12} />
+            </button>
+          </div>
+        )}
+
+        {span === "month" && (
+          <div
+            className="cal-month-wrap"
+            onWheel={(e) => {
+              if (Math.abs(e.deltaY) < 40) return;
+              const now = Date.now();
+              if (now - wheelLockRef.current < 320) return;
+              wheelLockRef.current = now;
+              const step = e.deltaY > 0 ? 1 : -1;
+              setAnchor(new Date(anchor.getFullYear(), anchor.getMonth() + step, 1));
+            }}
+          >
+            <div className="cal-month-dow-row">
+              {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d) => (
+                <div key={d} className="cal-dow">
+                  {d}
+                </div>
+              ))}
+            </div>
+            <div className="cal-month-weeks">
+              {Array.from({ length: 6 }, (_, wIdx) => {
+                const rowDays = monthDays.slice(wIdx * 7, wIdx * 7 + 7);
+                const wStartSec = Math.floor(startOfDay(rowDays[0]!).getTime() / 1000);
+                const wEndSec = Math.floor(addDays(startOfDay(rowDays[6]!), 1).getTime() / 1000);
+                const spanning = visibleOccurrences
+                  .filter((o) => {
+                    const s = Number(o.startUtc);
+                    const e = Number(o.endUtc);
+                    if (s >= wEndSec || e <= wStartSec) return false;
+                    return o.isAllDay || e - s >= 86_400;
+                  })
+                  .sort((a, b) => Number(a.startUtc) - Number(b.startUtc))
+                  .slice(0, 3);
+                return (
+                  <div key={wIdx} className="cal-week-row">
+                    {spanning.length > 0 && (
+                      <div className="cal-span-layer" aria-hidden="false">
+                        {spanning.map((o) => {
+                          const s = Number(o.startUtc);
+                          const e = Number(o.endUtc);
+                          let cStart = 0;
+                          let cEnd = 6;
+                          for (let i = 0; i < 7; i++) {
+                            const ds = Math.floor(startOfDay(rowDays[i]!).getTime() / 1000);
+                            const de = Math.floor(addDays(startOfDay(rowDays[i]!), 1).getTime() / 1000);
+                            if (s >= ds && s < de) cStart = i;
+                            if (e > ds && e <= de) cEnd = i;
+                          }
+                          if (s < wStartSec) cStart = 0;
+                          if (e > wEndSec) cEnd = 6;
+                          return (
+                            <button
+                              key={`sp-${wIdx}-${o.eventId}:${o.startUtc}`}
+                              type="button"
+                              className="cal-span-bar"
+                              style={{
+                                gridColumn: `${cStart + 1} / ${cEnd + 2}`,
+                                background: `color-mix(in srgb, ${o.calendarColour} 28%, var(--bg-raised))`,
+                                borderLeftColor: o.calendarColour,
+                              }}
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                openOccurrence(o);
+                              }}
+                            >
+                              {o.summary}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <div className="cal-week-cells">
+                      {rowDays.map((d, idx) => {
+                        const dayOccs = occsForDay(d).filter(
+                          (o) => !o.isAllDay && Number(o.endUtc) - Number(o.startUtc) < 86_400,
+                        );
+                        const cellKey = `m-${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+                        return (
+                          <div
+                            key={idx}
+                            className={`cal-cell${sameDay(d, anchor) ? " sel" : ""}${
+                              sameDay(d, new Date()) ? " today" : ""
+                            }${d.getDay() === 0 || d.getDay() === 6 ? " weekend" : ""}${
+                              d.getMonth() !== anchor.getMonth() ? " dim" : ""
+                            }${dragOverKey === cellKey ? " cal-drop-target" : ""}`}
+                            onClick={() => openNewEvent(d)}
+                            onDragOver={(e) => {
+                              if (!dragOccRef.current) return;
+                              e.preventDefault();
+                              e.dataTransfer.dropEffect = "move";
+                              if (dragOverKey !== cellKey) setDragOverKey(cellKey);
+                            }}
+                            onDragLeave={() => {
+                              if (dragOverKey === cellKey) setDragOverKey(null);
+                            }}
+                            onDrop={(e) => {
+                              const occ = dragOccRef.current;
+                              dragOccRef.current = null;
+                              setDragOverKey(null);
+                              if (!occ) return;
+                              e.preventDefault();
+                              e.stopPropagation();
+                              void rescheduleOccurrence(occ, d, null);
+                            }}
+                          >
+                            <div className="cal-cell-num">{d.getDate()}</div>
+                            <div className="cal-cell-events">
+                              {dayOccs.slice(0, 4).map((o) => (
+                                <div
+                                  key={`${o.eventId}:${o.startUtc}`}
+                                  className="cal-ev-pill"
+                                  draggable={!o.readOnly && o.contactId === null}
+                                  style={{ borderLeftColor: o.calendarColour }}
+                                  onDragStart={(e) => {
+                                    if (o.readOnly || o.contactId !== null) return;
+                                    dragOccRef.current = o;
+                                    e.dataTransfer.effectAllowed = "move";
+                                    e.dataTransfer.setData("text/plain", String(o.eventId));
+                                  }}
+                                  onDragEnd={() => {
+                                    dragOccRef.current = null;
+                                    setDragOverKey(null);
+                                  }}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openOccurrence(o);
+                                  }}
+                                >
+                                  {`${formatTimeShort(Number(o.startUtc))} ${o.summary}`}
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {(span === "week" || span === "day") && (
+          <div className="cal-hour-grid-wrap">
+            {(() => {
+              const gutterCols = secondaryTz ? "52px 52px" : "58px";
+              const secAbbr = secondaryTz
+                ? new Intl.DateTimeFormat("en-US", { timeZone: secondaryTz, timeZoneName: "short" })
+                    .formatToParts(anchor)
+                    .find((p) => p.type === "timeZoneName")?.value ?? secondaryTz.split("/").pop()
+                : "";
+              const formatSecHour = (hr: number) => {
+                const d = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate(), hr, 0, 0);
+                try {
+                  return new Intl.DateTimeFormat([], {
+                    timeZone: secondaryTz,
+                    hour: "numeric",
+                  }).format(d);
+                } catch {
+                  return "";
+                }
+              };
+              return (
+            <>
+            <div
+              className="cal-hour-cols-hdr"
+              style={{
+                gridTemplateColumns: `${gutterCols} repeat(${span === "day" ? 1 : 7}, minmax(0, 1fr))`,
+              }}
+            >
+              {secondaryTz && <div className="cal-hour-corner cal-sec-tz-hdr">{secAbbr}</div>}
+              <div className="cal-hour-corner">Time</div>
+              {(span === "day" ? [anchor] : weekDays).map((d, idx) => {
+                const isToday = sameDay(d, new Date());
+                return (
+                  <div key={idx} className={`cal-day-hdr${isToday ? " today" : ""}`}>
+                    {d.toLocaleDateString([], {
+                      weekday: "short",
+                      month: "short",
+                      day: "numeric",
+                    })}
+                  </div>
+                );
+              })}
+            </div>
+            <div
+              className="cal-allday-row"
+              style={{
+                gridTemplateColumns: `${gutterCols} repeat(${span === "day" ? 1 : 7}, minmax(0, 1fr))`,
+              }}
+            >
+              {secondaryTz && <div className="cal-hour-gutter cal-sec-tz-cell" />}
+              <div className="cal-hour-gutter">All day</div>
+              {(span === "day" ? [anchor] : weekDays).map((d, idx) => {
+                const allDayOccs = occsForDay(d).filter((o) => o.isAllDay);
+                return (
+                  <div
+                    key={idx}
+                    className="cal-allday-cell"
+                    onClick={() => openNewEvent(d, 9)}
+                  >
+                    {allDayOccs.map((o) => (
+                      <div
+                        key={`${o.eventId}:${o.startUtc}`}
+                        className="cal-ev-pill"
+                        style={{ borderLeftColor: o.calendarColour }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openOccurrence(o);
+                        }}
+                      >
+                        {o.summary}
+                      </div>
+                    ))}
+                  </div>
+                );
+              })}
+            </div>
+            <div className="cal-hour-body" ref={timeScrollRef}>
+              <div
+                className="cal-hour-canvas"
+                style={{
+                  gridTemplateColumns: `${gutterCols} repeat(${span === "day" ? 1 : 7}, minmax(0, 1fr))`,
+                  height: `${String(HOUR_COUNT * HOUR_PX)}px`,
+                }}
+              >
+                {secondaryTz && (
+                  <div className="cal-hour-gutter-col cal-sec-tz-col">
+                    {Array.from({ length: HOUR_COUNT }, (_, i) => i + HOUR_START).map((hr) => (
+                      <div
+                        key={`sec-${hr}`}
+                        className="cal-hour-gutter-cell cal-sec-tz-cell"
+                        style={{ height: `${String(HOUR_PX)}px` }}
+                      >
+                        {formatSecHour(hr)}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="cal-hour-gutter-col">
+                  {Array.from({ length: HOUR_COUNT }, (_, i) => i + HOUR_START).map((hr) => (
+                    <div
+                      key={hr}
+                      className="cal-hour-gutter-cell"
+                      style={{ height: `${String(HOUR_PX)}px` }}
+                    >
+                      {new Date(2000, 0, 1, hr, 0).toLocaleTimeString([], {
+                        hour: "numeric",
+                      })}
+                    </div>
+                  ))}
+                </div>
+                {(span === "day" ? [anchor] : weekDays).map((d, idx) => {
+                  const now = new Date();
+                  const isToday = sameDay(d, now);
+                  const nowMins = now.getHours() * 60 + now.getMinutes();
+                  const showNow =
+                    isToday && nowMins >= HOUR_START * 60 && nowMins < (HOUR_START + HOUR_COUNT) * 60;
+                  const nowTop = ((nowMins - HOUR_START * 60) / 60) * HOUR_PX;
+                  const timedOccs = occsForDay(d).filter((o) => !o.isAllDay);
+                  return (
+                    <div
+                      key={idx}
+                      className={`cal-day-canvas-col${isToday ? " today-col" : ""}`}
+                    >
+                      {Array.from({ length: HOUR_COUNT }, (_, i) => i + HOUR_START).map((hr) => {
+                        const slotKey = `h-${d.getFullYear()}-${d.getMonth()}-${d.getDate()}-${hr}`;
+                        return (
+                          <div
+                            key={hr}
+                            className={`cal-hour-bg-slot${dragOverKey === slotKey ? " cal-drop-target" : ""}`}
+                            style={{ height: `${String(HOUR_PX)}px` }}
+                            onClick={() => openNewEvent(d, hr)}
+                            onDragOver={(e) => {
+                              if (!dragOccRef.current) return;
+                              e.preventDefault();
+                              e.dataTransfer.dropEffect = "move";
+                              if (dragOverKey !== slotKey) setDragOverKey(slotKey);
+                            }}
+                            onDragLeave={() => {
+                              if (dragOverKey === slotKey) setDragOverKey(null);
+                            }}
+                            onDrop={(e) => {
+                              const occ = dragOccRef.current;
+                              dragOccRef.current = null;
+                              setDragOverKey(null);
+                              if (!occ) return;
+                              e.preventDefault();
+                              e.stopPropagation();
+                              void rescheduleOccurrence(occ, d, hr);
+                            }}
+                          />
+                        );
+                      })}
+                      {showNow && (
+                        <div
+                          className="cal-now-line"
+                          style={{ top: `${String(nowTop)}px` }}
+                          aria-hidden="true"
+                        />
+                      )}
+                      {layoutDayEvents(timedOccs).map((pos) => {
+                        const o = pos.occ;
+                        const evKey = `${o.eventId}:${o.startUtc}`;
+                        const isResizing = resizingState?.key === evKey;
+                        const effEndUtc = isResizing ? resizingState.previewEndUtc : Number(o.endUtc);
+                        const effEndMins = isResizing
+                          ? Math.min(24 * 60, pos.startMins + Math.max(15, (effEndUtc - Number(o.startUtc)) / 60))
+                          : pos.endMins;
+                        const top = ((pos.startMins - HOUR_START * 60) / 60) * HOUR_PX;
+                        const height = Math.max(22, ((effEndMins - pos.startMins) / 60) * HOUR_PX - 2);
+                        const leftPct = (pos.col / pos.colCount) * 100;
+                        const widthPct = 100 / pos.colCount;
+                        const canEdit = !o.readOnly && o.contactId === null;
+                        return (
+                          <div
+                            key={evKey}
+                            className={`cal-event-block${isResizing ? " is-resizing" : ""}`}
+                            draggable={canEdit && !isResizing}
+                            style={{
+                              top: `${String(top)}px`,
+                              height: `${String(height)}px`,
+                              left: `calc(${String(leftPct)}% + 2px)`,
+                              width: `calc(${String(widthPct)}% - 4px)`,
+                              right: "auto",
+                              borderLeftColor: o.calendarColour,
+                              background: `color-mix(in srgb, ${o.calendarColour} 20%, var(--bg-raised))`,
+                            }}
+                            onDragStart={(e) => {
+                              if (!canEdit || isResizing) return;
+                              dragOccRef.current = o;
+                              e.dataTransfer.effectAllowed = "move";
+                              e.dataTransfer.setData("text/plain", String(o.eventId));
+                            }}
+                            onDragEnd={() => {
+                              dragOccRef.current = null;
+                              setDragOverKey(null);
+                            }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openOccurrence(o);
+                            }}
+                          >
+                            <span className="cal-ev-time">
+                              {formatTimeShort(Number(o.startUtc))}
+                              {isResizing ? ` – ${formatTimeShort(effEndUtc)}` : ""}
+                            </span>
+                            <strong>{o.summary}</strong>
+                            {canEdit && (
+                              <div
+                                className="cal-ev-resize"
+                                title="Drag to resize duration"
+                                onClick={(e) => e.stopPropagation()}
+                                onPointerDown={(e) => {
+                                  e.stopPropagation();
+                                  e.preventDefault();
+                                  setResizingState({
+                                    key: evKey,
+                                    occ: o,
+                                    startY: e.clientY,
+                                    origEndUtc: Number(o.endUtc),
+                                    previewEndUtc: Number(o.endUtc),
+                                  });
+                                }}
+                              />
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+            </>
+              );
+            })()}
+          </div>
+        )}
+
+        {span === "agenda" && (
+          <div className="cal-agenda-scroll">
+            {(() => {
+              const sorted = [...visibleOccurrences].sort(
+                (a, b) => Number(a.startUtc) - Number(b.startUtc),
+              );
+              if (sorted.length === 0) {
+                return (
+                  <div className="empty">
+                    <div className="empty-title">No events in this range</div>
+                    <div className="empty-sub">Click + to create an event or import an .ics file.</div>
+                  </div>
+                );
+              }
+              const groups = new Map<string, { label: string; date: Date; items: EventOccurrence[] }>();
+              const today = startOfDay(new Date());
+              const tomorrow = addDays(today, 1);
+              for (const o of sorted) {
+                const d = startOfDay(new Date(Number(o.startUtc) * 1000));
+                const key = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+                if (!groups.has(key)) {
+                  const base = d.toLocaleDateString([], {
+                    weekday: "long",
+                    month: "long",
+                    day: "numeric",
+                    year: d.getFullYear() !== today.getFullYear() ? "numeric" : undefined,
+                  });
+                  const label = sameDay(d, today)
+                    ? `Today — ${base}`
+                    : sameDay(d, tomorrow)
+                      ? `Tomorrow — ${base}`
+                      : base;
+                  groups.set(key, { label, date: d, items: [] });
+                }
+                groups.get(key)!.items.push(o);
+              }
+              return [...groups.entries()].map(([key, g]) => (
+                <section key={key} className="cal-agenda-day">
+                  <h4 className={`cal-agenda-head${sameDay(g.date, today) ? " is-today" : ""}`}>
+                    {g.label}
+                  </h4>
+                  {g.items.map((o) => (
+                    <button
+                      key={`ag-${o.eventId}:${o.startUtc}`}
+                      type="button"
+                      className="cal-agenda-row"
+                      onClick={() => openOccurrence(o)}
+                    >
+                      <span className="cal-dot" style={{ background: o.calendarColour }} />
+                      <span className="cal-agenda-time">
+                        {o.isAllDay
+                          ? "All day"
+                          : `${formatTimeShort(Number(o.startUtc))} – ${formatTimeShort(Number(o.endUtc))}`}
+                      </span>
+                      <span className="cal-agenda-body">
+                        <strong>{o.summary}</strong>
+                        {o.location && <span className="cal-agenda-loc">{o.location}</span>}
+                      </span>
+                    </button>
+                  ))}
+                </section>
+              ));
+            })()}
+          </div>
+        )}
+
+        {span === "year" && (
+          <div className="cal-year-grid">
+            {Array.from({ length: 12 }, (_, m) => {
+              const yr = anchor.getFullYear();
+              const mDate = new Date(yr, m, 1);
+              const firstDow = mDate.getDay();
+              const daysInMonth = new Date(yr, m + 1, 0).getDate();
+              const today = new Date();
+              const count = visibleOccurrences.filter((o) => {
+                const d = new Date(Number(o.startUtc) * 1000);
+                return d.getFullYear() === yr && d.getMonth() === m;
+              }).length;
+              return (
+                <div key={m} className="cal-year-card">
+                  <button
+                    type="button"
+                    className="cal-year-month-btn"
+                    onClick={() => {
+                      setAnchor(mDate);
+                      setSpan("month");
+                    }}
+                  >
+                    <strong>{mDate.toLocaleDateString([], { month: "long" })}</strong>
+                    {count > 0 && <span className="cal-year-count">{count}</span>}
+                  </button>
+                  <div className="cal-year-wdays" aria-hidden="true">
+                    {["S", "M", "T", "W", "T", "F", "S"].map((w, i) => (
+                      <span key={i}>{w}</span>
+                    ))}
+                  </div>
+                  <div className="cal-year-days">
+                    {Array.from({ length: firstDow }, (_, idx) => (
+                      <span key={`blank-${idx}`} className="cal-year-blank" />
+                    ))}
+                    {Array.from({ length: daysInMonth }, (_, idx) => {
+                      const dayNum = idx + 1;
+                      const dayDate = new Date(yr, m, dayNum);
+                      const isToday = sameDay(dayDate, today);
+                      const ev = yearDayEvents.get(`${yr}-${m}-${dayNum}`);
+                      return (
+                        <button
+                          key={dayNum}
+                          type="button"
+                          className={`cal-year-day${isToday ? " is-today" : ""}`}
+                          title={ev ? ev.titles.join("\n") : undefined}
+                          onClick={() => {
+                            setAnchor(dayDate);
+                            setSpan("day");
+                          }}
+                        >
+                          <span className="cal-year-num">{dayNum}</span>
+                          {ev && (
+                            <span className="cal-year-dots" aria-hidden="true">
+                              {ev.colours.map((col, ci) => (
+                                <i
+                                  key={ci}
+                                  className="cal-year-dot"
+                                  style={{ background: col }}
+                                />
+                              ))}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+        </div>
+
+        {eventDraft && (
+          <div
+            className={`cal-popover${
+              eventModalState === "minimised"
+                ? " is-minimised"
+                : eventModalState === "maximised"
+                  ? " is-maximised"
+                  : ""
+            }`}
+            role="dialog"
+            aria-label="Event inspector"
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                setEventDraft(null);
+                setEventModalState("normal");
+              } else if (e.key === "Enter" && !e.shiftKey && eventModalState !== "minimised") {
+                e.preventDefault();
+                void commitEventDraft();
+              }
+            }}
+          >
+            <div
+              className="cal-pop-head"
+              onClick={() => {
+                if (eventModalState === "minimised") setEventModalState("normal");
+              }}
+            >
+              <h3>
+                {eventDraft.id === null ? "New Event" : "Edit Event"}
+                {eventModalState === "minimised" && eventDraft.summary.trim()
+                  ? ` — ${eventDraft.summary.trim()}`
+                  : ""}
+              </h3>
+              <div
+                className="cal-pop-wc"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div
+                  className="wc wc-minimise"
+                  role="button"
+                  tabIndex={0}
+                  aria-label={eventModalState === "minimised" ? "Restore" : "Minimise"}
+                  title={eventModalState === "minimised" ? "Restore" : "Minimise"}
+                  onClick={() =>
+                    setEventModalState((s) => (s === "minimised" ? "normal" : "minimised"))
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setEventModalState((s) => (s === "minimised" ? "normal" : "minimised"));
+                    }
+                  }}
+                >
+                  <Icon name="minimise" size={14} />
+                </div>
+                <div
+                  className="wc wc-maximise"
+                  role="button"
+                  tabIndex={0}
+                  aria-label={eventModalState === "maximised" ? "Restore size" : "Maximise"}
+                  title={eventModalState === "maximised" ? "Restore size" : "Maximise"}
+                  onClick={() =>
+                    setEventModalState((s) => (s === "maximised" ? "normal" : "maximised"))
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setEventModalState((s) => (s === "maximised" ? "normal" : "maximised"));
+                    }
+                  }}
+                >
+                  <Icon name="maximise" size={14} />
+                </div>
+                <div
+                  className="wc wc-close"
+                  role="button"
+                  tabIndex={0}
+                  aria-label="Close"
+                  title="Close"
+                  onClick={() => {
+                    setEventDraft(null);
+                    setEventModalState("normal");
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setEventDraft(null);
+                      setEventModalState("normal");
+                    }
+                  }}
+                >
+                  <Icon name="close" size={14} />
+                </div>
+              </div>
+            </div>
+            {eventModalState !== "minimised" && (
+            <>
+            {eventDraft.id === null && (
+              <div className="cal-nl-inline">
+                <input
+                  type="text"
+                  className="cal-nl-input"
+                  aria-label="Quick event entry"
+                  autoFocus
+                  placeholder="Quick add: e.g. lunch with Sam Thu 1pm at Blue Bottle"
+                  value={nlText}
+                  onChange={(e) => setNlText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && nlPreview) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      void createFromNl().then(() => setEventDraft(null));
+                    } else if (e.key === "Escape") {
+                      e.stopPropagation();
+                      if (nlText) {
+                        setNlText("");
+                        setNlPreview(null);
+                      } else {
+                        setEventDraft(null);
+                      }
+                    }
+                  }}
+                />
+                {nlPreview && (
+                  <div className="cal-chips">
+                    <span className="cal-chip">{nlPreview.title}</span>
+                    <span className="cal-chip">
+                      {new Date(Number(nlPreview.startUtc) * 1000).toLocaleString([], {
+                        month: "short",
+                        day: "numeric",
+                        hour: nlPreview.isAllDay ? undefined : "numeric",
+                        minute: nlPreview.isAllDay ? undefined : "2-digit",
+                      })}
+                    </span>
+                    {nlPreview.location && <span className="cal-chip">@ {nlPreview.location}</span>}
+                    <button type="button" className="btn" onClick={applyNlPreview}>
+                      Apply
+                    </button>
+                    <button
+                      type="button"
+                      className="btn primary"
+                      onClick={() => void createFromNl().then(() => setEventDraft(null))}
+                    >
+                      Add
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+            <label className="cal-f">
+              <span>Calendar</span>
+              <select
+                disabled={eventDraft.readOnly}
+                value={String(eventDraft.calendarId)}
+                onChange={(e) =>
+                  setEventDraft({ ...eventDraft, calendarId: Number(e.target.value) })
+                }
+              >
+                {calendars
+                  .filter((c) => !c.readOnly || Number(c.id) === eventDraft.calendarId)
+                  .map((c) => (
+                    <option key={String(c.id)} value={String(c.id)}>
+                      {c.name}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            <label className="cal-f">
+              <span>Title</span>
+              <input
+                type="text"
+                autoFocus={eventDraft.id !== null}
+                disabled={eventDraft.readOnly}
+                value={eventDraft.summary}
+                onChange={(e) => setEventDraft({ ...eventDraft, summary: e.target.value })}
+              />
+            </label>
+            <label className="cal-f">
+              <span>Start</span>
+              <input
+                type="datetime-local"
+                disabled={eventDraft.readOnly}
+                value={eventDraft.startLocal}
+                onChange={(e) => setEventDraft({ ...eventDraft, startLocal: e.target.value })}
+              />
+            </label>
+            <label className="cal-f">
+              <span>End</span>
+              <input
+                type="datetime-local"
+                disabled={eventDraft.readOnly}
+                value={eventDraft.endLocal}
+                onChange={(e) => setEventDraft({ ...eventDraft, endLocal: e.target.value })}
+              />
+            </label>
+            <label className="cal-f">
+              <span>Time Zone</span>
+              <select
+                disabled={eventDraft.readOnly}
+                value={eventDraft.tzid}
+                onChange={(e) => setEventDraft({ ...eventDraft, tzid: e.currentTarget.value })}
+              >
+                {Array.from(
+                  new Set([
+                    Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+                    eventDraft.tzid,
+                    ...COMMON_TIMEZONES,
+                  ]),
+                )
+                  .filter(Boolean)
+                  .map((tz) => (
+                    <option key={tz} value={tz}>
+                      {tz.replace("_", " ")}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            <label className="cal-f">
+              <span>Location</span>
+              <input
+                type="text"
+                disabled={eventDraft.readOnly}
+                value={eventDraft.location}
+                onChange={(e) => setEventDraft({ ...eventDraft, location: e.target.value })}
+              />
+            </label>
+            <label className="cal-f">
+              <span>Reminder</span>
+              <select
+                disabled={eventDraft.readOnly}
+                value={eventDraft.alarmOffsetSecs === null ? "none" : String(eventDraft.alarmOffsetSecs)}
+                onChange={(e) =>
+                  setEventDraft({
+                    ...eventDraft,
+                    alarmOffsetSecs: e.target.value === "none" ? null : Number(e.target.value),
+                  })
+                }
+              >
+                <option value="none">None</option>
+                <option value="0">At time of event</option>
+                <option value="300">5 minutes before</option>
+                <option value="900">15 minutes before</option>
+                <option value="1800">30 minutes before</option>
+                <option value="3600">1 hour before</option>
+                <option value="86400">1 day before</option>
+              </select>
+            </label>
+            <label className="cal-f">
+              <span>Recurrence (RRULE)</span>
+              <input
+                type="text"
+                disabled={eventDraft.readOnly}
+                placeholder="e.g. FREQ=WEEKLY;BYDAY=MO"
+                value={eventDraft.rrule}
+                onChange={(e) => setEventDraft({ ...eventDraft, rrule: e.target.value })}
+              />
+            </label>
+            <div className="cal-f cal-invitees-field">
+              <span>Invitees</span>
+              <div className="cal-invitees-box">
+                {eventDraft.attendees.length > 0 && (
+                  <div className="cal-chips">
+                    {eventDraft.attendees.map((addr) => (
+                      <span key={addr} className="cal-chip">
+                        {addr}
+                        {!eventDraft.readOnly && (
+                          <button
+                            type="button"
+                            className="cal-chip-x"
+                            aria-label={`Remove ${addr}`}
+                            onClick={() =>
+                              setEventDraft({
+                                ...eventDraft,
+                                attendees: eventDraft.attendees.filter((a) => a !== addr),
+                              })
+                            }
+                          >
+                            ×
+                          </button>
+                        )}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                {!eventDraft.readOnly && (
+                  <div className="cal-invite-input-wrap">
+                    <input
+                      type="text"
+                      aria-label="Add invitee email"
+                      placeholder="name@example.com (Enter to add)"
+                      value={inviteInput}
+                      onChange={(e) => setInviteInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === ",") {
+                          e.preventDefault();
+                          addInvitee(inviteInput);
+                        }
+                      }}
+                    />
+                    {inviteSuggestions.length > 0 && (
+                      <div className="cal-invite-ac" role="listbox" aria-label="Invitee suggestions">
+                        {inviteSuggestions.map((s) => (
+                          <button
+                            key={s.addr}
+                            type="button"
+                            className="cal-invite-ac-item"
+                            onClick={() => addInvitee(s.addr)}
+                          >
+                            <span>{s.name ?? s.addr}</span>
+                            {s.name && <span className="cal-invite-ac-addr">{s.addr}</span>}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+                {!eventDraft.readOnly && eventDraft.attendees.length > 0 && (
+                  <label className="cal-vip-chk">
+                    <input
+                      type="checkbox"
+                      checked={eventDraft.sendInvites}
+                      onChange={(e) =>
+                        setEventDraft({ ...eventDraft, sendInvites: e.target.checked })
+                      }
+                    />
+                    Send .ics invites via email
+                  </label>
+                )}
+              </div>
+            </div>
+            <label className="cal-vip-chk">
+              <input
+                type="checkbox"
+                disabled={eventDraft.readOnly}
+                checked={eventDraft.isAllDay}
+                onChange={(e) => setEventDraft({ ...eventDraft, isAllDay: e.target.checked })}
+              />
+              All-day event
+            </label>
+            {!eventDraft.readOnly && eventDraft.isRecurringSeries && eventDraft.id !== null && (
+              <div className="cal-series-scope" role="radiogroup" aria-label="Recurring edit scope">
+                <label className="cal-vip-chk">
+                  <input
+                    type="radio"
+                    name="series-scope"
+                    checked={seriesScope === "this"}
+                    onChange={() => setSeriesScope("this")}
+                  />
+                  This occurrence only
+                </label>
+                <label className="cal-vip-chk">
+                  <input
+                    type="radio"
+                    name="series-scope"
+                    checked={seriesScope === "all"}
+                    onChange={() => setSeriesScope("all")}
+                  />
+                  All events in series
+                </label>
+              </div>
+            )}
+            <div className="cal-form-actions">
+              {!eventDraft.readOnly && (
+                <button type="button" className="btn primary" onClick={() => void commitEventDraft()}>
+                  Save
+                </button>
+              )}
+              {!eventDraft.readOnly && eventDraft.id !== null && (
+                eventDraft.isRecurringSeries ? (
+                  confirmRecurringDelete ? (
+                    <>
+                      <button
+                        type="button"
+                        className="btn danger"
+                        onClick={() => void removeEventDraft("this")}
+                      >
+                        This occurrence
+                      </button>
+                      <button
+                        type="button"
+                        className="btn danger"
+                        onClick={() => void removeEventDraft("all")}
+                      >
+                        All in series
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => setConfirmRecurringDelete(false)}
+                      >
+                        Cancel
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn danger"
+                      onClick={() => setConfirmRecurringDelete(true)}
+                    >
+                      Delete
+                    </button>
+                  )
+                ) : (
+                  <button
+                    type="button"
+                    className="btn danger"
+                    onClick={() => void removeEventDraft("all")}
+                  >
+                    Delete
+                  </button>
+                )
+              )}
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  const ics = buildEventIcs(eventDraft);
+                  const blob = new Blob([ics], { type: "text/calendar;charset=utf-8" });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  const slug = (eventDraft.summary.trim() || "event")
+                    .toLowerCase()
+                    .replace(/[^a-z0-9]+/g, "-")
+                    .replace(/^-|-$/g, "");
+                  a.href = url;
+                  a.download = `${slug || "event"}.ics`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+              >
+                Export .ics
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  setEventDraft(null);
+                  setEventModalState("normal");
+                }}
+              >
+                Close
+              </button>
+            </div>
+            </>
+            )}
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}

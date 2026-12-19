@@ -1,0 +1,22 @@
+[Desktop Entry]
+Type=Application
+Name=Amalgative Mail
+GenericName=Mail and Calendar
+Comment=Mail, calendar, and contacts client for Linux, macOS, and Windows with optional AI automation
+Exec=lm-mail %U
+Icon=amalgative-mail
+Terminal=false
+Categories=Network;Email;Calendar;
+MimeType=x-scheme-handler/mailto;x-scheme-handler/webcal;message/rfc822;text/calendar;text/vcard;
+StartupWMClass=lm-mail
+StartupNotify=true
+Keywords=email;mail;calendar;contacts;imap;caldav;amalgative;
+Actions=Compose;NewEvent;
+
+[Desktop Action Compose]
+Name=New Message
+Exec=lm-mail --compose
+
+[Desktop Action NewEvent]
+Name=New Event
+Exec=lm-mail --new-event

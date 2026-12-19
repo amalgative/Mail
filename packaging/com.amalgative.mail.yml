@@ -1,0 +1,36 @@
+app-id: com.amalgative.mail
+runtime: org.gnome.Platform
+runtime-version: '47'
+sdk: org.gnome.Sdk
+command: lm-mail
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --talk-name=org.freedesktop.Notifications
+  - --talk-name=org.freedesktop.secrets
+  - --filesystem=xdg-download
+modules:
+  - name: amalgative-mail
+    buildsystem: simple
+    build-commands:
+      - mkdir -p /app/opt/amalgative-mail /app/bin
+      - cp -a squashfs-root/. /app/opt/amalgative-mail/
+      - chmod 755 /app/opt/amalgative-mail/AppRun /app/opt/amalgative-mail/usr/bin/lm-mail
+      - ln -s /app/opt/amalgative-mail/AppRun /app/bin/lm-mail
+      - ln -s /app/opt/amalgative-mail/AppRun /app/bin/amalgative-mail
+      - install -Dm644 com.amalgative.mail.metainfo.xml /app/share/metainfo/com.amalgative.mail.metainfo.xml
+      - install -Dm644 com.amalgative.mail.desktop /app/share/applications/com.amalgative.mail.desktop
+      - install -Dm644 icon.png /app/share/icons/hicolor/256x256/apps/com.amalgative.mail.png
+    sources:
+      - type: dir
+        path: squashfs-root
+        dest: squashfs-root
+      - type: file
+        path: com.amalgative.mail.metainfo.xml
+      - type: file
+        path: com.amalgative.mail.desktop
+      - type: file
+        path: icon.png

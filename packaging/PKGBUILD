@@ -1,0 +1,42 @@
+# Maintainer: amalgative-luke <luke.r@amalgative.com>
+pkgname=amalgative-mail
+pkgver=0.2.17
+pkgrel=1
+pkgdesc="Fast, local-first email, calendar, and contacts client for Linux"
+arch=('x86_64' 'aarch64')
+url="https://github.com/amalgative/Mail"
+license=('Apache-2.0')
+depends=('glibc' 'gtk3' 'dbus' 'zlib' 'hicolor-icon-theme')
+provides=('amalgative-mail')
+conflicts=('amalgative-mail-appimage')
+options=('!strip')
+
+source_x86_64=("https://github.com/amalgative/Mail/releases/download/v${pkgver}/Amalgative-Mail-${pkgver}-x86_64.AppImage")
+source_aarch64=("https://github.com/amalgative/Mail/releases/download/v${pkgver}/Amalgative-Mail-${pkgver}-aarch64.AppImage")
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
+
+prepare() {
+  chmod +x "Amalgative-Mail-${pkgver}-${CARCH}.AppImage"
+  "./Amalgative-Mail-${pkgver}-${CARCH}.AppImage" --appimage-extract >/dev/null
+}
+
+package() {
+  install -dm755 "${pkgdir}/opt/amalgative-mail" "${pkgdir}/usr/bin"
+  cp -a squashfs-root/. "${pkgdir}/opt/amalgative-mail/"
+  chmod 755 "${pkgdir}/opt/amalgative-mail/AppRun" "${pkgdir}/opt/amalgative-mail/usr/bin/lm-mail"
+  ln -s "/opt/amalgative-mail/AppRun" "${pkgdir}/usr/bin/amalgative-mail"
+  ln -s "/opt/amalgative-mail/AppRun" "${pkgdir}/usr/bin/lm-mail"
+  if [[ -f squashfs-root/amalgative-mail.desktop ]]; then
+    install -Dm644 squashfs-root/amalgative-mail.desktop "${pkgdir}/usr/share/applications/amalgative-mail.desktop"
+    sed -i 's|^Exec=.*|Exec=/usr/bin/amalgative-mail %U|' "${pkgdir}/usr/share/applications/amalgative-mail.desktop"
+  fi
+  if [[ -f squashfs-root/usr/share/icons/hicolor/256x256/apps/amalgative-mail.png ]]; then
+    install -Dm644 squashfs-root/usr/share/icons/hicolor/256x256/apps/amalgative-mail.png \
+      "${pkgdir}/usr/share/icons/hicolor/256x256/apps/amalgative-mail.png"
+  fi
+  if [[ -f squashfs-root/usr/share/metainfo/com.amalgative.mail.metainfo.xml ]]; then
+    install -Dm644 squashfs-root/usr/share/metainfo/com.amalgative.mail.metainfo.xml \
+      "${pkgdir}/usr/share/metainfo/com.amalgative.mail.metainfo.xml"
+  fi
+}
