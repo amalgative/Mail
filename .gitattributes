@@ -1,0 +1,8 @@
+*.pdf binary
+*.docx binary
+*.odt binary
+*.eml binary
+*.png binary
+*.ico binary
+*.icns binary
+*.sh text eol=lf

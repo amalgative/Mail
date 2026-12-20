@@ -19,7 +19,7 @@ export function ShortcutsModal({
 
   const rows = useMemo<readonly ShortcutRow[]>(
     () => [
-      { group: "Navigation & Search", keys: "Ctrl+K", desc: "Open Command Palette" },
+      { group: "Navigation & Search", keys: `${mod}+K`, desc: "Open Command Palette" },
       { group: "Navigation & Search", keys: `${mod}+1`, desc: "Switch to Mail" },
       { group: "Navigation & Search", keys: `${mod}+2`, desc: "Switch to Calendar" },
       { group: "Navigation & Search", keys: `${mod}+3`, desc: "Switch to Contacts" },
@@ -44,19 +44,19 @@ export function ShortcutsModal({
       { group: "Mail", keys: `${mod}+Backspace`, desc: "Delete selected message(s)" },
       { group: "Mail", keys: "V", desc: "Quick-move selected message(s) to folder" },
       { group: "Mail", keys: "L", desc: "Quick-tag selected message(s)" },
-      { group: "Mail", keys: "Ctrl+Enter", desc: "Send quick inline reply" },
+      { group: "Mail", keys: `${mod}+Enter`, desc: "Send quick inline reply" },
 
       { group: "Compose", keys: `${mod}+Shift+D`, desc: "Send message" },
       { group: "Compose", keys: `${mod}+B`, desc: "Bold text" },
       { group: "Compose", keys: `${mod}+I`, desc: "Italic text" },
       { group: "Compose", keys: `${mod}+U`, desc: "Underline text" },
-      { group: "Compose", keys: "Ctrl+V", desc: "Paste screenshot or file attachment" },
+      { group: "Compose", keys: `${mod}+V`, desc: "Paste screenshot or file attachment" },
       { group: "Compose", keys: "Esc", desc: "Close open popover" },
 
       { group: "Calendar", keys: "Enter", desc: "Save event (in New/Edit Event popup)" },
       { group: "Calendar", keys: "Esc", desc: "Close New/Edit Event popup" },
 
-      { group: "Window", keys: "Ctrl+,", desc: "Open Settings" },
+      { group: "Window", keys: `${mod}+,`, desc: "Open Settings" },
       { group: "Window", keys: `${mod}+M`, desc: "Minimise window" },
       { group: "Window", keys: `${mod}+W`, desc: "Close window" },
       { group: "Window", keys: `${mod}+Q`, desc: "Quit Amalgative Mail" },

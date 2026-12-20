@@ -19,25 +19,62 @@ pub struct SmartMailbox {
     /// 04 §6.2 query text — what the user saw when they saved it.
     pub predicate: String,
     pub show_count: bool,
+    pub unread_count: i64,
+}
+
+fn count_unread_for_predicate(conn: &Connection, predicate: &str, now: i64) -> i64 {
+    let parsed = lm_search::parse(predicate);
+    if parsed.terms.is_empty() {
+        return 0;
+    }
+    let compiled = lm_search::compile(&parsed, now);
+    let sql = format!(
+        "SELECT COUNT(*) FROM messages WHERE id IN ({}) AND (flags & 1) = 0",
+        compiled.sql
+    );
+    let params: Vec<&dyn rusqlite::ToSql> = compiled
+        .params
+        .iter()
+        .map(|p| p as &dyn rusqlite::ToSql)
+        .collect();
+    conn.query_row(&sql, params.as_slice(), |r| r.get::<_, i64>(0))
+        .unwrap_or(0)
 }
 
 /// ⚠ 03 §215 puts Smart Mailboxes in their own sidebar section, so the order
 /// is the section's order and `id` only breaks ties — two mailboxes saved with
 /// the same `sort_order` must not swap places between two reads of the list.
 pub fn list(conn: &Connection) -> SqlResult<Vec<SmartMailbox>> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
     let mut st = conn.prepare(
         "SELECT id, name, predicate, show_count FROM smart_mailboxes
           ORDER BY sort_order, id",
     )?;
-    let rows = st.query_map([], |r| {
-        Ok(SmartMailbox {
-            id: r.get(0)?,
-            name: r.get(1)?,
-            predicate: r.get(2)?,
-            show_count: r.get::<_, i64>(3)? != 0,
+    let rows: Vec<SmartMailbox> = st
+        .query_map([], |r| {
+            let predicate: String = r.get(2)?;
+            Ok(SmartMailbox {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                predicate,
+                show_count: r.get::<_, i64>(3)? != 0,
+                unread_count: 0,
+            })
+        })?
+        .collect::<SqlResult<Vec<_>>>()?;
+    drop(st);
+    Ok(rows
+        .into_iter()
+        .map(|mut sm| {
+            if sm.show_count {
+                sm.unread_count = count_unread_for_predicate(conn, &sm.predicate, now);
+            }
+            sm
         })
-    })?;
-    rows.collect()
+        .collect())
 }
 
 /// Saves `predicate` under `name`.
@@ -185,5 +222,21 @@ mod tests {
         save(c, "b", "from:b", NOW).expect("save");
         assert_eq!(remove(c, id).expect("remove"), 1);
         assert_eq!(list(c).expect("l").len(), 1);
+    }
+
+    #[test]
+    fn unread_count_reflects_matching_unread_messages() {
+        use crate::list::tests_support::add;
+        let (_d, s) = store();
+        let c = s.conn();
+        add(c, 1, "Alice", "Unread", 100);
+        add(c, 1, "Alice", "Read", 101);
+        add(c, 1, "Bob", "Other", 102);
+        c.execute("UPDATE messages SET flags = 1 WHERE subject = 'Read'", [])
+            .unwrap();
+        save(c, "From Alice", "from:alice@example.com", NOW).unwrap();
+        let items = list(c).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].unread_count, 1);
     }
 }

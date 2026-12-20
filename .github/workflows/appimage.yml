@@ -412,6 +412,10 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build
 
+      - name: Run workspace tests (macOS native)
+        if: matrix.arch == 'aarch64'
+        run: cargo test --workspace --locked
+
       - name: Build macOS .dmg
         working-directory: crates/lm-app
         run: |
@@ -464,6 +468,9 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npm run build
+
+      - name: Run workspace tests (Windows)
+        run: cargo test --workspace --locked
 
       - name: Build Windows installers (.exe & .msi)
         working-directory: crates/lm-app

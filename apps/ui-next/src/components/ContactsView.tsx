@@ -9,7 +9,9 @@ import {
   mergeContacts,
   saveContactEntry,
   saveContactPhoto,
+  searchMessages,
 } from "../lib/store";
+import type { Message } from "../lib/types";
 import {
   avatarColour,
   clearContactPhotoUrl,
@@ -78,6 +80,7 @@ export function ContactsView({
   onConsumedNewContact,
   showRail = true,
   onCountsChange,
+  onViewContactMessages,
 }: {
   readonly onComposeTo: (email: string) => void;
   readonly refreshTick?: number;
@@ -87,6 +90,7 @@ export function ContactsView({
   readonly onConsumedNewContact?: () => void;
   readonly showRail?: boolean;
   readonly onCountsChange?: (allCount: number, vipCount: number) => void;
+  readonly onViewContactMessages?: (email: string) => void;
 }) {
   const [contacts, setContacts] = useState<readonly ContactInfo[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -291,6 +295,32 @@ export function ContactsView({
     () => contacts.find((c) => Number(c.id) === selectedId) ?? null,
     [contacts, selectedId],
   );
+  const [recentMsgs, setRecentMsgs] = useState<readonly Message[]>([]);
+  const [recentLoading, setRecentLoading] = useState(false);
+
+  useEffect(() => {
+    const email = selected?.emails[0]?.trim();
+    if (!email) {
+      setRecentMsgs([]);
+      setRecentLoading(false);
+      return;
+    }
+    let alive = true;
+    setRecentLoading(true);
+    void searchMessages(`from:${email}`, 0, 8)
+      .then((res) => {
+        if (alive) setRecentMsgs(res?.messages ?? []);
+      })
+      .catch(() => {
+        if (alive) setRecentMsgs([]);
+      })
+      .finally(() => {
+        if (alive) setRecentLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [selected?.id, selected?.emails]);
 
   const startEdit = (c: ContactInfo) => {
     setDraft(draftFromContact(c));
@@ -906,6 +936,43 @@ export function ContactsView({
                 </>
               )}
             </dl>
+
+            {selected.emails.length > 0 && (
+              <section className="contact-recent-msgs" aria-label="Recent messages">
+                <div className="contact-recent-hdr">
+                  <h3>Recent Messages</h3>
+                  {onViewContactMessages && (
+                    <button
+                      type="button"
+                      className="linklike"
+                      onClick={() => onViewContactMessages(selected.emails[0]!)}
+                    >
+                      View all
+                    </button>
+                  )}
+                </div>
+                {recentLoading ? (
+                  <p className="contact-muted">Loading recent messages…</p>
+                ) : recentMsgs.length === 0 ? (
+                  <p className="contact-muted">No messages from {selected.emails[0]} yet.</p>
+                ) : (
+                  <ul className="contact-recent-list">
+                    {recentMsgs.map((m) => (
+                      <li key={m.id}>
+                        <button
+                          type="button"
+                          className="contact-recent-row"
+                          onClick={() => onViewContactMessages?.(selected.emails[0]!)}
+                        >
+                          <span className="contact-recent-subj">{m.subject || "(No subject)"}</span>
+                          <span className="contact-recent-date">{m.date}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            )}
           </div>
         ) : (
           <div className="contact-empty-main">

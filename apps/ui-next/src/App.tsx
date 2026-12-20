@@ -4,7 +4,7 @@ import { MESSAGES } from "./lib/messages";
 import type { MessageBody } from "./ipc/MessageBody";
 import type { ImipInvite } from "./ipc/ImipInvite";
 import type { LinkClick } from "./ipc/LinkClick";
-import { allowRemoteFrom, applyAppimageUpdate, archiveMessages, cancelSubmission, checkForUpdates, composeAndQueue, createMailbox, deleteMailbox, deleteMessages, discardSubmission, emptyMailbox, exportMailboxMbox, exportMessageEml, fetchMessageRawSource, listSavedDrafts, listSnoozed, loadAccountStatus, loadAiSettings, loadBody, loadContacts, loadMailboxes, loadMessageImip, loadMessages, loadOccurrences, loadOutbox, loadSmartMailboxes, loadThreadMessages, loadUnifiedMessages, markAllRead, markMessagesJunk, moveMessages, notifyDesktop, oneClickUnsubscribe, openAttachment, openExternalUrl, openMessageWindow, previewAttachment, reconsentAccount, removeSavedDraft, removeSmartMailbox, renameMailbox, reportReady, rescheduleSubmission, respondToImip, restartIntoUpdate, retrySubmission, runRulesOnMailbox, runRulesOnMessages, saveAttachment, saveContactEntry, saveSmartMailbox, searchMessages, sendSubmissionNow, setMessageFlagColour, setMessagesFlags, snoozeMessages, syncNow, takeLaunchAction, unsnoozeMessages, type AttachmentPreviewDto, type Loaded, type UnifiedKind, type UpdateInstallResultDto } from "./lib/store";
+import { allowRemoteFrom, applyAppimageUpdate, archiveMessages, cancelSubmission, checkForUpdates, composeAndQueue, createMailbox, deleteMailbox, deleteMessages, discardSubmission, emptyMailbox, exportMailboxMbox, exportMessageEml, fetchMessageRawSource, listSavedDrafts, listSnoozed, loadAccountStatus, loadAiSettings, loadBody, loadContacts, loadMailboxes, loadMessageImip, loadMessages, loadOccurrences, loadOutbox, loadSmartMailboxes, loadThreadMessages, loadUnifiedMessages, markAllRead, markMessagesJunk, moveMessages, notifyDesktop, oneClickUnsubscribe, openAttachment, openExternalUrl, openMessageWindow, previewAttachment, readEmlFilePreview, reconsentAccount, removeSavedDraft, removeSmartMailbox, renameMailbox, reportReady, rescheduleSubmission, respondToImip, restartIntoUpdate, retrySubmission, runRulesOnMailbox, runRulesOnMessages, saveAttachment, saveContactEntry, saveSmartMailbox, searchMessages, sendSubmissionNow, setMessageFlagColour, setMessagesFlags, snoozeMessages, syncNow, takeLaunchAction, unsnoozeMessages, type AttachmentPreviewDto, type Loaded, type UnifiedKind, type UpdateInstallResultDto } from "./lib/store";
 import type { UpdateCheckResultDto } from "./ipc/UpdateCheckResultDto";
 import { formatHoldDuration, getAiEnabledPref, getAutoCheckUpdatesPref, getAutoDownloadUpdatesPref, getMailTags, getMarkReadDelayMs, getMessageTagsMap, getMinimizeOnClosePref, getMutedThreads, getNotificationsPref, getShowAvatarsPref, getSkippedUpdateVersionPref, getUndoHoldSecs, hasAiEnabledPref, removeTagFromAllMessages, saveMailTags, setAiEnabledPref, setSkippedUpdateVersionPref, toggleMessageTag, toggleThreadMuted, type MailTag } from "./lib/prefs";
 import type { ComposeSeed } from "./ipc/ComposeSeed";
@@ -168,6 +168,8 @@ export function App() {
   const [quickLook, setQuickLook] = useState<{
     messageId: number;
     partId: number;
+    parts: readonly number[];
+    zoom: number;
     loading: boolean;
     error: string | null;
     data: AttachmentPreviewDto | null;
@@ -450,6 +452,15 @@ export function App() {
   }, []);
   const onToggleTag = useCallback((messageId: number, tagId: string) => {
     setMsgTagsMap(toggleMessageTag(messageId, tagId));
+  }, []);
+  const onDropMessagesOnTag = useCallback((ids: readonly number[], tagId: string) => {
+    let latest = getMessageTagsMap();
+    for (const id of ids) {
+      if (!(latest[String(id)] ?? []).includes(tagId)) {
+        latest = toggleMessageTag(id, tagId);
+      }
+    }
+    setMsgTagsMap(latest);
   }, []);
   const onRunRulesMailbox = useCallback(
     async (mailboxId: number) => {
@@ -1102,24 +1113,33 @@ export function App() {
     [refreshDrafts],
   );
 
-  const onPreviewAttachment = useCallback((messageId: number, partId: number) => {
-    setQuickLook({ messageId, partId, loading: true, error: null, data: null });
-    void previewAttachment(messageId, partId)
-      .then((data) => {
-        setQuickLook((cur) =>
-          cur && cur.messageId === messageId && cur.partId === partId
-            ? { messageId, partId, loading: false, error: null, data }
-            : cur,
-        );
-      })
-      .catch((e) => {
-        setQuickLook((cur) =>
-          cur && cur.messageId === messageId && cur.partId === partId
-            ? { messageId, partId, loading: false, error: String(e), data: null }
-            : cur,
-        );
-      });
-  }, []);
+  const onPreviewAttachment = useCallback(
+    (messageId: number, partId: number, partsOverride?: readonly number[]) => {
+      const derived =
+        partsOverride ??
+        (body?.attachments
+          ?.filter((a) => a.downloaded)
+          .map((a) => Number(a.partId)) ?? []);
+      const parts = derived.includes(partId) ? derived : [partId, ...derived];
+      setQuickLook({ messageId, partId, parts, zoom: 1, loading: true, error: null, data: null });
+      void previewAttachment(messageId, partId)
+        .then((data) => {
+          setQuickLook((cur) =>
+            cur && cur.messageId === messageId && cur.partId === partId
+              ? { ...cur, loading: false, error: null, data }
+              : cur,
+          );
+        })
+        .catch((e) => {
+          setQuickLook((cur) =>
+            cur && cur.messageId === messageId && cur.partId === partId
+              ? { ...cur, loading: false, error: String(e), data: null }
+              : cur,
+          );
+        });
+    },
+    [body],
+  );
 
   const onCreateRuleFromMessage = useCallback((senderAddr: string, subject: string) => {
     const cleanAddr = senderAddr.trim();
@@ -1272,6 +1292,14 @@ export function App() {
       if (sm) setSmart(sm);
     });
   }, [naming, scopedQuery]);
+
+  const onCreateSmart = useCallback(async (name: string, predicate: string): Promise<string | null> => {
+    const r = await saveSmartMailbox(name, predicate);
+    if (!r.ok) return r.detail;
+    const sm = await loadSmartMailboxes();
+    if (sm) setSmart(sm);
+    return null;
+  }, []);
 
   // ⚠ Empty while deciding, NOT the fixture. Rendering invented mail for the
   // one frame it takes to resolve an `invoke` is a flash of fake data on every
@@ -1751,6 +1779,18 @@ export function App() {
           setMode("calendar");
           setPendingImportIcsPath(icsPath);
         }
+      } else if (arg.startsWith("open-eml:")) {
+        const emlPath = arg.slice("open-eml:".length).trim();
+        if (emlPath) {
+          setRawSourceOpen({ messageId: 0, text: "", loading: true, error: null, copied: false });
+          void readEmlFilePreview(emlPath)
+            .then((text) => {
+              setRawSourceOpen({ messageId: 0, text, loading: false, error: null, copied: false });
+            })
+            .catch((e) => {
+              setRawSourceOpen({ messageId: 0, text: "", loading: false, error: String(e), copied: false });
+            });
+        }
       }
     });
   }, [openCompose]);
@@ -2214,6 +2254,7 @@ export function App() {
     openSettings: () => setSettingsOpen(true),
     openAbout: () => setAboutOpen(true),
     openHelp: () => setHelpOpen(true),
+    supportDev: () => void openExternalUrl("https://ko-fi.com/amalgative"),
     openShortcuts: () => setShortcutsOpen(true),
     openCommandPalette: () => setPaletteOpen(true),
     editCommand: (cmd) => {
@@ -2282,6 +2323,23 @@ export function App() {
         e.preventDefault();
         setShortcutsOpen(false);
         return;
+      }
+      if (quickLook) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          setQuickLook(null);
+          return;
+        }
+        if (quickLook.parts.length > 1 && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+          e.preventDefault();
+          const idx = quickLook.parts.indexOf(quickLook.partId);
+          const nextIdx =
+            e.key === "ArrowRight"
+              ? (idx + 1) % quickLook.parts.length
+              : (idx - 1 + quickLook.parts.length) % quickLook.parts.length;
+          onPreviewAttachment(quickLook.messageId, quickLook.parts[nextIdx]!, quickLook.parts);
+          return;
+        }
       }
       if (rawSourceOpen && e.key === "Escape") {
         e.preventDefault();
@@ -2828,7 +2886,9 @@ export function App() {
             {updateBannerErr && <span className="update-banner-err">{updateBannerErr}</span>}
           </div>
           <div className="update-banner-actions">
-            {updateBanner.installMethod === "appimage" ? (
+            {updateBanner.installMethod === "appimage" ||
+            updateBanner.installMethod === "macos" ||
+            updateBanner.installMethod === "windows" ? (
               <button
                 type="button"
                 className="btn primary"
@@ -2848,10 +2908,18 @@ export function App() {
                 }}
               >
                 {updateBannerBusy
-                  ? "Updating…"
+                  ? "Downloading…"
                   : updateStaged
-                    ? `Restart to Update (v${updateBanner.latestVersion})`
-                    : "Update & Restart"}
+                    ? updateBanner.installMethod === "macos"
+                      ? `Open Installer (v${updateBanner.latestVersion})`
+                      : updateBanner.installMethod === "windows"
+                        ? `Run Installer (v${updateBanner.latestVersion})`
+                        : `Restart to Update (v${updateBanner.latestVersion})`
+                    : updateBanner.installMethod === "macos"
+                      ? "Download & Open Installer"
+                      : updateBanner.installMethod === "windows"
+                        ? "Download & Run Installer"
+                        : "Update & Restart"}
               </button>
             ) : updateBanner.upgradeHint ? (
               <>
@@ -2924,6 +2992,7 @@ export function App() {
           <ContactsView
             refreshTick={syncRefreshTick}
             onComposeTo={onComposeTo}
+            onViewContactMessages={onFilterFromSender}
             query={contactsQuery}
             filter={contactsFilter}
             newContactTick={contactsNewTick}
@@ -2998,6 +3067,7 @@ export function App() {
           }}
           onCreateTag={onCreateTag}
           onDeleteTag={onDeleteTag}
+          onDropMessagesOnTag={onDropMessagesOnTag}
           expanded={expanded}
           collapsed={collapsedSections}
           onToggleDisclosure={(l) => setExpanded((s) => toggle(s, l))}
@@ -3008,6 +3078,7 @@ export function App() {
                 smart: smart ?? [],
                 onSelectSmart,
                 onRemoveSmart,
+                onCreateSmart,
                 ...(openSmart !== undefined ? { selectedSmart: openSmart } : {}),
                 // §9 point 5's transient item — present only while a search is
                 // actually showing. ⚠ Keyed off the QUERY, not off `loaded`:
@@ -3153,6 +3224,22 @@ export function App() {
           mutedThreads={mutedThreads}
           onMoveTo={(destId) => {
             if (selection.size > 0) onMoveMessages([...selection], destId);
+          }}
+          onBulkAction={(act) => {
+            if (act === "markRead") onMarkSelectedRead();
+            else if (act === "archive") onArchiveSelected();
+            else if (act === "delete") onDeleteSelected();
+            else if (act === "move") {
+              setQuickFilerQuery("");
+              setQuickFilerIdx(0);
+              setQuickFiler("move");
+            } else if (act === "tag") {
+              setQuickFilerQuery("");
+              setQuickFilerIdx(0);
+              setQuickFiler("tag");
+            } else if (act === "clear") {
+              setSelection(new Set());
+            }
           }}
           onToggleThread={(id) => setOpenThreads((s) => toggle(s, id))}
           onSort={setSort}
@@ -3633,14 +3720,21 @@ export function App() {
             aria-label="About Amalgative Mail"
           >
             <h2>Amalgative Mail</h2>
-            <p className="about-ver">Version 0.2.17</p>
+            <p className="about-ver">Version 0.2.18</p>
             <p className="about-desc">
-              Desktop email, calendar, and contacts for Linux.
+              Desktop email, calendar, and contacts for Linux, macOS, and Windows.
             </p>
             <p className="about-meta">
               Licensed under Apache-2.0 · Offline-first SQLite store
             </p>
             <div className="about-actions">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void openExternalUrl("https://ko-fi.com/amalgative")}
+              >
+                Support on Ko-fi
+              </button>
               <button
                 type="button"
                 className="btn primary"
@@ -3748,10 +3842,10 @@ export function App() {
             className="sheet raw-source-sheet"
             role="dialog"
             aria-modal="true"
-            aria-label="Raw Message Source"
+            aria-label={rawSourceOpen.messageId === 0 ? "EML Message Preview" : "Raw Message Source"}
           >
             <div className="sheet-head">
-              <h2>Raw Message Source</h2>
+              <h2>{rawSourceOpen.messageId === 0 ? "EML Message Preview" : "Raw Message Source"}</h2>
               <span className="raw-source-acts">
                 <button
                   type="button"
@@ -3792,8 +3886,88 @@ export function App() {
             aria-label="Attachment preview"
           >
             <div className="sheet-head">
-              <h2>{quickLook.data?.filename ?? "Attachment Preview"}</h2>
+              <h2>
+                {quickLook.data?.filename ?? "Attachment Preview"}
+                {quickLook.parts.length > 1 && (
+                  <span className="ql-counter">
+                    {` (${quickLook.parts.indexOf(quickLook.partId) + 1} / ${quickLook.parts.length})`}
+                  </span>
+                )}
+              </h2>
               <span className="raw-source-acts">
+                {quickLook.parts.length > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn"
+                      title="Previous attachment (←)"
+                      onClick={() => {
+                        const idx = quickLook.parts.indexOf(quickLook.partId);
+                        const prevIdx =
+                          (idx - 1 + quickLook.parts.length) % quickLook.parts.length;
+                        onPreviewAttachment(
+                          quickLook.messageId,
+                          quickLook.parts[prevIdx]!,
+                          quickLook.parts,
+                        );
+                      }}
+                    >
+                      ←
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      title="Next attachment (→)"
+                      onClick={() => {
+                        const idx = quickLook.parts.indexOf(quickLook.partId);
+                        const nextIdx = (idx + 1) % quickLook.parts.length;
+                        onPreviewAttachment(
+                          quickLook.messageId,
+                          quickLook.parts[nextIdx]!,
+                          quickLook.parts,
+                        );
+                      }}
+                    >
+                      →
+                    </button>
+                  </>
+                )}
+                {quickLook.data?.kind === "image" && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn"
+                      title="Zoom out"
+                      onClick={() =>
+                        setQuickLook((cur) =>
+                          cur ? { ...cur, zoom: Math.max(0.5, +(cur.zoom - 0.25).toFixed(2)) } : cur,
+                        )
+                      }
+                    >
+                      −
+                    </button>
+                    <button
+                      type="button"
+                      className="btn ql-zoom-readout"
+                      title="Reset zoom"
+                      onClick={() => setQuickLook((cur) => (cur ? { ...cur, zoom: 1 } : cur))}
+                    >
+                      {Math.round(quickLook.zoom * 100)}%
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      title="Zoom in"
+                      onClick={() =>
+                        setQuickLook((cur) =>
+                          cur ? { ...cur, zoom: Math.min(2, +(cur.zoom + 0.25).toFixed(2)) } : cur,
+                        )
+                      }
+                    >
+                      +
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   className="btn"
@@ -3818,12 +3992,19 @@ export function App() {
             ) : quickLook.error ? (
               <div className="raw-source-status raw-source-err">{quickLook.error}</div>
             ) : quickLook.data?.kind === "image" && quickLook.data.previewUrl ? (
-              <iframe
-                className="ql-frame"
-                title={quickLook.data.filename}
-                src={quickLook.data.previewUrl}
-                sandbox=""
-              />
+              <div className="ql-frame-wrap">
+                <iframe
+                  className="ql-frame"
+                  title={quickLook.data.filename}
+                  src={quickLook.data.previewUrl}
+                  sandbox=""
+                  style={
+                    quickLook.zoom !== 1
+                      ? { transform: `scale(${quickLook.zoom})`, transformOrigin: "center top" }
+                      : undefined
+                  }
+                />
+              </div>
             ) : quickLook.data?.textContent !== null && quickLook.data?.textContent !== undefined ? (
               <pre className="raw-source-pre ql-text">{quickLook.data.textContent}</pre>
             ) : (

@@ -51,7 +51,7 @@ lm_harness_lock test-matrix
 . "$(dirname "${BASH_SOURCE[0]}")/lib/refusal.sh"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VERSION="$(sed -nE 's/^version = "([^"]+)".*/\1/p' "$ROOT/Cargo.toml" | head -n1)"
-APPIMAGE="${1:-$ROOT/dist/Amalgative-Mail-${VERSION:-0.2.17}-x86_64.AppImage}"
+APPIMAGE="${1:-$ROOT/dist/Amalgative-Mail-${VERSION:-0.2.18}-x86_64.AppImage}"
 RESULTS="$ROOT/dist/matrix-results"
 mkdir -p "$RESULTS"
 

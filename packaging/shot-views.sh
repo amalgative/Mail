@@ -6,11 +6,11 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-APPIMAGE="${1:-$ROOT/dist/Amalgative-Mail-0.2.17-x86_64.AppImage}"
+APPIMAGE="${1:-$ROOT/dist/Amalgative-Mail-0.2.18-x86_64.AppImage}"
 [ -f "$APPIMAGE" ] || { echo "no AppImage at $APPIMAGE" >&2; exit 1; }
 APPIMAGE="$(readlink -f "$APPIMAGE")"
 IMAGE="${SHOT_IMAGE:-ubuntu:24.04}"
-OUT="$ROOT/dist/shots-v0217"
+OUT="$ROOT/dist/shots-v0218"
 
 mkdir -p "$OUT"
 

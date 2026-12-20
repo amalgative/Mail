@@ -1621,8 +1621,8 @@ mod tests {
         let writer = writer_task.handle();
         let got = writer.write_blocking(|c| Ok(store_file(c))).expect("query");
         assert_eq!(
-            got,
-            Some(dir.path().join("store.db")),
+            got.and_then(|p| std::fs::canonicalize(p).ok()),
+            std::fs::canonicalize(dir.path().join("store.db")).ok(),
             "the snapshot sweep would look in the wrong directory"
         );
     }

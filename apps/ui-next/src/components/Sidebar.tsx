@@ -149,6 +149,7 @@ interface Props {
    *  which is the position `onSelect` takes for the same reason. */
   readonly onSelectSmart?: (m: SmartMailbox) => void;
   readonly onRemoveSmart?: (id: number) => void;
+  readonly onCreateSmart?: (name: string, predicate: string) => Promise<string | null>;
   /** §9 point 5's transient "Search Results" item — present only while a
    *  search is actually showing. ⚠ NOT a saved mailbox and deliberately not
    *  drawn as one: it disappears when the query clears, and a row that vanishes
@@ -183,6 +184,7 @@ interface Props {
   readonly onSelectTag?: (tagId: string | null) => void;
   readonly onCreateTag?: (name: string, colour: string) => void;
   readonly onDeleteTag?: (tagId: string) => void;
+  readonly onDropMessagesOnTag?: (ids: readonly number[], tagId: string) => void;
   readonly scheduledOpen?: boolean;
   readonly scheduledCount?: number;
   readonly onSelectScheduled?: () => void;
@@ -343,6 +345,11 @@ function AccountSection(a: {
 
 export function Sidebar(p: Props) {
   const [dropTargetId, setDropTargetId] = useState<number | null>(null);
+  const [dropTargetTagId, setDropTargetTagId] = useState<string | null>(null);
+  const [addingSmart, setAddingSmart] = useState(false);
+  const [newSmartName, setNewSmartName] = useState("");
+  const [newSmartQuery, setNewSmartQuery] = useState("");
+  const [newSmartErr, setNewSmartErr] = useState<string | null>(null);
   const [addingFolderAcct, setAddingFolderAcct] = useState<number | null>(null);
   const [addingTag, setAddingTag] = useState(false);
   const [newTagName, setNewTagName] = useState("");
@@ -651,12 +658,111 @@ export function Sidebar(p: Props) {
       }
     }
     const smartRows = p.smart ?? [];
-    if (smartRows.length > 0 || p.searchResults || p.naming) {
+    if (smartRows.length > 0 || p.searchResults || p.naming || addingSmart || p.onCreateSmart) {
       out.push(
-        <div key="smart-sec" className="sec" data-smart-sec="">
-          <span className="lbl">Smart Mailboxes</span>
-        </div>,
+        <AccountSection
+          key="smart-sec"
+          label="Smart Mailboxes"
+          isAccount
+          sectionProps={{ "data-smart-sec": "" }}
+          {...(p.onCreateSmart
+            ? {
+                count: (
+                  <button
+                    type="button"
+                    className="mb-add-btn"
+                    title="New smart mailbox"
+                    aria-label="New smart mailbox"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setAddingSmart((v) => !v);
+                      setNewSmartName("");
+                      setNewSmartQuery("");
+                      setNewSmartErr(null);
+                    }}
+                  >
+                    +
+                  </button>
+                ),
+              }
+            : {})}
+        />,
       );
+
+      if (addingSmart && p.onCreateSmart) {
+        const submitSmart = () => {
+          const nm = newSmartName.trim();
+          const pr = newSmartQuery.trim();
+          if (!nm) {
+            setNewSmartErr("Enter a name");
+            return;
+          }
+          if (!pr) {
+            setNewSmartErr("Enter a search query (e.g. is:unread has:attachment)");
+            return;
+          }
+          void p.onCreateSmart!(nm, pr).then((err) => {
+            if (err) {
+              setNewSmartErr(err);
+            } else {
+              setNewSmartName("");
+              setNewSmartQuery("");
+              setNewSmartErr(null);
+              setAddingSmart(false);
+            }
+          });
+        };
+        out.push(
+          <div key="smart-new-form" className="sb-tag-form">
+            <input
+              type="text"
+              autoFocus
+              placeholder="Mailbox name"
+              aria-label="New smart mailbox name"
+              value={newSmartName}
+              onChange={(e) => {
+                setNewSmartName(e.currentTarget.value);
+                setNewSmartErr(null);
+              }}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === "Escape") setAddingSmart(false);
+                else if (e.key === "Enter") {
+                  e.preventDefault();
+                  submitSmart();
+                }
+              }}
+            />
+            <input
+              type="text"
+              placeholder="Query (e.g. is:unread has:attachment)"
+              aria-label="New smart mailbox query"
+              value={newSmartQuery}
+              onChange={(e) => {
+                setNewSmartQuery(e.currentTarget.value);
+                setNewSmartErr(null);
+              }}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === "Escape") setAddingSmart(false);
+                else if (e.key === "Enter") {
+                  e.preventDefault();
+                  submitSmart();
+                }
+              }}
+            />
+            {newSmartErr && <div className="row-naming-error">{newSmartErr}</div>}
+            <div className="sb-smart-actions">
+              <button type="button" className="btn" onClick={() => setAddingSmart(false)}>
+                Cancel
+              </button>
+              <button type="button" className="btn primary" onClick={submitSmart}>
+                Save
+              </button>
+            </div>
+          </div>,
+        );
+      }
 
       // §9 point 5's transient item. ⚠ FIRST, and marked `smart-transient`
       // rather than given a normal row id: `⌘⇧S` turns THIS into a saved row,
@@ -758,6 +864,9 @@ export function Sidebar(p: Props) {
           >
             <Icon name="search" />
             <span className="lbl">{m.name}</span>
+            <span className="count">
+              {Number(m.unreadCount) > 0 ? Number(m.unreadCount) : ""}
+            </span>
             {p.onRemoveSmart && (
               <span
                 className="smart-remove"
@@ -1111,11 +1220,37 @@ export function Sidebar(p: Props) {
           out.push(
             <div
               key={`tag-${tg.id}`}
-              className="row sb-tag-row"
+              className={`row sb-tag-row${dropTargetTagId === tg.id ? " drop-target" : ""}`}
               role="button"
               tabIndex={0}
               aria-selected={p.activeTagId === tg.id}
               onClick={() => p.onSelectTag!(p.activeTagId === tg.id ? null : tg.id)}
+              onDragOver={(e) => {
+                if (!p.onDropMessagesOnTag) return;
+                if (e.dataTransfer.types.includes("application/x-lm-message-ids")) {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = "copy";
+                  if (dropTargetTagId !== tg.id) setDropTargetTagId(tg.id);
+                }
+              }}
+              onDragLeave={() => {
+                if (dropTargetTagId === tg.id) setDropTargetTagId(null);
+              }}
+              onDrop={(e) => {
+                setDropTargetTagId(null);
+                if (!p.onDropMessagesOnTag) return;
+                const raw = e.dataTransfer.getData("application/x-lm-message-ids");
+                if (!raw) return;
+                e.preventDefault();
+                try {
+                  const ids = JSON.parse(raw) as number[];
+                  if (Array.isArray(ids) && ids.length > 0) {
+                    p.onDropMessagesOnTag(ids, tg.id);
+                  }
+                } catch {
+                  // ignore malformed drag payload
+                }
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault();

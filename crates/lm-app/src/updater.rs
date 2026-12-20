@@ -58,23 +58,11 @@ const PENDING_CLEANUP_FILE: &str = "pending-update-cleanup.json";
 pub fn detect_install_method() -> (&'static str, Option<String>) {
     #[cfg(target_os = "macos")]
     {
-        return (
-            "macos",
-            Some(
-                "Download the latest .dmg from https://github.com/amalgative/Mail/releases/latest"
-                    .into(),
-            ),
-        );
+        return ("macos", None);
     }
     #[cfg(target_os = "windows")]
     {
-        return (
-            "windows",
-            Some(
-                "Download the latest installer from https://github.com/amalgative/Mail/releases/latest"
-                    .into(),
-            ),
-        );
+        return ("windows", None);
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
@@ -584,7 +572,33 @@ pub fn check_github_latest(
     })
 }
 
-/// Download a release AppImage and verify its SHA-256 against `SHA256SUMS`.
+/// Return the GitHub Release asset filename for the current OS and CPU architecture.
+pub fn release_asset_filename(clean_ver: &str) -> String {
+    #[cfg(target_os = "macos")]
+    {
+        let arch = if cfg!(target_arch = "aarch64") {
+            "aarch64"
+        } else {
+            "x64"
+        };
+        return format!("Amalgative-Mail-{clean_ver}-macos-{arch}.dmg");
+    }
+    #[cfg(target_os = "windows")]
+    {
+        return format!("Amalgative-Mail-{clean_ver}-windows-x64-setup.exe");
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let arch = if cfg!(target_arch = "aarch64") {
+            "aarch64"
+        } else {
+            "x86_64"
+        };
+        format!("Amalgative-Mail-{clean_ver}-{arch}.AppImage")
+    }
+}
+
+/// Download a release artifact and verify its SHA-256 against `SHA256SUMS`.
 pub fn download_and_verify_update(version: &str, dest_dir: &Path) -> Result<String, String> {
     let clean_ver = version.trim().trim_start_matches('v');
     if clean_ver.is_empty()
@@ -594,12 +608,7 @@ pub fn download_and_verify_update(version: &str, dest_dir: &Path) -> Result<Stri
     {
         return Err("invalid version string".into());
     }
-    let arch = if cfg!(target_arch = "aarch64") {
-        "aarch64"
-    } else {
-        "x86_64"
-    };
-    let filename = format!("Amalgative-Mail-{clean_ver}-{arch}.AppImage");
+    let filename = release_asset_filename(clean_ver);
     let tag = format!("v{clean_ver}");
     let base = format!("https://github.com/amalgative/Mail/releases/download/{tag}");
 
@@ -675,6 +684,13 @@ pub fn stage_appimage_update(
     let clean_ver = version.trim().trim_start_matches('v').to_string();
     let downloaded_path = PathBuf::from(download_and_verify_update(&clean_ver, dest_dir)?);
 
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    let (new_path, old_path, desktop_updated, autostart_updated) = {
+        let _ = (current_appimage, xdg_data_home);
+        (downloaded_path, None::<PathBuf>, false, false)
+    };
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let (new_path, old_path, desktop_updated, autostart_updated) = match current_appimage {
         Some(cur) if cur.exists() && !is_versioned_appimage_name(cur) => {
             let parent = cur.parent().unwrap_or(dest_dir);
@@ -759,8 +775,8 @@ pub fn cleanup_pending_update_on_startup(
 }
 
 /// Spawn a detached helper that waits for `current_pid` to exit cleanly, then execs `new_exe`
-/// with AppImage runtime environment variables scrubbed.
-#[cfg(unix)]
+/// with AppImage runtime environment variables scrubbed (or opens the downloaded installer on macOS/Windows).
+#[cfg(target_os = "linux")]
 pub fn spawn_relaunch_helper(current_pid: u32, new_exe: &Path) -> Result<(), String> {
     use std::process::{Command, Stdio};
 
@@ -812,9 +828,32 @@ pub fn spawn_relaunch_helper(current_pid: u32, new_exe: &Path) -> Result<(), Str
         .map_err(|e| format!("failed to launch update relaunch helper: {e}"))
 }
 
-#[cfg(not(unix))]
+#[cfg(target_os = "macos")]
+pub fn spawn_relaunch_helper(_current_pid: u32, new_exe: &Path) -> Result<(), String> {
+    std::process::Command::new("open")
+        .arg(new_exe)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("failed to open macOS installer: {e}"))
+}
+
+#[cfg(target_os = "windows")]
+pub fn spawn_relaunch_helper(_current_pid: u32, new_exe: &Path) -> Result<(), String> {
+    std::process::Command::new(new_exe)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("failed to launch Windows installer: {e}"))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 pub fn spawn_relaunch_helper(_current_pid: u32, _new_exe: &Path) -> Result<(), String> {
-    Err("in-place AppImage relaunch is only supported on Linux".into())
+    Err("in-place relaunch is not supported on this platform".into())
 }
 
 #[cfg(test)]
@@ -953,5 +992,15 @@ mod tests {
                 .unwrap();
         assert!(text.contains("/opt/Amalgative-Mail-0.2.17-x86_64.AppImage"));
         assert!(!text.contains("0.2.16"));
+    }
+
+    #[test]
+    fn release_asset_filename_matches_platform_pattern() {
+        let name = release_asset_filename("0.2.18");
+        assert!(name.starts_with("Amalgative-Mail-0.2.18-"), "{name}");
+        assert!(
+            name.ends_with(".AppImage") || name.ends_with(".dmg") || name.ends_with("-setup.exe"),
+            "unexpected asset name: {name}"
+        );
     }
 }

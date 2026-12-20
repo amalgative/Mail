@@ -30,6 +30,11 @@
   <url type="bugtracker">https://github.com/amalgative/Mail/issues</url>
 
   <releases>
+    <release version="0.2.18" date="2026-12-19">
+      <description>
+        <p>Cross-platform parity and polish: native macOS (.dmg) and Windows (.exe) in-app updater downloads, Windows WinRT toast notifications, macOS Cmd shortcut labels, .eml launch preview, Support Development (Ko-fi) link in Help and About, Smart Mailbox inline creator with live unread badges, drag-and-drop tagging, multi-select bulk action bar, attachment lightbox Prev/Next navigation and image zoom, automatic alias signature switching in Compose, Calendar meeting link detection with one-click Join buttons, Contact Recent Messages history, CSS minifier warning fix, and macOS/Windows workspace tests in CI.</p>
+      </description>
+    </release>
     <release version="0.2.17" date="2026-12-19">
       <description>
         <p>Rebrand to Amalgative Mail with the new Compact Orange Amalgative M/A icon (PNG, ICO, ICNS), cross-platform macOS (Apple Silicon &amp; Intel .dmg) and Windows (NSIS .exe &amp; .msi) builds, macOS Keychain and Windows DPAPI credential storage, fresh amalgative/Mail repository, and GPG-signed APT/RPM repositories.</p>

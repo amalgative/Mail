@@ -7,4 +7,4 @@ export type SmartMailbox = { id: bigint, name: string,
 /**
  * 04 §6.2 query text — what the user saw when they saved it.
  */
-predicate: string, showCount: boolean, };
+predicate: string, showCount: boolean, unreadCount: bigint, };

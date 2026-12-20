@@ -2219,7 +2219,11 @@ export function Settings({
                         : `Up to date (v${updateResult.currentVersion}, mode: ${updateResult.mode})`}
                   </p>
                 )}
-                {updateResult?.updateAvailable && updateResult.latestVersion && updateResult.installMethod === "appimage" && (
+                {updateResult?.updateAvailable &&
+                  updateResult.latestVersion &&
+                  (updateResult.installMethod === "appimage" ||
+                    updateResult.installMethod === "macos" ||
+                    updateResult.installMethod === "windows") && (
                   <button
                     type="button"
                     className="btn primary"
@@ -2229,14 +2233,24 @@ export function Settings({
                       setUpdateApplyStatus("Downloading & verifying update…");
                       void applyAppimageUpdate(updateResult.latestVersion!)
                         .then(async (res) => {
-                          setUpdateApplyStatus("Restarting into new version…");
+                          setUpdateApplyStatus(
+                            updateResult.installMethod === "appimage"
+                              ? "Restarting into new version…"
+                              : "Opening installer…",
+                          );
                           await restartIntoUpdate(res.newPath);
                         })
                         .catch((e) => setUpdateApplyStatus(String(e)))
                         .finally(() => setUpdateBusy(false));
                     }}
                   >
-                    {updateBusy ? "Updating…" : "Update & Restart"}
+                    {updateBusy
+                      ? "Downloading…"
+                      : updateResult.installMethod === "macos"
+                        ? "Download & Open Installer"
+                        : updateResult.installMethod === "windows"
+                          ? "Download & Run Installer"
+                          : "Update & Restart"}
                   </button>
                 )}
                 {updateResult?.updateAvailable && updateResult.upgradeHint && (

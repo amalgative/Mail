@@ -1422,6 +1422,12 @@ export async function applyAppimageUpdate(version: string): Promise<UpdateInstal
   return (await invoke("apply_appimage_update", { version })) as UpdateInstallResultDto;
 }
 
+export async function readEmlFilePreview(path: string): Promise<string> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("read_eml_file_preview", { path })) as string;
+}
+
 export async function restartIntoUpdate(newPath: string): Promise<void> {
   const invoke = invoker();
   if (!invoke) throw new Error("not running in the app");

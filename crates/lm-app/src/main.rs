@@ -2620,8 +2620,46 @@ fn parse_launch_arg(args: &[String]) -> Option<String> {
         {
             return Some(format!("import-ics:{trimmed}"));
         }
+        if trimmed.to_ascii_lowercase().ends_with(".eml")
+            && !trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
+            && std::path::Path::new(trimmed).is_file()
+        {
+            return Some(format!("open-eml:{trimmed}"));
+        }
     }
     None
+}
+
+#[tauri::command]
+fn read_eml_file_preview(path: String) -> Result<String, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty()
+        || !trimmed.to_ascii_lowercase().ends_with(".eml")
+        || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return Err("Only local .eml files can be opened.".into());
+    }
+    let p = std::path::Path::new(trimmed);
+    if !p.is_file() {
+        return Err("The selected .eml file no longer exists.".into());
+    }
+    use std::io::Read;
+    let mut f = std::fs::File::open(p).map_err(|e| format!("Could not open .eml file: {e}"))?;
+    let max_bytes = 512 * 1024usize;
+    let mut buf = Vec::with_capacity(64 * 1024);
+    f.by_ref()
+        .take((max_bytes + 1) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Could not read .eml file: {e}"))?;
+    let truncated = buf.len() > max_bytes;
+    if truncated {
+        buf.truncate(max_bytes);
+    }
+    let mut out = String::from_utf8_lossy(&buf).into_owned();
+    if truncated {
+        out.push_str("\n\n[… truncated at 512 KiB …]");
+    }
+    Ok(out)
 }
 
 #[tauri::command]
@@ -5842,7 +5880,8 @@ fn main() {
             get_message_summary,
             save_contact_photo,
             get_contact_photo,
-            delete_contact_photo
+            delete_contact_photo,
+            read_eml_file_preview
         ])
         // LM_MAIL_THEME lets the screenshot harness capture each viewing mode
         // (docs/03-ui-spec.md §2.1) without driving the UI. It goes through the
@@ -6027,9 +6066,10 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    use super::bwrap_capability_at;
     use super::{
-        bwrap_capability_at, ingest_health_at, is_web_process, parse_ppid, sort_by_ingest_key,
-        store_health_at,
+        ingest_health_at, is_web_process, parse_ppid, sort_by_ingest_key, store_health_at,
     };
 
     /// ⚠⚠ **EVERY EVENT THIS APP EMITS IS USELESS WITHOUT THIS GRANT, AND ITS
@@ -6322,6 +6362,7 @@ mod tests {
 
     /// ⚠ The four states are strings that cross into the harness, so a typo
     /// here is a matrix assertion that can never match. Pinned as literals.
+    #[cfg(target_os = "linux")]
     #[test]
     fn every_bwrap_capability_state_is_reachable_and_spelled_as_the_matrix_expects() {
         // absent: nothing at the path WebKitGTK would exec.
@@ -6409,6 +6450,7 @@ mod tests {
         // query that fell back to the DATE would return insertion order.
         let de = ingest_health_at(dir.join("de"), "de-DE");
         assert!(de.ok, "{} {}", de.violations, de.detail);
+        #[cfg(target_os = "linux")]
         assert_eq!(
             de.list_order, "Anna,Ärger,bo,Émile,Zeta",
             "the list query did not order by the collation the stamp names"
@@ -6858,6 +6900,17 @@ mod window_capability_tests {
         );
         assert_eq!(
             parse_launch_arg(&["lm-mail".into(), "/nonexistent/missing.ics".into()]),
+            None
+        );
+        let eml_path = dir.path().join("sample.eml");
+        std::fs::write(&eml_path, "From: a@b.com\r\nSubject: Hi\r\n\r\nBody").unwrap();
+        let eml_str = eml_path.to_string_lossy().into_owned();
+        assert_eq!(
+            parse_launch_arg(&["lm-mail".into(), eml_str.clone()]).as_deref(),
+            Some(format!("open-eml:{eml_str}").as_str())
+        );
+        assert_eq!(
+            parse_launch_arg(&["lm-mail".into(), "/nonexistent/missing.eml".into()]),
             None
         );
     }

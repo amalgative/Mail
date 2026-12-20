@@ -2068,11 +2068,11 @@ export function Compose() {
                     const picked = options.find((o) => o.key === nextKey);
                     if (picked) {
                       setSelectedAccountId(picked.accountId);
-                      if (picked.sigId) {
-                        const sigs = getNamedSignatures(picked.accountId);
-                        const match = sigs.find((s) => s.id === picked.sigId);
-                        if (match) setActiveSigId(match.id);
-                      }
+                      const sigs = getNamedSignatures(picked.accountId);
+                      const match = picked.sigId
+                        ? sigs.find((s) => s.id === picked.sigId)
+                        : sigs.find((s) => s.isDefault);
+                      applySignatureChoice(match ? match.id : "");
                     }
                   }}
                 >

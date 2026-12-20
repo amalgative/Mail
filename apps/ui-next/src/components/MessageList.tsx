@@ -59,6 +59,9 @@ interface Props {
   readonly showAvatars?: boolean;
   readonly contactLookup?: ReadonlyMap<string, { id: number; displayName: string; isVip: boolean }>;
   readonly onOpenPopout?: (messageId: number) => void;
+  readonly onBulkAction?: (
+    action: "markRead" | "archive" | "move" | "tag" | "delete" | "clear",
+  ) => void;
   /**
    * 03 §5's virtualised path — the store's row count and a sparse accessor.
    *
@@ -315,6 +318,32 @@ export function MessageList(p: Props) {
               </div>
             </>
           )}
+        </div>
+      )}
+
+      {p.selection.size > 1 && p.onBulkAction && (
+        <div className="ml-bulk-bar" role="toolbar" aria-label="Bulk message actions">
+          <span className="ml-bulk-count">{p.selection.size} selected</span>
+          <div className="ml-bulk-acts">
+            <button type="button" className="btn" onClick={() => p.onBulkAction!("markRead")}>
+              Read
+            </button>
+            <button type="button" className="btn" onClick={() => p.onBulkAction!("archive")}>
+              Archive
+            </button>
+            <button type="button" className="btn" onClick={() => p.onBulkAction!("move")}>
+              Move
+            </button>
+            <button type="button" className="btn" onClick={() => p.onBulkAction!("tag")}>
+              Tag
+            </button>
+            <button type="button" className="btn danger" onClick={() => p.onBulkAction!("delete")}>
+              Delete
+            </button>
+            <button type="button" className="btn" onClick={() => p.onBulkAction!("clear")}>
+              Clear
+            </button>
+          </div>
         </div>
       )}
 

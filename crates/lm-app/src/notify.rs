@@ -1,4 +1,4 @@
-//! Best-effort desktop notifications (D-Bus on Linux, `osascript` on macOS).
+//! Best-effort desktop notifications (D-Bus on Linux, `osascript` on macOS, WinRT Toast on Windows).
 
 /// Sends a single desktop notification with a 5-second timeout.
 #[cfg(target_os = "linux")]
@@ -54,7 +54,44 @@ pub async fn send(title: &str, body: &str) -> Result<bool, String> {
     Ok(ok)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(target_os = "windows")]
+pub async fn send(title: &str, body: &str) -> Result<bool, String> {
+    let script = r#"
+try {
+  [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+  [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+  $t = [System.Security.SecurityElement]::Escape($env:AM_NOTIFY_TITLE)
+  $b = [System.Security.SecurityElement]::Escape($env:AM_NOTIFY_BODY)
+  $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+  $xml.LoadXml("<toast><visual><binding template='ToastGeneric'><text>$t</text><text>$b</text></binding></visual></toast>")
+  $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
+  [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('com.amalgative.mail').Show($toast)
+  exit 0
+} catch {
+  exit 1
+}
+"#;
+    let ok = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            script,
+        ])
+        .env("AM_NOTIFY_TITLE", title)
+        .env("AM_NOTIFY_BODY", body)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    Ok(ok)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 pub async fn send(_title: &str, _body: &str) -> Result<bool, String> {
     Ok(false)
 }

@@ -12,6 +12,7 @@ import {
   importCalendarIcs,
   loadCalendars,
   loadOccurrences,
+  openExternalUrl,
   parseNaturalEventText,
   pickLocalPath,
   saveCalendarEvent,
@@ -49,6 +50,40 @@ interface EventDraft {
   isOverride: boolean;
   origStartUtc: number;
   tzid: string;
+}
+
+function extractMeetingUrl(
+  location?: string | null,
+  description?: string | null,
+): { url: string; label: string } | null {
+  const hay = `${location ?? ""}\n${description ?? ""}`;
+  const matches = hay.match(/https:\/\/[^\s<>"')]+/gi);
+  if (!matches) return null;
+  for (const raw of matches) {
+    const cleaned = raw.replace(/[.,;!?]+$/, "");
+    let host = "";
+    try {
+      host = new URL(cleaned).hostname.toLowerCase();
+    } catch {
+      continue;
+    }
+    if (host === "zoom.us" || host.endsWith(".zoom.us")) {
+      return { url: cleaned, label: "Zoom" };
+    }
+    if (host === "meet.google.com") {
+      return { url: cleaned, label: "Google Meet" };
+    }
+    if (host === "teams.microsoft.com" || host === "teams.live.com") {
+      return { url: cleaned, label: "Teams" };
+    }
+    if (host === "webex.com" || host.endsWith(".webex.com")) {
+      return { url: cleaned, label: "Webex" };
+    }
+    if (host === "meet.jit.si") {
+      return { url: cleaned, label: "Jitsi" };
+    }
+  }
+  return null;
 }
 
 function toLocalInputValue(unixSecs: number): string {
@@ -1068,25 +1103,37 @@ export function CalendarView({
               }
               return list.map((o) => {
                 const startD = new Date(Number(o.startUtc) * 1000);
+                const meeting = extractMeetingUrl(o.location, o.description);
                 return (
-                  <button
-                    key={`up-${o.eventId}:${o.startUtc}`}
-                    type="button"
-                    className="cal-upcoming-item"
-                    onClick={() => {
-                      setAnchor(startOfDay(startD));
-                      openOccurrence(o);
-                    }}
-                  >
-                    <span className="cal-dot" style={{ background: o.calendarColour }} />
-                    <span className="cal-upcoming-body">
-                      <span className="cal-upcoming-title">{o.summary}</span>
-                      <span className="cal-upcoming-when">
-                        {startD.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })}
-                        {o.isAllDay ? " · All day" : ` · ${formatTimeShort(Number(o.startUtc))}`}
+                  <div key={`up-${o.eventId}:${o.startUtc}`} className="cal-upcoming-row">
+                    <button
+                      type="button"
+                      className="cal-upcoming-item"
+                      onClick={() => {
+                        setAnchor(startOfDay(startD));
+                        openOccurrence(o);
+                      }}
+                    >
+                      <span className="cal-dot" style={{ background: o.calendarColour }} />
+                      <span className="cal-upcoming-body">
+                        <span className="cal-upcoming-title">{o.summary}</span>
+                        <span className="cal-upcoming-when">
+                          {startD.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })}
+                          {o.isAllDay ? " · All day" : ` · ${formatTimeShort(Number(o.startUtc))}`}
+                        </span>
                       </span>
-                    </span>
-                  </button>
+                    </button>
+                    {meeting && (
+                      <button
+                        type="button"
+                        className="btn cal-join-pill"
+                        title={`Join ${meeting.label}: ${meeting.url}`}
+                        onClick={() => void openExternalUrl(meeting.url)}
+                      >
+                        Join
+                      </button>
+                    )}
+                  </div>
                 );
               });
             })()}
@@ -2008,6 +2055,19 @@ export function CalendarView({
               </div>
             )}
             <div className="cal-form-actions">
+              {(() => {
+                const meeting = extractMeetingUrl(eventDraft.location, eventDraft.description);
+                return meeting ? (
+                  <button
+                    type="button"
+                    className="btn cal-join-btn"
+                    title={meeting.url}
+                    onClick={() => void openExternalUrl(meeting.url)}
+                  >
+                    Join {meeting.label}
+                  </button>
+                ) : null;
+              })()}
               {!eventDraft.readOnly && (
                 <button type="button" className="btn primary" onClick={() => void commitEventDraft()}>
                   Save

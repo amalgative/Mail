@@ -48,6 +48,7 @@ export interface MenuActions {
   readonly openOnboarding: () => void;
   readonly openAbout: () => void;
   readonly openHelp: () => void;
+  readonly supportDev?: () => void;
   readonly openShortcuts?: () => void;
   readonly openCommandPalette?: () => void;
   readonly openCompose: () => void;
@@ -68,8 +69,15 @@ export interface MenuActions {
   readonly forwardSelected?: () => void;
 }
 
-/** `⌘` is `Ctrl` on KDE and `Super` elsewhere — 03 §12. Rendered, not guessed. */
-export const modLabel = (m: "ctrl" | "super"): string => (m === "ctrl" ? "Ctrl" : "Super");
+/** True on macOS / iPadOS user agents where Cmd (`⌘`) is the primary shortcut modifier. */
+export function isMacPlatform(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /mac/i.test(navigator.platform || navigator.userAgent || "");
+}
+
+/** `⌘` on macOS, `Ctrl` on Linux/Windows KDE, `Super` elsewhere — 03 §12. Rendered, not guessed. */
+export const modLabel = (m: "ctrl" | "super"): string =>
+  isMacPlatform() ? "⌘" : m === "ctrl" ? "Ctrl" : "Super";
 
 /**
  * The menu tree, rebuilt from state on every render.
@@ -342,6 +350,12 @@ export function buildMenus(s: MenuState, a: MenuActions): Menu[] {
         { kind: "item", label: "Amalgative Mail Help", run: a.openHelp },
         ...(a.openShortcuts
           ? [{ kind: "item" as const, label: "Keyboard Shortcuts", accel: "?", run: a.openShortcuts }]
+          : []),
+        ...(a.supportDev
+          ? [
+              { kind: "separator" as const },
+              { kind: "item" as const, label: "Support Development (Ko-fi)…", run: a.supportDev },
+            ]
           : []),
       ],
     },

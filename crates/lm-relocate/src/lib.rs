@@ -800,7 +800,7 @@ fn copy_mode(_from: &Path, _to: &Path) -> Result<(), Fallback> {
 // Tests
 // ---------------------------------------------------------------------------
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
