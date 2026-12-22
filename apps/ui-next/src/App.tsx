@@ -4,7 +4,7 @@ import { MESSAGES } from "./lib/messages";
 import type { MessageBody } from "./ipc/MessageBody";
 import type { ImipInvite } from "./ipc/ImipInvite";
 import type { LinkClick } from "./ipc/LinkClick";
-import { allowRemoteFrom, amalgativeConfigSyncPull, amalgativeConfigSyncPush, amalgativeGetConfig, amalgativeListMentions, applyAppimageUpdate, archiveMessages, cancelSubmission, checkForUpdates, composeAndQueue, createMailbox, deleteMailbox, deleteMessages, discardSubmission, dismissFollowUp, emptyMailbox, exportMailboxMbox, exportMessageEml, fetchMessageRawSource, listFollowUps, listSavedDrafts, listSnoozed, loadAccountStatus, loadAiSettings, loadBody, loadContacts, loadMailboxes, loadMessageImip, loadMessages, loadOccurrences, loadOutbox, loadSmartMailboxes, loadThreadMessages, loadUnifiedMessages, markAllRead, markMessagesJunk, moveMessages, notifyDesktop, oneClickUnsubscribe, openAttachment, openExternalUrl, openMessageWindow, previewAttachment, readEmlFilePreview, reconsentAccount, removeSavedDraft, removeSmartMailbox, renameMailbox, reportReady, rescheduleSubmission, resolveAmalgativeMailLink, respondToImip, restartIntoUpdate, retrySubmission, runRulesOnMailbox, runRulesOnMessages, saveAttachment, saveContactEntry, saveSmartMailbox, searchMessages, sendSubmissionNow, setFollowUp, setMessageFlagColour, setMessagesFlags, snoozeFollowUp, snoozeMessages, syncNow, takeLaunchAction, unsnoozeMessages, type AttachmentPreviewDto, type FollowUpItemDto, type Loaded, type UnifiedKind, type UpdateInstallResultDto } from "./lib/store";
+import { allowRemoteFrom, amalgativeConfigSyncPull, amalgativeConfigSyncPush, amalgativeGetConfig, amalgativeListMentions, applyAppimageUpdate, archiveMessages, archiveSubscriptionSender, autoArchiveSubscriptionSender, cancelSubmission, checkForUpdates, composeAndQueue, createMailbox, deleteMailbox, deleteMessages, discardSubmission, dismissFollowUp, emptyMailbox, exportMailboxMbox, exportMessageEml, fetchMessageRawSource, getLocalVaultStatus, listFollowUps, listSavedDrafts, listSnoozed, listSubscriptions, loadAccountStatus, loadAiSettings, loadBody, loadContacts, loadMailboxes, loadMessageImip, loadMessages, loadOccurrences, loadOutbox, loadSmartMailboxes, loadThreadMessages, loadUnifiedMessages, markAllRead, markMessagesJunk, moveMessages, notifyDesktop, oneClickUnsubscribe, openAttachment, openExternalUrl, openMessageWindow, previewAttachment, readEmlFilePreview, reconsentAccount, removeSavedDraft, removeSmartMailbox, renameMailbox, reportReady, rescheduleSubmission, resolveAmalgativeMailLink, respondToImip, restartIntoUpdate, retrySubmission, runRulesOnMailbox, runRulesOnMessages, saveAttachment, saveContactEntry, saveSmartMailbox, searchMessages, sendSubmissionNow, setFollowUp, setMessageFlagColour, setMessagesFlags, snoozeFollowUp, snoozeMessages, syncNow, takeLaunchAction, unlockLocalVault, unsnoozeMessages, type AttachmentPreviewDto, type FollowUpItemDto, type Loaded, type SubscriptionSenderDto, type UnifiedKind, type UpdateInstallResultDto } from "./lib/store";
 import type { UpdateCheckResultDto } from "./ipc/UpdateCheckResultDto";
 import { exportAppPrefsSnapshot, formatHoldDuration, getAiEnabledPref, getAutoCheckUpdatesPref, getAutoDownloadUpdatesPref, getMailTags, getMarkReadDelayMs, getMessageTagsMap, getMinimizeOnClosePref, getMutedThreads, getNotificationsPref, getShowAvatarsPref, getSkippedUpdateVersionPref, getUndoHoldSecs, hasAiEnabledPref, importAppPrefsSnapshot, removeTagFromAllMessages, saveMailTags, setAiEnabledPref, setSkippedUpdateVersionPref, toggleMessageTag, toggleThreadMuted, type AppPrefsSnapshot, type MailTag } from "./lib/prefs";
 import type { ComposeSeed } from "./ipc/ComposeSeed";
@@ -17,6 +17,7 @@ import { ContactsView } from "./components/ContactsView";
 import { OutboxView } from "./components/OutboxView";
 import { SnoozedView } from "./components/SnoozedView";
 import { FollowUpsView } from "./components/FollowUpsView";
+import { SubscriptionsView } from "./components/SubscriptionsView";
 import { DraftsView } from "./components/DraftsView";
 import { MentionsView } from "./components/MentionsView";
 import type { SavedDraft } from "./ipc/SavedDraft";
@@ -236,6 +237,11 @@ export function App() {
   const [snoozedOpen, setSnoozedOpen] = useState(false);
   const [followUpsOpen, setFollowUpsOpen] = useState(false);
   const [followUpItems, setFollowUpItems] = useState<readonly FollowUpItemDto[]>([]);
+  const [subscriptionsOpen, setSubscriptionsOpen] = useState(false);
+  const [subscriptionItems, setSubscriptionItems] = useState<readonly SubscriptionSenderDto[]>([]);
+  const [vaultBannerNeeded, setVaultBannerNeeded] = useState(false);
+  const [vaultBannerPass, setVaultBannerPass] = useState("");
+  const [vaultBannerErr, setVaultBannerErr] = useState("");
   const [draftsOpen, setDraftsOpen] = useState(false);
   const [savedDrafts, setSavedDrafts] = useState<readonly SavedDraft[]>([]);
   const [ruleSeed, setRuleSeed] = useState<{
@@ -1095,6 +1101,7 @@ export function App() {
     setMentionsOpen(false);
     setSnoozedOpen(false);
     setFollowUpsOpen(false);
+    setSubscriptionsOpen(false);
     setDraftsOpen(false);
     setQuickFilter("all");
     // ⚠ Leaving the smart mailbox too. Selecting a real mailbox is leaving the
@@ -1111,6 +1118,7 @@ export function App() {
     setMentionsOpen(false);
     setSnoozedOpen(false);
     setFollowUpsOpen(false);
+    setSubscriptionsOpen(false);
     setDraftsOpen(false);
     setQuickFilter("all");
     setOpenSmart(undefined);
@@ -1151,6 +1159,7 @@ export function App() {
     setScheduledOpen(true);
     setSnoozedOpen(false);
     setFollowUpsOpen(false);
+    setSubscriptionsOpen(false);
     setDraftsOpen(false);
     setUnifiedView(null);
     setOpenSmart(undefined);
@@ -1158,9 +1167,23 @@ export function App() {
     void refreshOutbox();
   }, [refreshOutbox]);
 
+  const notifiedFollowUpsRef = useRef<Set<number>>(new Set());
+
   const refreshFollowUps = useCallback(async () => {
     const items = await listFollowUps();
     setFollowUpItems(items);
+    if (getNotificationsPref()) {
+      for (const item of items) {
+        const id = Number(item.messageId);
+        if (item.isDue && !notifiedFollowUpsRef.current.has(id)) {
+          notifiedFollowUpsRef.current.add(id);
+          void notifyDesktop(
+            "Follow-up due",
+            item.subject || "No reply received yet",
+          );
+        }
+      }
+    }
   }, []);
 
   useEffect(() => {
@@ -1170,9 +1193,29 @@ export function App() {
     return () => clearInterval(t);
   }, [source, refreshFollowUps]);
 
+  // Check if a locked local encrypted vault exists on a keyring-less session.
+  useEffect(() => {
+    if (source !== "store") return;
+    let alive = true;
+    void getLocalVaultStatus().then((st) => {
+      if (alive && st && !st.nativeKeyringAvailable && st.vaultExists && !st.vaultUnlocked) {
+        setVaultBannerNeeded(true);
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [source]);
+
+  const refreshSubscriptions = useCallback(async () => {
+    const items = await listSubscriptions();
+    setSubscriptionItems(items);
+  }, []);
+
   const onSelectSnoozed = useCallback(() => {
     setSnoozedOpen(true);
     setFollowUpsOpen(false);
+    setSubscriptionsOpen(false);
     setScheduledOpen(false);
     setMentionsOpen(false);
     setDraftsOpen(false);
@@ -1184,6 +1227,7 @@ export function App() {
 
   const onSelectFollowUps = useCallback(() => {
     setFollowUpsOpen(true);
+    setSubscriptionsOpen(false);
     setSnoozedOpen(false);
     setScheduledOpen(false);
     setMentionsOpen(false);
@@ -1194,9 +1238,23 @@ export function App() {
     void refreshFollowUps();
   }, [refreshFollowUps]);
 
+  const onSelectSubscriptions = useCallback(() => {
+    setSubscriptionsOpen(true);
+    setFollowUpsOpen(false);
+    setSnoozedOpen(false);
+    setScheduledOpen(false);
+    setMentionsOpen(false);
+    setDraftsOpen(false);
+    setUnifiedView(null);
+    setOpenSmart(undefined);
+    setQuery(EMPTY_QUERY);
+    void refreshSubscriptions();
+  }, [refreshSubscriptions]);
+
   const onSelectDrafts = useCallback(() => {
     setDraftsOpen(true);
     setFollowUpsOpen(false);
+    setSubscriptionsOpen(false);
     setScheduledOpen(false);
     setMentionsOpen(false);
     setSnoozedOpen(false);
@@ -1293,6 +1351,7 @@ export function App() {
     setMentionsOpen(false);
     setSnoozedOpen(false);
     setFollowUpsOpen(false);
+    setSubscriptionsOpen(false);
     setDraftsOpen(false);
     setQuery({ tokens: [{ field: "from", value: addr.trim() }], text: "" });
   }, []);
@@ -1853,9 +1912,8 @@ export function App() {
     openCompose({ mode: "forward", messageId: viewingId });
   }, [source, viewingId, openCompose]);
 
-  // Consume CLI launch actions (--compose, --new-event, mailto:...) once at startup.
-  useEffect(() => {
-    void takeLaunchAction().then((arg) => {
+  const handleLaunchAction = useCallback(
+    (arg: string) => {
       if (!arg) return;
       if (arg === "--compose") {
         openCompose();
@@ -1920,8 +1978,43 @@ export function App() {
             });
         }
       }
+    },
+    [openCompose],
+  );
+
+  // Consume CLI launch actions (--compose, --new-event, mailto:...) once at startup
+  // and listen for actions forwarded by a second single-instance launch.
+  useEffect(() => {
+    void takeLaunchAction().then((arg) => {
+      if (arg) handleLaunchAction(arg);
     });
-  }, [openCompose]);
+    const ev = (window as unknown as {
+      __TAURI__?: {
+        event?: {
+          listen: (e: string, h: (evt: { payload: string }) => void) => Promise<() => void>;
+        };
+      };
+    }).__TAURI__?.event;
+    if (!ev) return;
+    let live = true;
+    let off: (() => void) | undefined;
+    void ev
+      .listen("launch:action", (evt) => {
+        if (live && typeof evt.payload === "string") {
+          handleLaunchAction(evt.payload);
+        }
+      })
+      .then((u) => {
+        off = u;
+      })
+      .catch(() => {
+        // optional event
+      });
+    return () => {
+      live = false;
+      off?.();
+    };
+  }, [handleLaunchAction]);
 
   const onViewRawSource = useCallback((messageId: number) => {
     setRawSourceOpen({ messageId, text: "", loading: true, error: null, copied: false });
@@ -3004,6 +3097,53 @@ export function App() {
         </div>
       </div>
 
+      {vaultBannerNeeded && (
+        <div className="vault-unlock-banner" role="region" aria-label="Unlock local encrypted vault">
+          <span><strong>Local vault is locked.</strong> Enter your passphrase to unlock stored account credentials:</span>
+          <input
+            type="password"
+            placeholder="Vault passphrase"
+            value={vaultBannerPass}
+            onChange={(e) => setVaultBannerPass(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && vaultBannerPass.length >= 6) {
+                setVaultBannerErr("");
+                void unlockLocalVault(vaultBannerPass, false)
+                  .then(() => {
+                    setVaultBannerPass("");
+                    setVaultBannerNeeded(false);
+                  })
+                  .catch((err) => setVaultBannerErr(String(err)));
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="btn primary"
+            disabled={vaultBannerPass.length < 6}
+            onClick={() => {
+              setVaultBannerErr("");
+              void unlockLocalVault(vaultBannerPass, false)
+                .then(() => {
+                  setVaultBannerPass("");
+                  setVaultBannerNeeded(false);
+                })
+                .catch((err) => setVaultBannerErr(String(err)));
+            }}
+          >
+            Unlock Vault
+          </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => setVaultBannerNeeded(false)}
+          >
+            Dismiss
+          </button>
+          {vaultBannerErr && <span className="onboarding-error">{vaultBannerErr}</span>}
+        </div>
+      )}
+
       {updateBanner?.updateAvailable && updateBanner.latestVersion && (
         <div className="update-banner" role="status" aria-live="polite">
           <div className="update-banner-main">
@@ -3151,7 +3291,7 @@ export function App() {
           // mailbox can be named "", so it matches nothing by construction.
           selected={
             source === "store"
-              ? openSmart !== undefined || unifiedView !== null || scheduledOpen || snoozedOpen || followUpsOpen || draftsOpen || mentionsOpen || !queryIsEmpty(query)
+              ? openSmart !== undefined || unifiedView !== null || scheduledOpen || snoozedOpen || followUpsOpen || subscriptionsOpen || draftsOpen || mentionsOpen || !queryIsEmpty(query)
                 ? ""
                 : mailbox.label
               : "All Inboxes"
@@ -3175,6 +3315,7 @@ export function App() {
                         setScheduledOpen(false);
                         setSnoozedOpen(false);
                         setFollowUpsOpen(false);
+                        setSubscriptionsOpen(false);
                         setDraftsOpen(false);
                         setMentionsOpen(true);
                         setMode("mail");
@@ -3187,6 +3328,8 @@ export function App() {
                 followUpsOpen,
                 followUpsCount: followUpItems.filter((i) => i.isDue).length,
                 onSelectFollowUps,
+                subscriptionsOpen,
+                onSelectSubscriptions,
                 draftsOpen,
                 draftsCount: savedDrafts.length,
                 onSelectDrafts,
@@ -3316,13 +3459,62 @@ export function App() {
               setFollowUpsOpen(false);
               setSelection(new Set([id]));
             }}
+            onNudge={(item) => {
+              let toAddr = "";
+              if (item.toAddrs) {
+                try {
+                  const parsed = JSON.parse(item.toAddrs) as { addr?: string }[];
+                  if (Array.isArray(parsed) && parsed[0]?.addr) toAddr = parsed[0].addr;
+                } catch {
+                  toAddr = item.toAddrs;
+                }
+              }
+              const subj = item.subject.startsWith("Re:") ? item.subject : `Re: ${item.subject}`;
+              try {
+                localStorage.setItem(
+                  "lm-mail:compose-mailto",
+                  JSON.stringify({
+                    to: toAddr ? [toAddr] : [],
+                    cc: [],
+                    bcc: [],
+                    subject: subj,
+                    body: "Hi,\n\nJust following up on my previous note.\n",
+                  }),
+                );
+              } catch {
+                // ignore
+              }
+              openCompose();
+            }}
             onSnooze={async (id, remindAt) => {
               await snoozeFollowUp(id, remindAt);
+              notifiedFollowUpsRef.current.delete(id);
               await refreshFollowUps();
             }}
             onDismiss={async (id) => {
               await dismissFollowUp(id);
+              notifiedFollowUpsRef.current.delete(id);
               await refreshFollowUps();
+            }}
+          />
+        ) : subscriptionsOpen && source === "store" ? (
+          <SubscriptionsView
+            items={subscriptionItems}
+            onUnsubscribe={async (item) => {
+              if (item.oneClick && item.unsubscribeUrl) {
+                await oneClickUnsubscribe(Number(item.latestMessageId));
+              } else if (item.unsubscribeUrl) {
+                await openExternalUrl(item.unsubscribeUrl);
+              } else if (item.unsubscribeMailto) {
+                handleLaunchAction(item.unsubscribeMailto);
+              }
+            }}
+            onArchiveAll={async (senderAddr) => {
+              await archiveSubscriptionSender(senderAddr);
+              await refreshSubscriptions();
+            }}
+            onAutoArchive={async (senderAddr, senderName) => {
+              await autoArchiveSubscriptionSender(senderAddr, senderName);
             }}
           />
         ) : draftsOpen && source === "store" ? (

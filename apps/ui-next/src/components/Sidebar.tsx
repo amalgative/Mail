@@ -197,6 +197,8 @@ interface Props {
   readonly followUpsOpen?: boolean;
   readonly followUpsCount?: number;
   readonly onSelectFollowUps?: () => void;
+  readonly subscriptionsOpen?: boolean;
+  readonly onSelectSubscriptions?: () => void;
   readonly draftsOpen?: boolean;
   readonly draftsCount?: number;
   readonly onSelectDrafts?: () => void;
@@ -683,6 +685,27 @@ export function Sidebar(p: Props) {
             {(p.followUpsCount ?? 0) > 0 && (
               <span className="count">{p.followUpsCount}</span>
             )}
+          </div>,
+        );
+      }
+      if (p.onSelectSubscriptions) {
+        out.push(
+          <div
+            key="fav-subscriptions"
+            className="row"
+            role="button"
+            tabIndex={0}
+            aria-selected={Boolean(p.subscriptionsOpen)}
+            onClick={() => p.onSelectSubscriptions!()}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                p.onSelectSubscriptions!();
+              }
+            }}
+          >
+            <Icon name="envelope" />
+            <span className="lbl">Subscriptions</span>
           </div>,
         );
       }

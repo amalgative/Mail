@@ -1426,7 +1426,7 @@ pub fn get_message_summary(
 }
 
 /// Parse a single unfolded RFC 5322 header value (case-insensitive).
-fn extract_raw_header(raw_mime: &[u8], target: &str) -> Option<String> {
+pub fn extract_raw_header(raw_mime: &[u8], target: &str) -> Option<String> {
     let text = String::from_utf8_lossy(raw_mime);
     let head = if let Some(idx) = text.find("\r\n\r\n") {
         &text[..idx]
@@ -1473,6 +1473,7 @@ fn normalized_origin(raw_url: &str) -> Option<(String, String, Option<u16>)> {
 
 const ALLOWED_AMALGATIVE_SCHEMES: &[&str] = &[
     "amalgative",
+    "amalgative-mail",
     "amalgative-redline",
     "amalgative-draft",
     "amalgative-sequence",
@@ -1538,6 +1539,7 @@ pub fn extract_amalgative_banner(
         "draft_space" => ("Amalgative Draft", "Open in Draft"),
         "sequence_room" => ("Amalgative Sequence", "Open in Sequence"),
         "mention" => ("Amalgative Suite", "Open Mention"),
+        "mail_thread" => ("Amalgative Mail", "Open Thread"),
         _ => return None,
     };
 

@@ -226,14 +226,16 @@ prep_for() {
             libxdamage libxext libxfixes libxi libxinerama libxrandr libxrender
             fontconfig ttf-dejavu' ;;
     zypper)
-      refresh='zypper --non-interactive --gpg-auto-import-keys refresh >/dev/null 2>&1 || true'
+      refresh='export ZYPP_DOWNLOAD_TIMEOUT=30; (command -v timeout >/dev/null 2>&1 && timeout 45 zypper --non-interactive --gpg-auto-import-keys refresh || zypper --non-interactive --gpg-auto-import-keys refresh) >/dev/null 2>&1 || (sleep 3 && (command -v timeout >/dev/null 2>&1 && timeout 45 zypper --non-interactive --gpg-auto-import-keys refresh || zypper --non-interactive --gpg-auto-import-keys refresh) >/dev/null 2>&1) || true'
       # --no-recommends is an `install` option, NOT a global one. Current
       # Tumbleweed rejects the whole command with "The flag --no-recommends is
       # not known" when it appears before the subcommand, so every package in
       # the loop failed and prep exited 3. The per-package loop reported each as
       # "no package X on this distro", which read like 29 stale names rather
       # than one misplaced flag.
-      one='zypper --non-interactive install --no-recommends'
+      # Wrap each install with a 60s timeout + 1 retry so a stalled mirror
+      # recovers or fails fast instead of hanging a CI leg for an hour.
+      one='zypper_retry() { (command -v timeout >/dev/null 2>&1 && timeout 60 zypper --non-interactive install --no-recommends "$1" || zypper --non-interactive install --no-recommends "$1") || (sleep 2 && (command -v timeout >/dev/null 2>&1 && timeout 60 zypper --non-interactive install --no-recommends "$1" || zypper --non-interactive install --no-recommends "$1")); }; zypper_retry'
       # Both Xvfb spellings are listed: which one exists has changed across
       # Tumbleweed snapshots, and the individual-install loop tolerates the miss.
       # gawk: Tumbleweed's base image has no awk, and `xvfb-run` is a shell

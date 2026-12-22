@@ -151,6 +151,34 @@ pub fn unlock_vault(passphrase: &str, create_if_missing: bool) -> Result<VaultSt
     Ok(vault_status())
 }
 
+pub fn change_passphrase(current_passphrase: &str, new_passphrase: &str) -> Result<VaultStatus> {
+    let path = vault_path();
+    change_passphrase_at(&path, current_passphrase, new_passphrase)?;
+    let mut g = passphrase_slot()
+        .write()
+        .map_err(|_| StoreError::Bus("vault lock poisoned".into()))?;
+    *g = Some(Zeroizing::new(new_passphrase.to_owned()));
+    drop(g);
+    Ok(vault_status())
+}
+
+pub fn change_passphrase_at(
+    path: &Path,
+    current_passphrase: &str,
+    new_passphrase: &str,
+) -> Result<()> {
+    if new_passphrase.len() < 6 {
+        return Err(StoreError::Bus(
+            "new vault passphrase must be at least 6 characters".into(),
+        ));
+    }
+    if !path.is_file() {
+        return Err(StoreError::Bus("no local vault file exists yet".into()));
+    }
+    let map = load_map_at(path, current_passphrase)?;
+    save_map_at(path, new_passphrase, &map)
+}
+
 fn derive_key(passphrase: &str, salt: &[u8]) -> Zeroizing<[u8; KEY_LEN]> {
     let mut key = Zeroizing::new([0u8; KEY_LEN]);
     let iters = NonZeroU32::new(KDF_ITERATIONS).expect("non-zero iterations");
@@ -374,6 +402,37 @@ mod tests {
             .expect("get after del")
             .is_none());
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn changes_vault_passphrase_atomically() {
+        let dir = std::env::temp_dir().join(format!(
+            "lm-vault-rekey-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("vault.enc");
+        let rec = SecretRecord::Password {
+            password: Secret::new(b"secret-token-xyz".to_vec()),
+        };
+        put_at(&path, "old-passphrase", "acct-9", &rec).expect("put");
+        assert!(change_passphrase_at(&path, "bad-old", "new-passphrase").is_err());
+        change_passphrase_at(&path, "old-passphrase", "new-passphrase").expect("rekey");
+        assert!(get_at(&path, "old-passphrase", "acct-9").is_err());
+        let got = get_at(&path, "new-passphrase", "acct-9")
+            .expect("get")
+            .expect("exists");
+        match got {
+            SecretRecord::Password { password: s } => {
+                assert_eq!(s.expose(), b"secret-token-xyz")
+            }
+            other => panic!("unexpected record variant: {other:?}"),
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

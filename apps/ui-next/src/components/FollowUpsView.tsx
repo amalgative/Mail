@@ -4,11 +4,13 @@ import { Icon } from "./Icon";
 export function FollowUpsView({
   items,
   onOpenMessage,
+  onNudge,
   onSnooze,
   onDismiss,
 }: {
   readonly items: readonly FollowUpItemDto[];
   readonly onOpenMessage: (messageId: number) => void;
+  readonly onNudge: (item: FollowUpItemDto) => void;
   readonly onSnooze: (messageId: number, remindAt: number) => Promise<void>;
   readonly onDismiss: (messageId: number) => Promise<void>;
 }) {
@@ -33,6 +35,7 @@ export function FollowUpsView({
         <div className="outbox-list">
           {items.map((item) => {
             const id = Number(item.messageId);
+            const isPendingOutbound = id < 0;
             const remindAt = Number(item.remindAt);
             const when = new Date(remindAt * 1000).toLocaleString([], {
               weekday: "short",
@@ -48,6 +51,7 @@ export function FollowUpsView({
                   <div className="outbox-row-to">
                     {item.senderDisplay || "Unknown"}
                     {item.note ? ` · ${item.note}` : ""}
+                    {isPendingOutbound ? " · Awaiting Sent sync" : ""}
                   </div>
                   <div className={`outbox-badge ${item.isDue ? "is-failed" : "is-scheduled"}`}>
                     {item.isDue ? `Due · ${when}` : `Remind · ${when}`}
@@ -57,9 +61,18 @@ export function FollowUpsView({
                   <button
                     type="button"
                     className="btn-undo"
+                    disabled={isPendingOutbound}
+                    title={isPendingOutbound ? "Waiting for Sent folder sync" : "Open message"}
                     onClick={() => onOpenMessage(id)}
                   >
                     Open
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-draft"
+                    onClick={() => onNudge(item)}
+                  >
+                    Send nudge
                   </button>
                   <button
                     type="button"

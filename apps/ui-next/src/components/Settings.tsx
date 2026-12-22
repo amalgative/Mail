@@ -81,8 +81,10 @@ import {
   syncCaldavSource,
   syncCarddavSource,
   deleteDavSource,
+  changeLocalVaultPassphrase,
   getLocalVaultStatus,
   getOAuthProviderConfig,
+  lockLocalVault,
   unlockLocalVault,
   type VaultStatusDto,
   listDavSources,
@@ -196,6 +198,9 @@ export function Settings({
   const [oauthStatus, setOauthStatus] = useState("");
   const [vaultStatus, setVaultStatus] = useState<VaultStatusDto | null>(null);
   const [vaultPass, setVaultPass] = useState("");
+  const [vaultRekeyOpen, setVaultRekeyOpen] = useState(false);
+  const [vaultOldPass, setVaultOldPass] = useState("");
+  const [vaultNewPass, setVaultNewPass] = useState("");
   const [vaultMsg, setVaultMsg] = useState("");
   const [vaultErr, setVaultErr] = useState("");
 
@@ -930,6 +935,67 @@ export function Settings({
                     Status: <strong>{vaultStatus.vaultUnlocked ? "Unlocked" : "Locked"}</strong>
                     {vaultMsg ? ` · ${vaultMsg}` : ""}
                   </p>
+                  {vaultStatus.vaultUnlocked && vaultStatus.vaultExists && (
+                    <div className="am-inline">
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => {
+                          setVaultErr("");
+                          setVaultMsg("");
+                          void lockLocalVault().then((st) => {
+                            if (st) setVaultStatus(st);
+                            setVaultMsg("Vault locked.");
+                          });
+                        }}
+                      >
+                        Lock Now
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => setVaultRekeyOpen((v) => !v)}
+                      >
+                        Change Passphrase
+                      </button>
+                    </div>
+                  )}
+                  {vaultRekeyOpen && (
+                    <div className="settings-inline-form">
+                      <input
+                        type="password"
+                        placeholder="Current passphrase"
+                        value={vaultOldPass}
+                        onChange={(e) => setVaultOldPass(e.target.value)}
+                      />
+                      <input
+                        type="password"
+                        placeholder="New passphrase (min 6 chars)"
+                        value={vaultNewPass}
+                        onChange={(e) => setVaultNewPass(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="btn primary"
+                        disabled={vaultOldPass.length < 6 || vaultNewPass.length < 6}
+                        onClick={() => {
+                          setVaultErr("");
+                          setVaultMsg("");
+                          void changeLocalVaultPassphrase(vaultOldPass, vaultNewPass)
+                            .then((st) => {
+                              setVaultStatus(st);
+                              setVaultOldPass("");
+                              setVaultNewPass("");
+                              setVaultRekeyOpen(false);
+                              setVaultMsg("Vault passphrase updated.");
+                            })
+                            .catch((e) => setVaultErr(String(e)));
+                        }}
+                      >
+                        Save New Passphrase
+                      </button>
+                    </div>
+                  )}
                   {vaultErr && <p className="onboarding-error" role="alert">{vaultErr}</p>}
                 </div>
               )}

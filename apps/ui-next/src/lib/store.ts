@@ -1696,6 +1696,24 @@ export async function unlockLocalVault(
   return (await invoke("unlock_local_vault", { passphrase, createIfMissing })) as VaultStatusDto;
 }
 
+export async function lockLocalVault(): Promise<VaultStatusDto | null> {
+  const invoke = invoker();
+  if (!invoke) return null;
+  return (await invoke("lock_local_vault")) as VaultStatusDto;
+}
+
+export async function changeLocalVaultPassphrase(
+  currentPassphrase: string,
+  newPassphrase: string,
+): Promise<VaultStatusDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("change_local_vault_passphrase", {
+    currentPassphrase,
+    newPassphrase,
+  })) as VaultStatusDto;
+}
+
 export async function getOAuthProviderConfig(): Promise<OAuthProviderConfigDto | null> {
   const invoke = invoker();
   if (!invoke) return null;
@@ -1737,6 +1755,44 @@ export type FollowUpItemDto = {
   isDue: boolean;
   createdAt: number;
 };
+
+export type SubscriptionSenderDto = {
+  senderAddr: string;
+  senderName: string;
+  listId: string | null;
+  messageCount: number;
+  unreadCount: number;
+  latestDate: number;
+  latestMessageId: number;
+  unsubscribeUrl: string | null;
+  unsubscribeMailto: string | null;
+  oneClick: boolean;
+};
+
+export async function listSubscriptions(): Promise<SubscriptionSenderDto[]> {
+  const invoke = invoker();
+  if (!invoke) return [];
+  try {
+    return (await invoke("list_subscriptions")) as SubscriptionSenderDto[];
+  } catch {
+    return [];
+  }
+}
+
+export async function archiveSubscriptionSender(senderAddr: string): Promise<number> {
+  const invoke = invoker();
+  if (!invoke) return 0;
+  return Number(await invoke("archive_subscription_sender", { senderAddr }));
+}
+
+export async function autoArchiveSubscriptionSender(
+  senderAddr: string,
+  senderName: string,
+): Promise<number> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return Number(await invoke("auto_archive_subscription_sender", { senderAddr, senderName }));
+}
 
 export async function setFollowUp(
   messageId: number,

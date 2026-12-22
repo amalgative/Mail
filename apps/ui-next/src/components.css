@@ -5491,3 +5491,24 @@
 .followup-due {
   border-left: 3px solid #d97706;
 }
+
+.vault-unlock-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background: rgba(217, 119, 6, 0.12);
+  border-bottom: 1px solid #d97706;
+  font-size: 12.5px;
+}
+
+.vault-unlock-banner input {
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--hair);
+  border-radius: 5px;
+  background: var(--bg-1);
+  color: var(--ink-1);
+  font-size: 12px;
+}

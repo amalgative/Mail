@@ -930,7 +930,6 @@ pub fn send_graph_mail_blocking(
 }
 
 /// Write back read/flag state to Microsoft Graph (`PATCH /v1.0/me/messages/{id}`).
-#[allow(dead_code)]
 pub fn update_graph_message_flags_blocking(
     writer: &lm_store::Writer,
     account_id: i64,
@@ -1113,8 +1112,175 @@ pub fn create_graph_contact_blocking(
     Ok(gid)
 }
 
+const MAX_GRAPH_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
+const MAX_GRAPH_ATTACH_FETCH_PER_FOLDER: usize = 15;
+
+pub fn fetch_graph_message_attachments(
+    http: &HttpClient,
+    access_token: &str,
+    graph_message_id: &str,
+) -> Result<Vec<Value>, String> {
+    let auth = format!("Bearer {access_token}");
+    let url = format!(
+        "{GRAPH_BASE}/me/messages/{graph_message_id}/attachments?$select=id,name,contentType,size,isInline,contentId,contentBytes"
+    );
+    let resp = http
+        .get_json(&url, &[("Authorization", auth.as_str())])
+        .map_err(|e| format!("Microsoft Graph attachments request failed: {e}"))?;
+    if resp.status >= 400 {
+        return Err(format!(
+            "Microsoft Graph attachments error (HTTP {}): {}",
+            resp.status,
+            resp.body.chars().take(240).collect::<String>()
+        ));
+    }
+    let parsed: Value = serde_json::from_str(&resp.body)
+        .map_err(|e| format!("invalid Graph attachments JSON: {e}"))?;
+    Ok(parsed
+        .get("value")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default())
+}
+
+pub fn upsert_graph_attachments(
+    conn: &Connection,
+    blobs: &Blobs,
+    message_id: i64,
+    items: &[Value],
+) -> Result<usize, String> {
+    use base64::engine::general_purpose::STANDARD as B64;
+    use base64::Engine as _;
+
+    let mut stored = 0usize;
+    for (idx, att) in items.iter().enumerate() {
+        let Some(content_b64) = att
+            .get("contentBytes")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if let Some(declared) = att.get("size").and_then(Value::as_u64) {
+            if declared as usize > MAX_GRAPH_ATTACHMENT_BYTES {
+                continue;
+            }
+        }
+        let Ok(bytes) = B64.decode(content_b64.as_bytes()) else {
+            continue;
+        };
+        if bytes.is_empty() || bytes.len() > MAX_GRAPH_ATTACHMENT_BYTES {
+            continue;
+        }
+        let blob_hash = blobs.put(&bytes).map_err(|e| e.to_string())?;
+        let part_path = format!("att:{idx}");
+        let mime_type = att
+            .get("contentType")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("application/octet-stream");
+        let filename = att
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let content_id = att
+            .get("contentId")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().trim_matches(['<', '>']))
+            .filter(|s| !s.is_empty());
+        let is_inline = att
+            .get("isInline")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let disposition = if is_inline { "inline" } else { "attachment" };
+        let size_bytes = bytes.len() as i64;
+        conn.execute(
+            "INSERT INTO message_parts (message_id, part_path, mime_type, filename, content_id, disposition, size_bytes, blob_hash)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(message_id, part_path) DO UPDATE SET
+                mime_type = excluded.mime_type,
+                filename = excluded.filename,
+                content_id = excluded.content_id,
+                disposition = excluded.disposition,
+                size_bytes = excluded.size_bytes,
+                blob_hash = excluded.blob_hash",
+            params![
+                message_id,
+                part_path,
+                mime_type,
+                filename,
+                content_id,
+                disposition,
+                size_bytes,
+                blob_hash,
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        stored += 1;
+    }
+    Ok(stored)
+}
+
+/// Returns enabled Exchange / Microsoft 365 account IDs when Microsoft Graph is enabled.
+pub fn list_graph_account_ids(conn: &Connection) -> Vec<i64> {
+    if !crate::oauth_ipc::microsoft_graph_enabled(conn) {
+        return Vec::new();
+    }
+    let Ok(mut stmt) = conn.prepare("SELECT id FROM accounts WHERE enabled = 1 ORDER BY id") else {
+        return Vec::new();
+    };
+    let ids: Vec<i64> = stmt
+        .query_map([], |r| r.get(0))
+        .ok()
+        .map(|rows| rows.filter_map(Result::ok).collect())
+        .unwrap_or_default();
+    ids.into_iter()
+        .filter(|&id| {
+            lm_sync::setup::load_one(conn, id).ok().is_some_and(|a| {
+                lm_oauth::providers::for_imap_host(&a.host)
+                    == Some(lm_oauth::providers::Kind::Microsoft)
+            })
+        })
+        .collect()
+}
+
+/// Finds `(account_id, remote_id)` Graph targets for messages synced from `graph:*` mailboxes.
+pub fn graph_remote_targets_for_messages(
+    conn: &Connection,
+    message_ids: &[i64],
+) -> Vec<(i64, String)> {
+    if message_ids.is_empty() {
+        return Vec::new();
+    }
+    let placeholders = std::iter::repeat_n("?", message_ids.len())
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql = format!(
+        "SELECT DISTINCT m.account_id, r.remote_id
+         FROM messages m
+         JOIN message_remote_ids r ON r.message_id = m.id
+         JOIN mailboxes mb ON mb.id = r.mailbox_id
+         WHERE mb.path LIKE 'graph:%'
+           AND r.remote_id IS NOT NULL
+           AND r.remote_id != ''
+           AND m.id IN ({placeholders})"
+    );
+    let Ok(mut stmt) = conn.prepare(&sql) else {
+        return Vec::new();
+    };
+    let params = rusqlite::params_from_iter(message_ids.iter().copied());
+    stmt.query_map(params, |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+    })
+    .ok()
+    .map(|rows| rows.filter_map(Result::ok).collect())
+    .unwrap_or_default()
+}
+
 /// Blocking entry point run inside `spawn_blocking` to sync Microsoft Graph
-/// Mail folders/messages, Calendar, and Contacts for one account.
+/// Mail folders/messages (plus attachments), Calendar, and Contacts for one account.
 pub fn sync_account_blocking(
     writer: &lm_store::Writer,
     blobs: &Blobs,
@@ -1153,10 +1319,45 @@ pub fn sync_account_blocking(
     let raw_events = fetch_graph_calendar(&http, &access_token)?;
     let raw_contacts = fetch_graph_contacts(&http, &access_token)?;
 
+    // Collect candidate messages needing attachment download (no `att:%` rows yet).
+    let mut attach_candidates: Vec<(String, String)> = Vec::new();
+    for (fid, _name, msgs) in &folder_batches {
+        let mut count = 0usize;
+        for msg in msgs {
+            if count >= MAX_GRAPH_ATTACH_FETCH_PER_FOLDER {
+                break;
+            }
+            let has_att = msg
+                .get("hasAttachments")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if !has_att {
+                continue;
+            }
+            let Some(gid) = msg
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            attach_candidates.push((fid.clone(), gid.to_owned()));
+            count += 1;
+        }
+    }
+
+    struct GraphSyncBatch {
+        folders_synced: usize,
+        messages_synced: usize,
+        events_synced: usize,
+        contacts_synced: usize,
+        need_attach: Vec<(i64, String)>,
+    }
+
     let blobs_clone = blobs.clone();
-    let synced: Result<(usize, usize, usize, usize), String> = writer
+    let synced: Result<GraphSyncBatch, String> = writer
         .write_blocking(move |conn| {
-            let res = (|| -> Result<(usize, usize, usize, usize), String> {
+            let res = (|| -> Result<GraphSyncBatch, String> {
                 let folders_synced = folder_batches.len();
                 let mut messages_synced = 0usize;
                 for (fid, name, msgs) in folder_batches {
@@ -1171,15 +1372,69 @@ pub fn sync_account_blocking(
                     )?;
                     messages_synced += n;
                 }
+                let mut need_attach: Vec<(i64, String)> = Vec::new();
+                for (_fid, gid) in attach_candidates {
+                    let row: Option<i64> = conn
+                        .query_row(
+                            "SELECT r.message_id
+                             FROM message_remote_ids r
+                             JOIN mailboxes mb ON mb.id = r.mailbox_id
+                             WHERE mb.path LIKE 'graph:%' AND r.remote_id = ?1
+                               AND NOT EXISTS (
+                                   SELECT 1 FROM message_parts mp
+                                   WHERE mp.message_id = r.message_id AND mp.part_path LIKE 'att:%'
+                               )
+                             LIMIT 1",
+                            [&gid],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .map_err(|e| e.to_string())?;
+                    if let Some(mid) = row {
+                        need_attach.push((mid, gid));
+                    }
+                }
                 let e = upsert_graph_events(conn, account_id, &email, raw_events, now_utc)?;
                 let c = upsert_graph_contacts(conn, account_id, &email, raw_contacts)?;
-                Ok((folders_synced, messages_synced, e, c))
+                Ok(GraphSyncBatch {
+                    folders_synced,
+                    messages_synced,
+                    events_synced: e,
+                    contacts_synced: c,
+                    need_attach,
+                })
             })();
             Ok(res)
         })
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string());
-    let (folders_synced, messages_synced, events_synced, contacts_synced) = synced?;
+    let batch = synced?;
+    let GraphSyncBatch {
+        folders_synced,
+        messages_synced,
+        events_synced,
+        contacts_synced,
+        need_attach,
+    } = batch;
+
+    // Download attachments over HTTP outside write_blocking.
+    let mut fetched_attachments: Vec<(i64, Vec<Value>)> = Vec::new();
+    for (mid, gid) in need_attach {
+        if let Ok(items) = fetch_graph_message_attachments(&http, &access_token, &gid) {
+            if !items.is_empty() {
+                fetched_attachments.push((mid, items));
+            }
+        }
+    }
+    if !fetched_attachments.is_empty() {
+        let blobs_att = blobs.clone();
+        let _ = writer.write_blocking(move |conn| {
+            for (mid, items) in fetched_attachments {
+                let _ = upsert_graph_attachments(conn, &blobs_att, mid, &items);
+            }
+            Ok(())
+        });
+    }
 
     Ok(GraphSyncResultDto {
         account_id,
@@ -1321,5 +1576,100 @@ mod tests {
         assert_eq!(count, 1);
         assert_eq!(role, "inbox");
         assert!(!part_hash.is_empty());
+    }
+
+    #[test]
+    fn upsert_graph_attachments_stores_blob_and_part_row() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = lm_store::Store::open(dir.path().join("s.db")).expect("store");
+        let blobs = Blobs::open(dir.path().join("blobs")).expect("blobs");
+        let conn = store.conn();
+        conn.execute(
+            "INSERT INTO accounts (uuid, display_name, email, kind, protocol_config, secret_handle, sync_policy, state, created_at, updated_at)
+             VALUES ('u-ga-1', 'Work', 'me@corp.test', 'imap', '{}', 'h1', '{}', '{}', 1000, 1000)",
+            [],
+        )
+        .expect("acct");
+        let acct = conn.last_insert_rowid();
+        let (_mb, _) = upsert_graph_mail(
+            conn,
+            &blobs,
+            acct,
+            "inbox-id",
+            "Inbox",
+            &[json!({
+                "id": "g-att-msg",
+                "subject": "Drawing",
+                "bodyPreview": "Attached",
+                "body": { "contentType": "text", "content": "Attached" },
+                "from": { "emailAddress": { "address": "a@corp.test" } },
+                "hasAttachments": true
+            })],
+            1000,
+        )
+        .expect("upsert mail");
+        let mid: i64 = conn
+            .query_row("SELECT id FROM messages LIMIT 1", [], |r| r.get(0))
+            .expect("mid");
+
+        use base64::engine::general_purpose::STANDARD as B64;
+        use base64::Engine as _;
+        let items = vec![json!({
+            "id": "att-1",
+            "name": "spec.txt",
+            "contentType": "text/plain",
+            "size": 11,
+            "isInline": false,
+            "contentBytes": B64.encode(b"hello world")
+        })];
+        let n = upsert_graph_attachments(conn, &blobs, mid, &items).expect("upsert att");
+        assert_eq!(n, 1);
+
+        let (fname, hash): (String, String) = conn
+            .query_row(
+                "SELECT filename, blob_hash FROM message_parts WHERE part_path = 'att:0'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("part row");
+        assert_eq!(fname, "spec.txt");
+        assert!(!hash.is_empty());
+    }
+
+    #[test]
+    fn finds_graph_remote_targets_for_flag_writeback() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = lm_store::Store::open(dir.path().join("s.db")).expect("store");
+        let blobs = Blobs::open(dir.path().join("blobs")).expect("blobs");
+        let conn = store.conn();
+        conn.execute(
+            "INSERT INTO accounts (uuid, display_name, email, kind, protocol_config, secret_handle, sync_policy, state, created_at, updated_at)
+             VALUES ('u-gf-1', 'Work', 'me@corp.test', 'imap', '{}', 'h1', '{}', '{}', 1000, 1000)",
+            [],
+        )
+        .expect("acct");
+        let acct = conn.last_insert_rowid();
+        upsert_graph_mail(
+            conn,
+            &blobs,
+            acct,
+            "inbox-id",
+            "Inbox",
+            &[json!({
+                "id": "graph-remote-42",
+                "subject": "Flag me",
+                "bodyPreview": "hi",
+                "body": { "contentType": "text", "content": "hi" },
+                "from": { "emailAddress": { "address": "a@corp.test" } }
+            })],
+            1000,
+        )
+        .expect("upsert");
+        let mid: i64 = conn
+            .query_row("SELECT id FROM messages LIMIT 1", [], |r| r.get(0))
+            .expect("mid");
+
+        let targets = graph_remote_targets_for_messages(conn, &[mid]);
+        assert_eq!(targets, vec![(acct, "graph-remote-42".to_string())]);
     }
 }

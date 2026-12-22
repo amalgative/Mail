@@ -228,6 +228,13 @@ const MIGRATIONS: &[Migration] = &[
         // ⚠ Purely additive: message_follow_ups table and idx_follow_ups_status_at index.
         destructive: false,
     },
+    Migration {
+        version: 21,
+        name: "0021_follow_up_outbound",
+        sql: include_str!("../migrations/0021_follow_up_outbound.sql"),
+        // ⚠ Purely additive: pending_outbound_follow_ups table and idx_pending_follow_ups_at index.
+        destructive: false,
+    },
 ];
 
 /// The schema version this build expects.
@@ -1671,7 +1678,9 @@ mod tests {
     /// half of this same constant lists
     /// `idx_mbt_page` and a reader comparing the two should not have to know
     /// which omissions are deliberate.
-    const UNDO_AFTER_0009: &str = "DROP INDEX IF EXISTS idx_follow_ups_status_at;
+    const UNDO_AFTER_0009: &str = "DROP INDEX IF EXISTS idx_pending_follow_ups_at;
+         DROP TABLE IF EXISTS pending_outbound_follow_ups;
+         DROP INDEX IF EXISTS idx_follow_ups_status_at;
          DROP TABLE IF EXISTS message_follow_ups;
          DROP TRIGGER IF EXISTS mbt_rethread;
          DROP TRIGGER IF EXISTS mbt_message_gone;
@@ -2414,6 +2423,33 @@ mod tests {
             .conn()
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'message_follow_ups'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(exists, 1);
+    }
+
+    #[test]
+    fn migration_0021_adds_pending_outbound_follow_ups() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("store.db");
+        {
+            let s = Store::open(&path).unwrap();
+            s.conn()
+                .execute_batch(
+                    "DROP INDEX IF EXISTS idx_pending_follow_ups_at;
+                     DROP TABLE IF EXISTS pending_outbound_follow_ups;",
+                )
+                .unwrap();
+            s.conn().pragma_update(None, "user_version", 20).unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.schema_version().unwrap(), expected_version());
+        let exists: i64 = s
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'pending_outbound_follow_ups'",
                 [],
                 |r| r.get(0),
             )

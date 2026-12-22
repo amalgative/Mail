@@ -68,9 +68,11 @@ mod search;
 mod seed;
 mod setup_ipc;
 mod shared_creds;
+mod single_instance;
 mod sleep;
 mod smart;
 mod submit;
+mod subscriptions;
 mod suggest;
 mod sync_engine;
 mod sync_once;
@@ -2074,6 +2076,7 @@ async fn compose_and_queue(
     crypto_encrypt: Option<bool>,
     crypto_key_id: Option<String>,
     request_read_receipt: Option<bool>,
+    follow_up_days: Option<i64>,
 ) -> Result<i64, String> {
     let clean = |list: Vec<String>| -> Vec<String> {
         list.into_iter()
@@ -2122,6 +2125,8 @@ async fn compose_and_queue(
         .chain(bcc.iter())
         .cloned()
         .collect();
+    let subj_for_followup = subject.clone();
+    let first_rcpt_for_followup = to.first().cloned().unwrap_or_default();
     let effective_date = send_at.filter(|&ts| ts > now).unwrap_or(now);
     let mut message = compose::build_full_message(
         &compose::ComposeDraft {
@@ -2165,6 +2170,8 @@ async fn compose_and_queue(
         .map_err(|e| e.to_string())??;
     }
     let hold = hold_secs.unwrap_or(0);
+    let follow_up_days_val = follow_up_days.filter(|&d| d > 0);
+    let outbound_msg_id = body::extract_raw_header(&message, "message-id");
     let id = state
         .writer
         .write(move |conn| {
@@ -2173,6 +2180,20 @@ async fn compose_and_queue(
             ) {
                 Ok(o) => {
                     let _ = contacts::record_previous_recipients(conn, &prev_recipients, now);
+                    if let (Some(days), Some(ref mid_hdr)) = (follow_up_days_val, &outbound_msg_id)
+                    {
+                        let remind_at = effective_date.saturating_add(days.saturating_mul(86_400));
+                        let _ = follow_up::schedule_outbound_follow_up(
+                            conn,
+                            account_id,
+                            mid_hdr,
+                            &subj_for_followup,
+                            &first_rcpt_for_followup,
+                            remind_at,
+                            None,
+                            now,
+                        );
+                    }
                     Ok(Ok(o.id))
                 }
                 Err(e) => Ok(Err(e.to_string())),
@@ -2589,11 +2610,35 @@ async fn set_messages_flags(
     seen: Option<bool>,
     flagged: Option<bool>,
 ) -> Result<usize, String> {
-    run_message_batch(&state, message_ids, move |conn, id, now| {
+    let writer = state.writer.clone();
+    let ids_for_graph = message_ids.clone();
+    let changed = run_message_batch(&state, message_ids, move |conn, id, now| {
         imap_ops::set_message_flags(conn, id, mailbox_id, seen, flagged, now)
             .map_err(|e| e.to_string())
     })
-    .await
+    .await?;
+    if changed > 0 && (seen.is_some() || flagged.is_some()) {
+        let targets = writer
+            .write(move |conn| {
+                Ok(ms_graph::graph_remote_targets_for_messages(
+                    conn,
+                    &ids_for_graph,
+                ))
+            })
+            .await
+            .unwrap_or_default();
+        if !targets.is_empty() {
+            let now = unix_now();
+            tauri::async_runtime::spawn_blocking(move || {
+                for (account_id, remote_id) in targets {
+                    let _ = ms_graph::update_graph_message_flags_blocking(
+                        &writer, account_id, &remote_id, seen, flagged, now,
+                    );
+                }
+            });
+        }
+    }
+    Ok(changed)
 }
 
 #[tauri::command]
@@ -2827,6 +2872,21 @@ fn unlock_local_vault(
 }
 
 #[tauri::command]
+fn lock_local_vault() -> lm_secrets::vault::VaultStatus {
+    lm_secrets::vault::lock_vault();
+    lm_secrets::vault::vault_status()
+}
+
+#[tauri::command]
+fn change_local_vault_passphrase(
+    current_passphrase: String,
+    new_passphrase: String,
+) -> Result<lm_secrets::vault::VaultStatus, String> {
+    lm_secrets::vault::change_passphrase(&current_passphrase, &new_passphrase)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn get_oauth_provider_config(
     state: tauri::State<'_, StoreHandles>,
 ) -> Result<oauth_ipc::OAuthProviderConfigDto, String> {
@@ -2854,6 +2914,59 @@ async fn save_oauth_provider_config(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn list_subscriptions(
+    state: tauri::State<'_, StoreHandles>,
+) -> Result<Vec<subscriptions::SubscriptionSenderDto>, String> {
+    let blobs = state.blobs.clone();
+    let token = tokio_util::sync::CancellationToken::new();
+    state
+        .reader
+        .read(&token, move |conn| {
+            Ok(subscriptions::list_subscriptions(conn, &blobs))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn archive_subscription_sender(
+    state: tauri::State<'_, StoreHandles>,
+    sender_addr: String,
+) -> Result<usize, String> {
+    let now = unix_now();
+    state
+        .writer
+        .write(move |conn| {
+            Ok(subscriptions::archive_subscription_sender(
+                conn,
+                &sender_addr,
+                now,
+            ))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn auto_archive_subscription_sender(
+    state: tauri::State<'_, StoreHandles>,
+    sender_addr: String,
+    sender_name: String,
+) -> Result<i64, String> {
+    state
+        .writer
+        .write(move |conn| {
+            Ok(subscriptions::auto_archive_subscription_sender(
+                conn,
+                &sender_addr,
+                &sender_name,
+            ))
+        })
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -6346,7 +6459,20 @@ fn main() {
     let selftest = std::env::args().any(|a| a == "--selftest");
     let _ = SELFTEST.set(selftest);
     let cli_args: Vec<String> = std::env::args().collect();
-    let _ = LAUNCH_ACTION.set(std::sync::Mutex::new(parse_launch_arg(&cli_args)));
+    let launch_arg = parse_launch_arg(&cli_args);
+    let allow_multi = std::env::var_os("LM_MAIL_ALLOW_MULTI").is_some();
+    if !selftest && !allow_multi {
+        if let Some(ref action) = launch_arg {
+            let data_dir = store_path()
+                .parent()
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_else(|| std::path::PathBuf::from("."));
+            if single_instance::try_forward_to_running(&data_dir, action) {
+                std::process::exit(0);
+            }
+        }
+    }
+    let _ = LAUNCH_ACTION.set(std::sync::Mutex::new(launch_arg));
 
     if selftest {
         std::thread::spawn(|| {
@@ -6628,6 +6754,8 @@ fn main() {
             resolve_amalgative_mail_link,
             get_local_vault_status,
             unlock_local_vault,
+            lock_local_vault,
+            change_local_vault_passphrase,
             get_oauth_provider_config,
             save_oauth_provider_config,
             sync_microsoft_graph_account,
@@ -6638,6 +6766,9 @@ fn main() {
             list_follow_ups,
             dismiss_follow_up,
             snooze_follow_up,
+            list_subscriptions,
+            archive_subscription_sender,
+            auto_archive_subscription_sender,
             open_amalgative_uri,
             amalgative_get_config,
             amalgative_save_config,
@@ -6803,6 +6934,67 @@ fn main() {
                     let _ = tauri::Emitter::emit(&dav_handle, "dav:changed", ());
                 }
             }
+        });
+    }
+    if !selftest {
+        let graph_handle = app.handle().clone();
+        tauri::async_runtime::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(300));
+            interval.tick().await; // skip immediate tick at boot
+            loop {
+                interval.tick().await;
+                let Some(state) = tauri::Manager::try_state::<StoreHandles>(&graph_handle) else {
+                    continue;
+                };
+                let token = tokio_util::sync::CancellationToken::new();
+                let Ok(account_ids) = state
+                    .reader
+                    .read(&token, |conn| Ok(ms_graph::list_graph_account_ids(conn)))
+                    .await
+                else {
+                    continue;
+                };
+                if account_ids.is_empty() {
+                    continue;
+                }
+                let mut synced_any = false;
+                for aid in account_ids {
+                    let writer = state.writer.clone();
+                    let blobs = state.blobs.clone();
+                    let now = unix_now();
+                    let res = tauri::async_runtime::spawn_blocking(move || {
+                        ms_graph::sync_account_blocking(&writer, &blobs, aid, now)
+                    })
+                    .await;
+                    if let Ok(Ok(r)) = res {
+                        if r.messages_synced > 0 || r.events_synced > 0 || r.contacts_synced > 0 {
+                            synced_any = true;
+                        }
+                    }
+                }
+                if synced_any {
+                    let _ = tauri::Emitter::emit(&graph_handle, "accounts:changed", ());
+                    let _ = tauri::Emitter::emit(&graph_handle, "dav:changed", ());
+                }
+            }
+        });
+    }
+    if !selftest && !allow_multi {
+        let si_handle = app.handle().clone();
+        let data_dir = store_path()
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        single_instance::start_listener(data_dir, move |raw| {
+            let Some(valid) = parse_launch_arg(&["lm-mail".into(), raw]) else {
+                return;
+            };
+            if let Some(win) = tauri::Manager::get_webview_window(&si_handle, "main") {
+                let _ = win.unminimize();
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+            let _ = tauri::Emitter::emit(&si_handle, "launch:action", valid);
         });
     }
     // ⚠ The last thing the core does before the webview is on its own. Whatever

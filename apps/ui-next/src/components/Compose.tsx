@@ -1325,6 +1325,7 @@ export function Compose() {
         cryptoEncrypt,
         cryptoKeyId: cryptoKeyId.trim() ? cryptoKeyId.trim() : null,
         requestReadReceipt,
+        followUpDays: followUpDays > 0 && seedMessageId === null ? followUpDays : null,
       });
       setInlineImages([]);
       setMdText("");
