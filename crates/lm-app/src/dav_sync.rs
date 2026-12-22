@@ -98,12 +98,16 @@ fn load_password_for_handle(handle: Option<&str>) -> String {
 }
 
 fn build_auth_header(username: &str, password: &str) -> Option<String> {
-    if username.trim().is_empty() {
+    let u = username.trim();
+    if u.is_empty() {
         None
+    } else if u == "__bearer__" {
+        let tok = password.trim();
+        (!tok.is_empty()).then(|| format!("Bearer {tok}"))
     } else {
         Some(format!(
             "Basic {}",
-            b64_encode(format!("{}:{}", username.trim(), password).as_bytes())
+            b64_encode(format!("{u}:{password}").as_bytes())
         ))
     }
 }
@@ -654,5 +658,19 @@ mod tests {
 
         delete_dav_source(conn, saved.id).unwrap();
         assert!(list_dav_sources(conn).unwrap().is_empty());
+    }
+
+    #[test]
+    fn build_auth_header_supports_bearer_and_basic() {
+        assert_eq!(build_auth_header("", "secret"), None);
+        assert_eq!(
+            build_auth_header("__bearer__", "ams_abc123").as_deref(),
+            Some("Bearer ams_abc123")
+        );
+        assert_eq!(build_auth_header("__bearer__", "  "), None);
+        assert_eq!(
+            build_auth_header("alice", "pw").as_deref(),
+            Some("Basic YWxpY2U6cHc=")
+        );
     }
 }

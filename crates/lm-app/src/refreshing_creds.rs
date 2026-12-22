@@ -65,7 +65,7 @@ impl Credentials for RefreshingCredentials {
             return self.keyring.fetch(account, now);
         };
         // ⚠ Looked up HERE, where the provider is known — see `new`.
-        let Some(client_id) = crate::oauth_ipc::client_id(kind) else {
+        let Some(provider) = crate::oauth_ipc::resolve_provider(None, kind) else {
             // ⚠ Only a problem for a token that is actually due — an account
             // whose token is still good keeps working, and the failure arrives
             // when it can be acted on rather than at every startup.
@@ -82,7 +82,6 @@ impl Credentials for RefreshingCredentials {
             }
             return Ok(record);
         };
-        let provider = kind.provider(client_id);
 
         let handle = account.secret_handle.clone();
         self.refresher

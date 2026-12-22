@@ -19,7 +19,16 @@ import {
 } from "../lib/prefs";
 import { markdownToSafeHtml } from "../lib/markdown";
 import { evaluateComposeSafety } from "../lib/composeSafety";
-import { composeAndQueue, loadCryptoStatus, suggestRecipients, type CryptoKeyInfo } from "../lib/store";
+import {
+  amalgativeGetConfig,
+  amalgativeOffloadAttachment,
+  composeAndQueue,
+  loadCryptoStatus,
+  pickLocalPath,
+  suggestRecipients,
+  type AmalgativeConfigDto,
+  type CryptoKeyInfo,
+} from "../lib/store";
 import type { AccountStatus } from "../ipc/AccountStatus";
 import type { ComposeSeed } from "../ipc/ComposeSeed";
 import type { RecipientSuggestion } from "../ipc/RecipientSuggestion";
@@ -436,6 +445,9 @@ export function Compose() {
   const [cryptoEncrypt, setCryptoEncrypt] = useState(false);
   const [cryptoKeyId, setCryptoKeyId] = useState<string>(() => getCryptoPrefs().defaultKeyId);
   const [cryptoKeys, setCryptoKeys] = useState<readonly CryptoKeyInfo[]>([]);
+  const [amCfg, setAmCfg] = useState<AmalgativeConfigDto | null>(null);
+  const [offloadBusy, setOffloadBusy] = useState(false);
+  const [offloadNote, setOffloadNote] = useState("");
   const [requestReadReceipt, setRequestReadReceipt] = useState(false);
   const [selectedIdentityKey, setSelectedIdentityKey] = useState<string>("");
   const [spellcheckOn, setSpellcheckOn] = useState<boolean>(() => getSpellcheckPref());
@@ -463,7 +475,73 @@ export function Compose() {
     void loadCryptoStatus().then((st) => {
       if (st) setCryptoKeys(st.keys);
     });
+    void amalgativeGetConfig().then((cfg) => setAmCfg(cfg));
   }, []);
+
+  const insertOffloadCard = (res: {
+    filename: string;
+    sizeBytes: number;
+    sha256: string;
+    downloadUrl: string;
+  }) => {
+    const sizeText = formatBytes(res.sizeBytes);
+    const shortSha = res.sha256.slice(0, 12);
+    const el = bodyRef.current;
+    if (el) {
+      if (richText) {
+        const cardHtml = `<p style="padding:10px 12px;border:1px solid #d4d4d8;border-radius:6px;background:#f8fafc;"><strong>Shared file:</strong> ${res.filename} (${sizeText})<br><a href="${res.downloadUrl}">${res.downloadUrl}</a><br><small>SHA-256: ${shortSha}…</small></p>`;
+        el.innerHTML = `${el.innerHTML}${cardHtml}`;
+      } else {
+        const textCard = `\n\nShared file: ${res.filename} (${sizeText})\nDownload: ${res.downloadUrl}\nSHA-256: ${shortSha}…\n`;
+        el.innerText = `${el.innerText}${textCard}`;
+      }
+    }
+    markDirty();
+  };
+
+  const offloadChip = async (idx: number, a: AttachedFile) => {
+    setOffloadBusy(true);
+    setOffloadNote("");
+    try {
+      const res = await amalgativeOffloadAttachment({
+        filename: a.filename,
+        contentType: a.mimeType,
+        contentBase64: a.dataBase64,
+        targetKind: "mail-share",
+        targetId: "",
+      });
+      setAttachments((xs) => xs.filter((_, n) => n !== idx));
+      insertOffloadCard(res);
+      setOffloadNote(`Offloaded ${a.filename} — download link added to message.`);
+    } catch (e) {
+      setOffloadNote(`Offload failed: ${String(e)}`);
+    } finally {
+      setOffloadBusy(false);
+    }
+  };
+
+  const offloadFromDisk = async () => {
+    setOffloadBusy(true);
+    setOffloadNote("");
+    try {
+      const picked = await pickLocalPath("file", "Select file to offload to Amalgative Server");
+      if (!picked) {
+        setOffloadBusy(false);
+        return;
+      }
+      const res = await amalgativeOffloadAttachment({
+        filePath: picked,
+        targetKind: "mail-share",
+        targetId: "",
+      });
+      insertOffloadCard(res);
+      setOffloadNote(`Uploaded ${res.filename} to Amalgative Server — link inserted.`);
+    } catch (e) {
+      setOffloadNote(`Offload failed: ${String(e)}`);
+    } finally {
+      setOffloadBusy(false);
+    }
+  };
   const [undo, setUndo] = useState<{
     opId: number;
     remaining: number;
@@ -2649,6 +2727,17 @@ export function Compose() {
               <Icon name="paperclip" size={12} />
               <span>{a.filename}</span>
               <span className="cattach-size">{formatBytes(a.size)}</span>
+              {amCfg?.connected && (
+                <button
+                  type="button"
+                  className="cattach-offload"
+                  disabled={offloadBusy}
+                  title="Upload to Amalgative Server and replace with download link"
+                  onClick={() => void offloadChip(i, a)}
+                >
+                  Offload
+                </button>
+              )}
               <span
                 className="rcpt-x"
                 role="button"
@@ -2660,11 +2749,22 @@ export function Compose() {
               </span>
             </span>
           ))}
+          {amCfg?.connected && (
+            <button
+              type="button"
+              className="btn-draft"
+              disabled={offloadBusy}
+              onClick={() => void offloadFromDisk()}
+            >
+              {offloadBusy ? "Uploading…" : "Offload Large File…"}
+            </button>
+          )}
           {totalAttachBytes > WARN_ATTACH_BYTES && (
             <span className="cattach-warn">
-              Total {formatBytes(totalAttachBytes)} (25 MB max)
+              Total {formatBytes(totalAttachBytes)} (25 MB max){amCfg?.connected ? " — click Offload to share via link" : ""}
             </span>
           )}
+          {offloadNote && <span className="cattach-note">{offloadNote}</span>}
         </div>
       )}
 

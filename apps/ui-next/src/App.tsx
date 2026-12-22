@@ -4,7 +4,7 @@ import { MESSAGES } from "./lib/messages";
 import type { MessageBody } from "./ipc/MessageBody";
 import type { ImipInvite } from "./ipc/ImipInvite";
 import type { LinkClick } from "./ipc/LinkClick";
-import { allowRemoteFrom, applyAppimageUpdate, archiveMessages, cancelSubmission, checkForUpdates, composeAndQueue, createMailbox, deleteMailbox, deleteMessages, discardSubmission, emptyMailbox, exportMailboxMbox, exportMessageEml, fetchMessageRawSource, listSavedDrafts, listSnoozed, loadAccountStatus, loadAiSettings, loadBody, loadContacts, loadMailboxes, loadMessageImip, loadMessages, loadOccurrences, loadOutbox, loadSmartMailboxes, loadThreadMessages, loadUnifiedMessages, markAllRead, markMessagesJunk, moveMessages, notifyDesktop, oneClickUnsubscribe, openAttachment, openExternalUrl, openMessageWindow, previewAttachment, readEmlFilePreview, reconsentAccount, removeSavedDraft, removeSmartMailbox, renameMailbox, reportReady, rescheduleSubmission, respondToImip, restartIntoUpdate, retrySubmission, runRulesOnMailbox, runRulesOnMessages, saveAttachment, saveContactEntry, saveSmartMailbox, searchMessages, sendSubmissionNow, setMessageFlagColour, setMessagesFlags, snoozeMessages, syncNow, takeLaunchAction, unsnoozeMessages, type AttachmentPreviewDto, type Loaded, type UnifiedKind, type UpdateInstallResultDto } from "./lib/store";
+import { allowRemoteFrom, amalgativeGetConfig, amalgativeListMentions, applyAppimageUpdate, archiveMessages, cancelSubmission, checkForUpdates, composeAndQueue, createMailbox, deleteMailbox, deleteMessages, discardSubmission, emptyMailbox, exportMailboxMbox, exportMessageEml, fetchMessageRawSource, listSavedDrafts, listSnoozed, loadAccountStatus, loadAiSettings, loadBody, loadContacts, loadMailboxes, loadMessageImip, loadMessages, loadOccurrences, loadOutbox, loadSmartMailboxes, loadThreadMessages, loadUnifiedMessages, markAllRead, markMessagesJunk, moveMessages, notifyDesktop, oneClickUnsubscribe, openAttachment, openExternalUrl, openMessageWindow, previewAttachment, readEmlFilePreview, reconsentAccount, removeSavedDraft, removeSmartMailbox, renameMailbox, reportReady, rescheduleSubmission, respondToImip, restartIntoUpdate, retrySubmission, runRulesOnMailbox, runRulesOnMessages, saveAttachment, saveContactEntry, saveSmartMailbox, searchMessages, sendSubmissionNow, setMessageFlagColour, setMessagesFlags, snoozeMessages, syncNow, takeLaunchAction, unsnoozeMessages, type AttachmentPreviewDto, type Loaded, type UnifiedKind, type UpdateInstallResultDto } from "./lib/store";
 import type { UpdateCheckResultDto } from "./ipc/UpdateCheckResultDto";
 import { formatHoldDuration, getAiEnabledPref, getAutoCheckUpdatesPref, getAutoDownloadUpdatesPref, getMailTags, getMarkReadDelayMs, getMessageTagsMap, getMinimizeOnClosePref, getMutedThreads, getNotificationsPref, getShowAvatarsPref, getSkippedUpdateVersionPref, getUndoHoldSecs, hasAiEnabledPref, removeTagFromAllMessages, saveMailTags, setAiEnabledPref, setSkippedUpdateVersionPref, toggleMessageTag, toggleThreadMuted, type MailTag } from "./lib/prefs";
 import type { ComposeSeed } from "./ipc/ComposeSeed";
@@ -17,6 +17,7 @@ import { ContactsView } from "./components/ContactsView";
 import { OutboxView } from "./components/OutboxView";
 import { SnoozedView } from "./components/SnoozedView";
 import { DraftsView } from "./components/DraftsView";
+import { MentionsView } from "./components/MentionsView";
 import type { SavedDraft } from "./ipc/SavedDraft";
 import { pageSize, useMessageWindow } from "./lib/window";
 import type { Sort } from "./ipc/Sort";
@@ -157,6 +158,38 @@ export function App() {
   const [outboxEntries, setOutboxEntries] = useState<readonly OutboxEntry[]>([]);
   const [outboxNotice, setOutboxNotice] = useState<string | null>(null);
   const [scheduledOpen, setScheduledOpen] = useState(false);
+  const [mentionsOpen, setMentionsOpen] = useState(false);
+  const [amalgativeConnected, setAmalgativeConnected] = useState(false);
+  const [unreadMentionsCount, setUnreadMentionsCount] = useState(0);
+
+  const refreshAmalgativeState = useCallback(async () => {
+    const cfg = await amalgativeGetConfig();
+    const connected = Boolean(cfg?.connected);
+    setAmalgativeConnected(connected);
+    if (connected) {
+      const unread = await amalgativeListMentions(true);
+      setUnreadMentionsCount(unread.length);
+    } else {
+      setUnreadMentionsCount(0);
+      setMentionsOpen(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (source !== "store") return;
+    void refreshAmalgativeState();
+    const ev = (window as unknown as { __TAURI__?: { event?: { listen?: (name: string, cb: () => void) => Promise<() => void> } } }).__TAURI__?.event?.listen;
+    if (!ev) return;
+    let unlisten: (() => void) | undefined;
+    void ev("amalgative://mention", () => {
+      void refreshAmalgativeState();
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, [source, refreshAmalgativeState]);
   const [snoozedOpen, setSnoozedOpen] = useState(false);
   const [draftsOpen, setDraftsOpen] = useState(false);
   const [savedDrafts, setSavedDrafts] = useState<readonly SavedDraft[]>([]);
@@ -968,6 +1001,7 @@ export function App() {
     setOpenSmart(undefined);
     setUnifiedView(null);
     setScheduledOpen(false);
+    setMentionsOpen(false);
     const scoped = scopedQuery;
     void searchMessages(scoped, 0, 200).then((r) => {
       // ⚠ A stale response must not overwrite a newer one: typing produces a
@@ -1013,6 +1047,7 @@ export function App() {
     setMailbox({ id, label });
     setUnifiedView(null);
     setScheduledOpen(false);
+    setMentionsOpen(false);
     setSnoozedOpen(false);
     setDraftsOpen(false);
     setQuickFilter("all");
@@ -1027,6 +1062,7 @@ export function App() {
   const onSelectUnified = useCallback((kind: UnifiedKind) => {
     setUnifiedView(kind);
     setScheduledOpen(false);
+    setMentionsOpen(false);
     setSnoozedOpen(false);
     setDraftsOpen(false);
     setQuickFilter("all");
@@ -1077,6 +1113,7 @@ export function App() {
   const onSelectSnoozed = useCallback(() => {
     setSnoozedOpen(true);
     setScheduledOpen(false);
+    setMentionsOpen(false);
     setDraftsOpen(false);
     setUnifiedView(null);
     setOpenSmart(undefined);
@@ -1087,6 +1124,7 @@ export function App() {
   const onSelectDrafts = useCallback(() => {
     setDraftsOpen(true);
     setScheduledOpen(false);
+    setMentionsOpen(false);
     setSnoozedOpen(false);
     setUnifiedView(null);
     setOpenSmart(undefined);
@@ -1178,6 +1216,7 @@ export function App() {
   const onFilterFromSender = useCallback((addr: string) => {
     setMode("mail");
     setScheduledOpen(false);
+    setMentionsOpen(false);
     setSnoozedOpen(false);
     setDraftsOpen(false);
     setQuery({ tokens: [{ field: "from", value: addr.trim() }], text: "" });
@@ -1237,6 +1276,7 @@ export function App() {
     setQuery(EMPTY_QUERY);
     setUnifiedView(null);
     setScheduledOpen(false);
+    setMentionsOpen(false);
     setOpenSmart(id);
     setNaming(undefined);
     void searchMessages(m.predicate, 0, 200).then((r) => {
@@ -3023,7 +3063,7 @@ export function App() {
           // mailbox can be named "", so it matches nothing by construction.
           selected={
             source === "store"
-              ? openSmart !== undefined || unifiedView !== null || scheduledOpen || snoozedOpen || draftsOpen || !queryIsEmpty(query)
+              ? openSmart !== undefined || unifiedView !== null || scheduledOpen || snoozedOpen || draftsOpen || mentionsOpen || !queryIsEmpty(query)
                 ? ""
                 : mailbox.label
               : "All Inboxes"
@@ -3039,6 +3079,19 @@ export function App() {
                 scheduledOpen,
                 scheduledCount: pendingOutbox.length,
                 onSelectScheduled,
+                ...(amalgativeConnected
+                  ? {
+                      mentionsOpen,
+                      mentionsCount: unreadMentionsCount,
+                      onSelectMentions: () => {
+                        setScheduledOpen(false);
+                        setSnoozedOpen(false);
+                        setDraftsOpen(false);
+                        setMentionsOpen(true);
+                        setMode("mail");
+                      },
+                    }
+                  : {}),
                 snoozedOpen,
                 snoozedCount: snoozedItems.length,
                 onSelectSnoozed,
@@ -3060,6 +3113,7 @@ export function App() {
             setActiveTagId(id);
             if (id) {
               setScheduledOpen(false);
+    setMentionsOpen(false);
               setSnoozedOpen(false);
               setDraftsOpen(false);
               setMode("mail");
@@ -3144,7 +3198,9 @@ export function App() {
             }}
           />
         )}
-        {scheduledOpen && source === "store" ? (
+        {mentionsOpen && source === "store" ? (
+          <MentionsView onUnreadChange={setUnreadMentionsCount} />
+        ) : scheduledOpen && source === "store" ? (
           <OutboxView
             entries={outboxEntries}
             nowSec={nowSec}
@@ -3562,6 +3618,10 @@ export function App() {
             void reloadStore(false);
           }}
           onShowAvatarsChange={setShowAvatars}
+          onAmalgativeConnectionChanged={(connected) => {
+            setAmalgativeConnected(connected);
+            void refreshAmalgativeState();
+          }}
           accounts={statuses}
           // ⚠⚠ RE-READ, never patched in place. The pane can succeed at the
           // store and still leave the account looking different from what was

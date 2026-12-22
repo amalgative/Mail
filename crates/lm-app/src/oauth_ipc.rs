@@ -12,36 +12,338 @@
 //! ability to check it — and this application is a webview, so the temptation
 //! is real and the refusal has to be explicit.
 
+use std::sync::{OnceLock, RwLock};
+
 use lm_oauth::providers::Kind;
-use lm_secrets::SecretRecord;
+use lm_secrets::{record::SecretRecord, store::BlockingSecretStore, Secret};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
 
 use crate::setup_ipc::{SetupOutcome, SetupRequest};
 
-/// How long to wait for the user to finish in the browser.
-///
-/// ⚠ Three minutes: long enough for a password manager, a 2FA prompt and a
-/// consent screen, short enough that an abandoned sign-in does not hold the
-/// listener and a `spawn_blocking` thread until the app exits.
-const CONSENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
-
-/// The registered public client id for a provider.
-///
-/// ❗❗ **THERE IS NO DEFAULT AND THERE MUST NOT BE.** 10 §2.3 makes these
-/// public identifiers embedded in the binary — but they have to be REGISTERED
-/// with each provider first, which is an out-of-band step no code can perform.
-/// An empty or invented value is answered with `invalid_client`, which reads to
-/// a user like a broken account rather than like a build that was never
-/// configured.
-///
-/// ⚠ Per provider, because Google's and Microsoft's are different registrations
-/// and a single shared variable would silently send one to the other.
-pub fn client_id(kind: Kind) -> Option<String> {
-    let key = match kind {
-        Kind::Google => "LM_MAIL_OAUTH_CLIENT_ID_GOOGLE",
-        Kind::Microsoft => "LM_MAIL_OAUTH_CLIENT_ID_MICROSOFT",
-    };
-    std::env::var(key).ok().filter(|v| !v.trim().is_empty())
+#[derive(Debug, Clone, Default)]
+struct CachedOAuthConfig {
+    google_client_id: Option<String>,
+    microsoft_client_id: Option<String>,
+    microsoft_tenant_id: Option<String>,
+    microsoft_graph_enabled: bool,
 }
+
+fn oauth_cache() -> &'static RwLock<CachedOAuthConfig> {
+    static CACHE: OnceLock<RwLock<CachedOAuthConfig>> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(CachedOAuthConfig::default()))
+}
+
+/// Populate the in-process OAuth config cache from SQLite `app_kv` so
+/// `RefreshingCredentials` (which has no DB handle) can refresh tokens using
+/// user-saved Google/Microsoft client IDs, tenant IDs, and Graph scopes.
+pub fn hydrate_oauth_cache(conn: &Connection) {
+    let next = CachedOAuthConfig {
+        google_client_id: kv_get(conn, KV_GOOGLE_CLIENT_ID),
+        microsoft_client_id: kv_get(conn, KV_MICROSOFT_CLIENT_ID),
+        microsoft_tenant_id: kv_get(conn, KV_MICROSOFT_TENANT_ID),
+        microsoft_graph_enabled: microsoft_graph_enabled(conn),
+    };
+    if let Ok(mut guard) = oauth_cache().write() {
+        *guard = next;
+    }
+}
+
+pub const KV_GOOGLE_CLIENT_ID: &str = "oauth.google.client_id";
+pub const KV_MICROSOFT_CLIENT_ID: &str = "oauth.microsoft.client_id";
+pub const KV_MICROSOFT_TENANT_ID: &str = "oauth.microsoft.tenant_id";
+pub const KV_MICROSOFT_GRAPH_ENABLED: &str = "oauth.microsoft.graph_enabled";
+pub const SECRET_GOOGLE_CLIENT_SECRET: &str = "oauth:client_secret:google";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
+#[serde(rename_all = "camelCase")]
+pub struct OAuthProviderConfigDto {
+    pub google_client_id: String,
+    pub has_google_client_secret: bool,
+    pub microsoft_client_id: String,
+    pub microsoft_tenant_id: String,
+    pub microsoft_graph_enabled: bool,
+    /// `"saved"` | `"env"` | `"build"` | `"none"`
+    pub google_configured_via: String,
+    /// `"saved"` | `"env"` | `"build"` | `"none"`
+    pub microsoft_configured_via: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, ts_rs::TS)]
+#[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
+#[serde(rename_all = "camelCase")]
+pub struct OAuthProviderConfigInput {
+    pub google_client_id: String,
+    /// Optional; when `Some(non_empty)` updates the OS keyring secret.
+    /// When `Some("")` clears it; when `None` leaves the existing secret unchanged.
+    pub google_client_secret: Option<String>,
+    pub microsoft_client_id: String,
+    pub microsoft_tenant_id: String,
+    pub microsoft_graph_enabled: bool,
+}
+
+fn kv_get(conn: &Connection, key: &str) -> Option<String> {
+    conn.query_row("SELECT value FROM app_kv WHERE key = ?1", [key], |r| {
+        r.get::<_, String>(0)
+    })
+    .optional()
+    .ok()
+    .flatten()
+    .map(|s| s.trim().to_string())
+    .filter(|s| !s.is_empty())
+}
+
+fn kv_set(conn: &Connection, key: &str, value: &str, now: i64) -> Result<(), String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        conn.execute("DELETE FROM app_kv WHERE key = ?1", [key])
+            .map_err(|e| e.to_string())?;
+    } else {
+        conn.execute(
+            "INSERT INTO app_kv (key, value, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            params![key, trimmed, now],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn has_google_secret_in_keyring() -> bool {
+    let Ok(store) = BlockingSecretStore::open() else {
+        return false;
+    };
+    matches!(
+        store.get(SECRET_GOOGLE_CLIENT_SECRET),
+        Ok(Some(SecretRecord::Password { .. }))
+    )
+}
+
+fn google_secret_from_keyring() -> Option<String> {
+    let store = BlockingSecretStore::open().ok()?;
+    match store.get(SECRET_GOOGLE_CLIENT_SECRET).ok().flatten()? {
+        SecretRecord::Password { password } => {
+            let s = String::from_utf8_lossy(password.expose())
+                .trim()
+                .to_string();
+            (!s.is_empty()).then_some(s)
+        }
+        _ => None,
+    }
+}
+
+fn env_non_empty(keys: &[&str]) -> Option<String> {
+    for key in keys {
+        if let Ok(v) = std::env::var(key) {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn build_client_id(kind: Kind) -> Option<String> {
+    let v = match kind {
+        Kind::Google => option_env!("LM_MAIL_OAUTH_CLIENT_ID_GOOGLE"),
+        Kind::Microsoft => option_env!("LM_MAIL_OAUTH_CLIENT_ID_MICROSOFT"),
+    };
+    v.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+pub fn get_oauth_config(conn: &Connection) -> OAuthProviderConfigDto {
+    let saved_g = kv_get(conn, KV_GOOGLE_CLIENT_ID);
+    let saved_m = kv_get(conn, KV_MICROSOFT_CLIENT_ID);
+    let saved_tenant = kv_get(conn, KV_MICROSOFT_TENANT_ID);
+    let saved_graph = kv_get(conn, KV_MICROSOFT_GRAPH_ENABLED);
+
+    let env_g = env_non_empty(&[
+        "LM_MAIL_OAUTH_CLIENT_ID_GOOGLE",
+        "AMALGATIVE_OAUTH_CLIENT_ID_GOOGLE",
+    ]);
+    let env_m = env_non_empty(&[
+        "LM_MAIL_OAUTH_CLIENT_ID_MICROSOFT",
+        "AMALGATIVE_OAUTH_CLIENT_ID_MICROSOFT",
+    ]);
+    let env_tenant = env_non_empty(&["LM_MAIL_OAUTH_TENANT_ID_MICROSOFT"]);
+
+    let (google_client_id, google_configured_via) = if let Some(v) = saved_g {
+        (v, "saved")
+    } else if let Some(v) = env_g {
+        (v, "env")
+    } else if let Some(v) = build_client_id(Kind::Google) {
+        (v, "build")
+    } else {
+        (String::new(), "none")
+    };
+
+    let (microsoft_client_id, microsoft_configured_via) = if let Some(v) = saved_m {
+        (v, "saved")
+    } else if let Some(v) = env_m {
+        (v, "env")
+    } else if let Some(v) = build_client_id(Kind::Microsoft) {
+        (v, "build")
+    } else {
+        (String::new(), "none")
+    };
+
+    let microsoft_tenant_id =
+        lm_oauth::providers::sanitize_tenant_id(saved_tenant.as_deref().or(env_tenant.as_deref()));
+    let microsoft_graph_enabled = saved_graph
+        .as_deref()
+        .map(|s| matches!(s, "1" | "true" | "yes"))
+        .unwrap_or(false);
+    let has_google_client_secret = has_google_secret_in_keyring()
+        || env_non_empty(&[
+            "LM_MAIL_OAUTH_CLIENT_SECRET_GOOGLE",
+            "AMALGATIVE_OAUTH_CLIENT_SECRET_GOOGLE",
+        ])
+        .is_some();
+
+    OAuthProviderConfigDto {
+        google_client_id,
+        has_google_client_secret,
+        microsoft_client_id,
+        microsoft_tenant_id,
+        microsoft_graph_enabled,
+        google_configured_via: google_configured_via.into(),
+        microsoft_configured_via: microsoft_configured_via.into(),
+    }
+}
+
+pub fn save_oauth_config(
+    conn: &Connection,
+    input: &OAuthProviderConfigInput,
+    now: i64,
+) -> Result<OAuthProviderConfigDto, String> {
+    kv_set(conn, KV_GOOGLE_CLIENT_ID, &input.google_client_id, now)?;
+    kv_set(
+        conn,
+        KV_MICROSOFT_CLIENT_ID,
+        &input.microsoft_client_id,
+        now,
+    )?;
+    let tenant = lm_oauth::providers::sanitize_tenant_id(Some(&input.microsoft_tenant_id));
+    kv_set(
+        conn,
+        KV_MICROSOFT_TENANT_ID,
+        if tenant == "common" { "" } else { &tenant },
+        now,
+    )?;
+    kv_set(
+        conn,
+        KV_MICROSOFT_GRAPH_ENABLED,
+        if input.microsoft_graph_enabled {
+            "1"
+        } else {
+            "0"
+        },
+        now,
+    )?;
+
+    if let Some(secret_raw) = input.google_client_secret.as_deref() {
+        let store = BlockingSecretStore::open()
+            .map_err(|e| format!("could not open OS keyring for OAuth secret: {e}"))?;
+        let trimmed = secret_raw.trim();
+        if trimmed.is_empty() {
+            let _ = store.delete(SECRET_GOOGLE_CLIENT_SECRET);
+        } else {
+            store
+                .put(
+                    SECRET_GOOGLE_CLIENT_SECRET,
+                    &SecretRecord::Password {
+                        password: Secret::new(trimmed.as_bytes().to_vec()),
+                    },
+                )
+                .map_err(|e| format!("could not save Google client secret to keyring: {e}"))?;
+        }
+    }
+
+    hydrate_oauth_cache(conn);
+    Ok(get_oauth_config(conn))
+}
+
+pub fn microsoft_graph_enabled(conn: &Connection) -> bool {
+    kv_get(conn, KV_MICROSOFT_GRAPH_ENABLED)
+        .as_deref()
+        .map(|s| matches!(s, "1" | "true" | "yes"))
+        .unwrap_or(false)
+}
+
+/// Resolve the full `lm_oauth::Provider` (including optional Google Desktop
+/// `client_secret`, Microsoft Entra `tenant_id`, and Microsoft Graph scopes)
+/// using precedence: saved `app_kv`/cached config → runtime env → compile-time env.
+pub fn resolve_provider(conn: Option<&Connection>, kind: Kind) -> Option<lm_oauth::Provider> {
+    let saved_id = match conn {
+        Some(c) => kv_get(
+            c,
+            match kind {
+                Kind::Google => KV_GOOGLE_CLIENT_ID,
+                Kind::Microsoft => KV_MICROSOFT_CLIENT_ID,
+            },
+        ),
+        None => oauth_cache().read().ok().and_then(|g| match kind {
+            Kind::Google => g.google_client_id.clone(),
+            Kind::Microsoft => g.microsoft_client_id.clone(),
+        }),
+    };
+    let id = saved_id
+        .or_else(|| client_id(kind))
+        .or_else(|| build_client_id(kind))?;
+
+    match kind {
+        Kind::Google => {
+            let secret = google_secret_from_keyring().or_else(|| {
+                env_non_empty(&[
+                    "LM_MAIL_OAUTH_CLIENT_SECRET_GOOGLE",
+                    "AMALGATIVE_OAUTH_CLIENT_SECRET_GOOGLE",
+                ])
+            });
+            Some(kind.provider_with_options(id, secret, None, false))
+        }
+        Kind::Microsoft => {
+            let tenant = match conn {
+                Some(c) => kv_get(c, KV_MICROSOFT_TENANT_ID),
+                None => oauth_cache()
+                    .read()
+                    .ok()
+                    .and_then(|g| g.microsoft_tenant_id.clone()),
+            }
+            .or_else(|| env_non_empty(&["LM_MAIL_OAUTH_TENANT_ID_MICROSOFT"]));
+            let graph = match conn {
+                Some(c) => microsoft_graph_enabled(c),
+                None => oauth_cache()
+                    .read()
+                    .map(|g| g.microsoft_graph_enabled)
+                    .unwrap_or(false),
+            };
+            Some(kind.provider_with_options(id, None, tenant.as_deref(), graph))
+        }
+    }
+}
+
+/// Read the runtime-configured OAuth client ID from env (kept pure & test-friendly).
+/// Precedence in [`resolve_provider`] adds saved `app_kv` and compile-time env.
+pub fn client_id(kind: Kind) -> Option<String> {
+    let keys: &[&str] = match kind {
+        Kind::Google => &[
+            "LM_MAIL_OAUTH_CLIENT_ID_GOOGLE",
+            "AMALGATIVE_OAUTH_CLIENT_ID_GOOGLE",
+        ],
+        Kind::Microsoft => &[
+            "LM_MAIL_OAUTH_CLIENT_ID_MICROSOFT",
+            "AMALGATIVE_OAUTH_CLIENT_ID_MICROSOFT",
+        ],
+    };
+    env_non_empty(keys)
+}
+
+/// How long to wait for the user to finish in the browser.
+const CONSENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
 
 /// Open a URL in the user's browser.
 ///
@@ -159,17 +461,31 @@ fn flow(
             ),
         };
     };
-    let Some(id) = client_id(kind) else {
+    let resolved = writer
+        .write_blocking(move |conn| Ok(resolve_provider(Some(conn), kind)))
+        .ok()
+        .flatten();
+    let Some(provider) = resolved else {
         // ⚠ Refused BEFORE a browser opens. Sending the user through a consent
         // screen that can only end in `invalid_client` wastes their time and
         // teaches them to distrust the error at the end.
+        let detail = match kind {
+            Kind::Google => {
+                "No Google OAuth client id is configured yet. Either switch to \
+                 \"Google App Password\" (works immediately with 2-Step Verification), \
+                 or add your Google Desktop OAuth client id and secret in \
+                 Settings → Accounts → OAuth."
+            }
+            Kind::Microsoft => {
+                "No Microsoft OAuth client id is configured yet. Add your Entra ID \
+                 public client id (and optional tenant id) in Settings → Accounts → OAuth \
+                 to sign in with Exchange / Microsoft 365 Modern Auth."
+            }
+        };
         return SetupOutcome::Failed {
-            detail: "This build has no OAuth client id registered for that provider, \
-                     so sign-in cannot start."
-                .into(),
+            detail: detail.into(),
         };
     };
-    let provider = kind.provider(id);
 
     // ⚠ The listener FIRST: its ephemeral port is part of the redirect URI, and
     // the URI has to be in the authorize URL the browser is sent to.

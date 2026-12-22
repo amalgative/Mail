@@ -60,6 +60,10 @@ pub struct Provider {
     pub token_url: String,
     /// ⚠ Public by design and not a secret — see the module docs.
     pub client_id: String,
+    /// Optional OAuth client secret (required by Google Installed/Desktop OAuth
+    /// apps during token exchange and refresh even alongside PKCE). Never logged
+    /// or hard-coded; supplied from `lm-secrets` or runtime env.
+    pub client_secret: Option<String>,
     pub scopes: Vec<String>,
 }
 
@@ -197,13 +201,16 @@ impl Attempt {
         code: &str,
         now: i64,
     ) -> Result<Exchanged, OauthError> {
-        let form = [
+        let mut form = vec![
             ("grant_type", "authorization_code"),
             ("code", code),
             ("client_id", p.client_id.as_str()),
             ("redirect_uri", self.redirect_uri.as_str()),
             ("code_verifier", self.verifier.as_str()),
         ];
+        if let Some(secret) = p.client_secret.as_deref().filter(|s| !s.is_empty()) {
+            form.push(("client_secret", secret));
+        }
         let r: TokenResponse = http.post_form_json(&p.token_url, &form).map_err(map_http)?;
         // ⚠ Read the identity BEFORE the response is consumed into a record —
         // `into_record` takes `self`, and the `id_token` goes with it.
@@ -259,11 +266,14 @@ pub fn refresh(
     let token = std::str::from_utf8(current.expose())
         .map_err(|_| OauthError::Malformed("a UTF-8 refresh token"))?
         .to_string();
-    let form = [
+    let mut form = vec![
         ("grant_type", "refresh_token"),
         ("refresh_token", token.as_str()),
         ("client_id", p.client_id.as_str()),
     ];
+    if let Some(secret) = p.client_secret.as_deref().filter(|s| !s.is_empty()) {
+        form.push(("client_secret", secret));
+    }
     let r: TokenResponse = http.post_form_json(&p.token_url, &form).map_err(map_http)?;
     r.into_record(now, Some(token))
 }
@@ -471,6 +481,7 @@ mod tests {
             authorize_url: "https://accounts.example.test/o/oauth2/v2/auth".into(),
             token_url: "https://oauth2.example.test/token".into(),
             client_id: "client-123.apps".into(),
+            client_secret: None,
             scopes: vec!["https://mail.example.test/".into(), "offline".into()],
         }
     }

@@ -1134,6 +1134,87 @@ impl HttpClient {
         self.json_request(reqwest::Method::POST, url, headers, Some(json_body))
     }
 
+    /// Execute a policy-checked HTTP PUT with a JSON body expecting a JSON response.
+    pub fn put_json(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        json_body: &str,
+    ) -> Result<JsonResponse, HttpError> {
+        self.json_request(reqwest::Method::PUT, url, headers, Some(json_body))
+    }
+
+    /// Execute a policy-checked HTTP PUT with raw binary bytes (used for chunked
+    /// uploads and direct file uploads to Amalgative Server). Redirects are refused.
+    pub fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        content_type: &str,
+        bytes: &[u8],
+    ) -> Result<JsonResponse, HttpError> {
+        self.bytes_request(reqwest::Method::PUT, url, headers, content_type, bytes)
+    }
+
+    /// Execute a policy-checked HTTP PATCH with raw binary bytes (used for
+    /// Amalgative Server resumable `/uploads/:id` chunks). Redirects are refused.
+    pub fn patch_bytes(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        content_type: &str,
+        bytes: &[u8],
+    ) -> Result<JsonResponse, HttpError> {
+        self.bytes_request(reqwest::Method::PATCH, url, headers, content_type, bytes)
+    }
+
+    fn bytes_request(
+        &self,
+        method: reqwest::Method,
+        url: &str,
+        headers: &[(&str, &str)],
+        content_type: &str,
+        bytes: &[u8],
+    ) -> Result<JsonResponse, HttpError> {
+        self.policy.check(url).map_err(HttpError::Denied)?;
+
+        let mut req = self
+            .inner
+            .request(method, url)
+            .header(reqwest::header::CONTENT_TYPE, content_type);
+        for (name, value) in headers {
+            req = req.header(*name, *value);
+        }
+        let resp = req
+            .body(bytes.to_vec())
+            .send()
+            .map_err(|e| HttpError::Transport(e.to_string()))?;
+        let status = resp.status().as_u16();
+        let retry_after = resp
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_owned());
+        let resp_ct = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_owned());
+
+        let mut buf = Vec::new();
+        std::io::Read::take(resp, MAX_JSON_BODY)
+            .read_to_end(&mut buf)
+            .map_err(|e| HttpError::Transport(e.to_string()))?;
+        let body = String::from_utf8_lossy(&buf).into_owned();
+
+        Ok(JsonResponse {
+            status,
+            retry_after,
+            content_type: resp_ct,
+            body,
+        })
+    }
+
     fn json_request(
         &self,
         method: reqwest::Method,
@@ -1181,6 +1262,67 @@ impl HttpClient {
             content_type,
             body,
         })
+    }
+
+    /// Stream an HTTP GET returning `text/event-stream`, yielding each line
+    /// (without trailing `\r`/`\n`) to `on_line`. Stops immediately if
+    /// `on_line` returns `false`.
+    pub fn get_sse_stream<F>(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        mut on_line: F,
+    ) -> Result<u16, HttpError>
+    where
+        F: FnMut(&str) -> bool,
+    {
+        self.policy.check(url).map_err(HttpError::Denied)?;
+
+        let mut req = self
+            .inner
+            .get(url)
+            .header(reqwest::header::ACCEPT, "text/event-stream");
+        for (name, value) in headers {
+            req = req.header(*name, *value);
+        }
+        let resp = req
+            .send()
+            .map_err(|e| HttpError::Transport(e.to_string()))?;
+
+        let status = resp.status().as_u16();
+        if !resp.status().is_success() {
+            let mut buf = Vec::new();
+            std::io::Read::take(resp, MAX_ERROR_BODY as u64)
+                .read_to_end(&mut buf)
+                .map_err(|e| HttpError::Transport(e.to_string()))?;
+            let body = String::from_utf8_lossy(&buf).into_owned();
+            return Err(HttpError::Status { code: status, body });
+        }
+
+        let mut reader = BufReader::new(resp);
+        let mut line_buf = Vec::new();
+        loop {
+            line_buf.clear();
+            let read = std::io::Read::take(&mut reader, (MAX_SSE_LINE + 1) as u64)
+                .read_until(b'\n', &mut line_buf)
+                .map_err(|e| HttpError::Transport(e.to_string()))?;
+            if read == 0 {
+                break;
+            }
+            if line_buf.len() > MAX_SSE_LINE {
+                return Err(HttpError::Transport(
+                    "SSE line exceeded maximum size".into(),
+                ));
+            }
+            while matches!(line_buf.last(), Some(b'\n' | b'\r')) {
+                line_buf.pop();
+            }
+            let line = String::from_utf8_lossy(&line_buf);
+            if !on_line(&line) {
+                break;
+            }
+        }
+        Ok(status)
     }
 
     /// Stream an HTTP POST returning `text/event-stream`, yielding each line
@@ -1368,5 +1510,35 @@ mod http_tests {
             .policy
             .check("http://127.0.0.1:8080/v1/chat/completions")
             .is_ok());
+
+        let err3 = client
+            .put_json("https://api.anthropic.com/v1/sync", &[], "{}")
+            .expect_err("must deny hosted PUT JSON in LocalOnly");
+        assert!(matches!(err3, HttpError::Denied(Denied::Host { .. })));
+
+        let err4 = client
+            .put_bytes(
+                "https://api.anthropic.com/v1/upload",
+                &[],
+                "application/octet-stream",
+                b"hello",
+            )
+            .expect_err("must deny hosted PUT bytes in LocalOnly");
+        assert!(matches!(err4, HttpError::Denied(Denied::Host { .. })));
+
+        let err5 = client
+            .patch_bytes(
+                "https://api.anthropic.com/v1/upload",
+                &[],
+                "application/octet-stream",
+                b"chunk",
+            )
+            .expect_err("must deny hosted PATCH bytes in LocalOnly");
+        assert!(matches!(err5, HttpError::Denied(Denied::Host { .. })));
+
+        let err6 = client
+            .get_sse_stream("https://api.anthropic.com/v1/events", &[], |_| true)
+            .expect_err("must deny hosted GET SSE in LocalOnly");
+        assert!(matches!(err6, HttpError::Denied(Denied::Host { .. })));
     }
 }

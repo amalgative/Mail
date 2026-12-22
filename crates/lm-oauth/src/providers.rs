@@ -20,14 +20,51 @@ pub enum Kind {
     Microsoft,
 }
 
+/// Validate a Microsoft Entra ID tenant identifier (`common`, `organizations`,
+/// `consumers`, a tenant GUID, or a verified domain name). Rejects any path
+/// separators, query strings, whitespace, or special characters so a tenant
+/// value can never redirect the token URL away from `login.microsoftonline.com`.
+pub fn sanitize_tenant_id(tenant_id: Option<&str>) -> String {
+    let raw = tenant_id.map(str::trim).unwrap_or("");
+    if raw.is_empty() {
+        return "common".to_string();
+    }
+    let valid = raw.len() <= 128
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.');
+    if valid && !raw.starts_with('.') && !raw.ends_with('.') && !raw.contains("..") {
+        raw.to_string()
+    } else {
+        "common".to_string()
+    }
+}
+
 impl Kind {
     /// Endpoints and scopes, given a registered client id.
     pub fn provider(self, client_id: impl Into<String>) -> Provider {
+        self.provider_with_options(client_id, None, None, false)
+    }
+
+    /// Endpoints and scopes with optional Google Desktop `client_secret`,
+    /// custom Microsoft Entra `tenant_id`, and optional Microsoft Graph scopes
+    /// (for post-EWS Exchange Online Calendar, Contacts, and Mail fallback).
+    pub fn provider_with_options(
+        self,
+        client_id: impl Into<String>,
+        client_secret: Option<String>,
+        tenant_id: Option<&str>,
+        include_graph_scopes: bool,
+    ) -> Provider {
+        let client_secret = client_secret
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         match self {
             Kind::Google => Provider {
                 authorize_url: "https://accounts.google.com/o/oauth2/v2/auth".into(),
                 token_url: "https://oauth2.googleapis.com/token".into(),
                 client_id: client_id.into(),
+                client_secret,
                 // ⚠ `mail.google.com` is the full-IMAP scope. The narrower
                 // gmail.readonly scopes cannot APPEND or STORE, so an account
                 // granted one of those syncs and then silently fails every
@@ -44,15 +81,9 @@ impl Kind {
                     "email".into(),
                 ],
             },
-            Kind::Microsoft => Provider {
-                authorize_url: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
-                    .into(),
-                token_url: "https://login.microsoftonline.com/common/oauth2/v2.0/token".into(),
-                client_id: client_id.into(),
-                // ⚠ `offline_access` is what makes a refresh token appear at
-                // all; without it the account works once and then needs
-                // re-consent, with nothing saying why.
-                scopes: vec![
+            Kind::Microsoft => {
+                let tenant = sanitize_tenant_id(tenant_id);
+                let mut scopes = vec![
                     "https://outlook.office.com/IMAP.AccessAsUser.All".into(),
                     "https://outlook.office.com/SMTP.Send".into(),
                     "offline_access".into(),
@@ -62,8 +93,26 @@ impl Kind {
                     // which `crate::identity` accounts for.
                     "openid".into(),
                     "email".into(),
-                ],
-            },
+                ];
+                if include_graph_scopes {
+                    scopes.push("https://graph.microsoft.com/Mail.ReadWrite".into());
+                    scopes.push("https://graph.microsoft.com/Mail.Send".into());
+                    scopes.push("https://graph.microsoft.com/Calendars.ReadWrite".into());
+                    scopes.push("https://graph.microsoft.com/Contacts.ReadWrite".into());
+                }
+                Provider {
+                    authorize_url: format!(
+                        "https://login.microsoftonline.com/{tenant}/oauth2/v2.0/authorize"
+                    ),
+                    token_url: format!(
+                        "https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"
+                    ),
+                    client_id: client_id.into(),
+                    // Entra ID public desktop clients use PKCE without a secret.
+                    client_secret: None,
+                    scopes,
+                }
+            }
         }
     }
 }
@@ -177,5 +226,45 @@ mod tests {
             );
             assert!(p.token_url.starts_with("https://"), "{:?}", p.token_url);
         }
+    }
+
+    #[test]
+    fn google_desktop_client_secret_and_microsoft_tenant_and_graph_options() {
+        let g = Kind::Google.provider_with_options("gid", Some("gsec".into()), None, false);
+        assert_eq!(g.client_secret.as_deref(), Some("gsec"));
+        let g_blank = Kind::Google.provider_with_options("gid", Some("   ".into()), None, false);
+        assert_eq!(g_blank.client_secret, None);
+
+        let m = Kind::Microsoft.provider_with_options(
+            "mid",
+            Some("ignored".into()),
+            Some("11111111-2222-3333-4444-555555555555"),
+            true,
+        );
+        assert!(m
+            .authorize_url
+            .contains("/11111111-2222-3333-4444-555555555555/oauth2/v2.0/authorize"));
+        assert!(m
+            .token_url
+            .contains("/11111111-2222-3333-4444-555555555555/oauth2/v2.0/token"));
+        assert_eq!(m.client_secret, None);
+        assert!(m
+            .scopes
+            .iter()
+            .any(|s| s == "https://graph.microsoft.com/Calendars.ReadWrite"));
+        assert!(m
+            .scopes
+            .iter()
+            .any(|s| s == "https://graph.microsoft.com/Mail.ReadWrite"));
+
+        let evil = Kind::Microsoft.provider_with_options(
+            "mid",
+            None,
+            Some("evil.test/attacker?x="),
+            false,
+        );
+        assert!(evil
+            .authorize_url
+            .starts_with("https://login.microsoftonline.com/common/oauth2/v2.0/authorize"));
     }
 }

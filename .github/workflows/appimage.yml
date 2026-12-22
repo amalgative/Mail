@@ -58,6 +58,8 @@ jobs:
             -v "$HOME/.cargo/registry:/root/.cargo/registry" \
             -v "$HOME/.cargo/git:/root/.cargo/git" \
             -e GITHUB_ACTIONS="$GITHUB_ACTIONS" \
+            -e LM_MAIL_OAUTH_CLIENT_ID_GOOGLE="${{ secrets.LM_MAIL_OAUTH_CLIENT_ID_GOOGLE }}" \
+            -e LM_MAIL_OAUTH_CLIENT_ID_MICROSOFT="${{ secrets.LM_MAIL_OAUTH_CLIENT_ID_MICROSOFT }}" \
             lm-mail/build-base:22.04 bash packaging/build-appimage.sh
           sudo chown -R "$(id -u):$(id -g)" \
             ~/.cargo target dist apps/ui-next/node_modules apps/ui-next/dist crates/lm-app/gen \

@@ -110,6 +110,10 @@ rusqlite = { workspace = true }
 # adds no crate.
 tokio-util = { workspace = true }
 ts-rs = { workspace = true }
+# Already locked in Cargo.lock (via rustls/reqwest/lm-oauth); zero new third-party crates.
+ring = "0.17"
+base64 = "0.22"
+url = { workspace = true }
 
 [[bin]]
 name = "lm-mail"

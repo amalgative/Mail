@@ -10,7 +10,7 @@
 use rusqlite::{Connection, Result as SqlResult};
 
 /// One saved search, as the sidebar needs it.
-#[derive(serde::Serialize, Debug, Clone, PartialEq, ts_rs::TS)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, ts_rs::TS)]
 #[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
 #[serde(rename_all = "camelCase")]
 pub struct SmartMailbox {

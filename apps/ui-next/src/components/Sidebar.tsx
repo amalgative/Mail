@@ -186,6 +186,9 @@ interface Props {
   readonly onDeleteTag?: (tagId: string) => void;
   readonly onDropMessagesOnTag?: (ids: readonly number[], tagId: string) => void;
   readonly scheduledOpen?: boolean;
+  readonly onSelectMentions?: () => void;
+  readonly mentionsOpen?: boolean;
+  readonly mentionsCount?: number;
   readonly scheduledCount?: number;
   readonly onSelectScheduled?: () => void;
   readonly snoozedOpen?: boolean;
@@ -604,6 +607,30 @@ export function Sidebar(p: Props) {
             <span className="lbl">Scheduled</span>
             {(p.scheduledCount ?? 0) > 0 && (
               <span className="count">{p.scheduledCount}</span>
+            )}
+          </div>,
+        );
+      }
+      if (p.onSelectMentions) {
+        out.push(
+          <div
+            key="fav-mentions"
+            className="row"
+            role="button"
+            tabIndex={0}
+            aria-selected={Boolean(p.mentionsOpen)}
+            onClick={() => p.onSelectMentions!()}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                p.onSelectMentions!();
+              }
+            }}
+          >
+            <Icon name="sparkles" />
+            <span className="lbl">Mentions</span>
+            {(p.mentionsCount ?? 0) > 0 && (
+              <span className="count">{p.mentionsCount}</span>
             )}
           </div>,
         );

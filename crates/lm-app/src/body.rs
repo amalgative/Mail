@@ -85,6 +85,24 @@ pub struct MessageBody {
     pub unsubscribe_one_click: bool,
     /// Optional sender address requesting an RFC 3798 read receipt (`Disposition-Notification-To`).
     pub read_receipt_to: Option<String>,
+    /// Verified Amalgative deep-link banner extracted from `X-Amalgative-*` headers.
+    /// Populated ONLY when the header's server origin matches the user's configured
+    /// trusted Amalgative Server / Cloud URL.
+    pub amalgative_banner: Option<AmalgativeBanner>,
+}
+
+/// Verified deep-link action banner for Amalgative Server/Cloud emails.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq, ts_rs::TS)]
+#[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
+#[serde(rename_all = "camelCase")]
+pub struct AmalgativeBanner {
+    pub kind: String,
+    pub server: String,
+    pub open_uri: String,
+    pub app_name: String,
+    pub action_label: String,
+    pub resource_id: Option<String>,
+    pub verified: bool,
 }
 
 /// Metadata for one downloadable attachment in the reading pane.
@@ -554,6 +572,7 @@ pub fn render(
         unsubscribe_mailto: None,
         unsubscribe_one_click: false,
         read_receipt_to: None,
+        amalgative_banner: None,
     };
 
     let Some(msg) = read_parts(conn, message_id).map_err(|e| e.to_string())? else {
@@ -577,6 +596,8 @@ pub fn render(
             out.unsubscribe_url = u_url;
             out.unsubscribe_mailto = u_mailto;
             out.read_receipt_to = extract_read_receipt_to(&raw_bytes);
+            let trusted = crate::amalgative::trusted_server_urls(conn);
+            out.amalgative_banner = extract_amalgative_banner(&raw_bytes, &trusted);
         }
     }
 
@@ -1402,6 +1423,133 @@ pub fn get_message_summary(
     )
     .optional()
     .map_err(|e| e.to_string())
+}
+
+/// Parse a single unfolded RFC 5322 header value (case-insensitive).
+fn extract_raw_header(raw_mime: &[u8], target: &str) -> Option<String> {
+    let text = String::from_utf8_lossy(raw_mime);
+    let head = if let Some(idx) = text.find("\r\n\r\n") {
+        &text[..idx]
+    } else if let Some(idx) = text.find("\n\n") {
+        &text[..idx]
+    } else {
+        &text
+    };
+    let mut val_buf = String::new();
+    let mut in_hdr = false;
+    for line in head.lines() {
+        let line = line.trim_end_matches('\r');
+        if line.starts_with(' ') || line.starts_with('\t') {
+            if in_hdr {
+                val_buf.push(' ');
+                val_buf.push_str(line.trim());
+            }
+            continue;
+        }
+        if in_hdr {
+            break;
+        }
+        if let Some((name, val)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case(target) {
+                in_hdr = true;
+                val_buf = val.trim().to_string();
+            }
+        }
+    }
+    let trimmed = val_buf.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+fn normalized_origin(raw_url: &str) -> Option<(String, String, Option<u16>)> {
+    let parsed = url::Url::parse(raw_url.trim()).ok()?;
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let port = parsed.port_or_known_default();
+    Some((scheme, host, port))
+}
+
+const ALLOWED_AMALGATIVE_SCHEMES: &[&str] = &[
+    "amalgative",
+    "amalgative-redline",
+    "amalgative-draft",
+    "amalgative-sequence",
+];
+
+/// Validate an `amalgative*://` deep-link URI against trusted Server/Cloud origins.
+pub fn validate_amalgative_uri(uri: &str, trusted_urls: &[String]) -> Option<(String, String)> {
+    if trusted_urls.is_empty() {
+        return None;
+    }
+    let parsed = url::Url::parse(uri.trim()).ok()?;
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    if !ALLOWED_AMALGATIVE_SCHEMES.contains(&scheme.as_str()) {
+        return None;
+    }
+    let uri_server = parsed
+        .query_pairs()
+        .find(|(k, _)| k == "server")
+        .map(|(_, v)| v.into_owned())?;
+    let uri_origin = normalized_origin(&uri_server)?;
+    let matches_trusted = trusted_urls
+        .iter()
+        .filter_map(|u| normalized_origin(u))
+        .any(|orig| orig == uri_origin);
+    if !matches_trusted {
+        return None;
+    }
+    Some((scheme, uri_server))
+}
+
+/// Extract and strictly verify `X-Amalgative-*` headers into a native action banner.
+/// Returns `None` whenever the server origin is unconfigured or does not match a
+/// configured trusted Server/Cloud URL — preventing spoofed launch banners.
+pub fn extract_amalgative_banner(
+    raw_mime: &[u8],
+    trusted_urls: &[String],
+) -> Option<AmalgativeBanner> {
+    if trusted_urls.is_empty() {
+        return None;
+    }
+    let kind = extract_raw_header(raw_mime, "x-amalgative-kind")?.to_ascii_lowercase();
+    let server = extract_raw_header(raw_mime, "x-amalgative-server")?;
+    let open_uri = extract_raw_header(raw_mime, "x-amalgative-open-uri")?;
+    let resource_id = extract_raw_header(raw_mime, "x-amalgative-resource-id");
+
+    let header_origin = normalized_origin(&server)?;
+    let server_trusted = trusted_urls
+        .iter()
+        .filter_map(|u| normalized_origin(u))
+        .any(|orig| orig == header_origin);
+    if !server_trusted {
+        return None;
+    }
+    let (_scheme, uri_server) = validate_amalgative_uri(&open_uri, trusted_urls)?;
+    if normalized_origin(&uri_server)? != header_origin {
+        return None;
+    }
+
+    let (app_name, action_label) = match kind.as_str() {
+        "sign_request" => ("Amalgative Redline", "Open Signing Request"),
+        "huddle" => ("Amalgative Redline", "Open in Redline Huddle"),
+        "planroom" => ("Amalgative Redline", "Open Plan Room"),
+        "draft_space" => ("Amalgative Draft", "Open in Draft"),
+        "sequence_room" => ("Amalgative Sequence", "Open in Sequence"),
+        "mention" => ("Amalgative Suite", "Open Mention"),
+        _ => return None,
+    };
+
+    Some(AmalgativeBanner {
+        kind,
+        server,
+        open_uri,
+        app_name: app_name.into(),
+        action_label: action_label.into(),
+        resource_id,
+        verified: true,
+    })
 }
 
 /// Extract a validated email address from `Disposition-Notification-To`, if present.
@@ -2710,5 +2858,31 @@ Please confirm.\r\n";
         let plain =
             b"From: news@example.com\r\nList-Unsubscribe: <https://example.com/unsub>\r\n\r\nHi";
         assert!(!has_list_unsubscribe_one_click(plain));
+    }
+
+    #[test]
+    fn amalgative_banner_requires_matching_trusted_origin_and_allowed_scheme() {
+        let trusted = vec!["https://collab.firm.example".to_string()];
+        let valid = b"From: bot@firm.example\r\nX-Amalgative-Kind: sign_request\r\nX-Amalgative-Server: https://collab.firm.example\r\nX-Amalgative-Open-Uri: amalgative://open?server=https%3A%2F%2Fcollab.firm.example&kind=sign_request&id=sr_1\r\nX-Amalgative-Resource-Id: sr_1\r\n\r\nPlease sign";
+        let banner = extract_amalgative_banner(valid, &trusted).expect("verified banner");
+        assert_eq!(banner.kind, "sign_request");
+        assert_eq!(banner.app_name, "Amalgative Redline");
+        assert_eq!(banner.resource_id.as_deref(), Some("sr_1"));
+        assert!(banner.verified);
+
+        // No configured trusted server -> never render
+        assert!(extract_amalgative_banner(valid, &[]).is_none());
+
+        // Spoofed server -> rejected
+        let spoof = b"From: evil@attacker.test\r\nX-Amalgative-Kind: sign_request\r\nX-Amalgative-Server: https://evil.attacker.test\r\nX-Amalgative-Open-Uri: amalgative://open?server=https%3A%2F%2Fevil.attacker.test&kind=sign_request&id=sr_1\r\n\r\nPhish";
+        assert!(extract_amalgative_banner(spoof, &trusted).is_none());
+
+        // Header claims trusted server, URI points elsewhere -> rejected
+        let mismatch = b"From: evil@attacker.test\r\nX-Amalgative-Kind: huddle\r\nX-Amalgative-Server: https://collab.firm.example\r\nX-Amalgative-Open-Uri: amalgative://open?server=https%3A%2F%2Fevil.attacker.test&kind=huddle&id=h1\r\n\r\nPhish";
+        assert!(extract_amalgative_banner(mismatch, &trusted).is_none());
+
+        // Disallowed scheme -> rejected
+        let bad_scheme = b"From: bot@firm.example\r\nX-Amalgative-Kind: huddle\r\nX-Amalgative-Server: https://collab.firm.example\r\nX-Amalgative-Open-Uri: javascript://alert(1)?server=https%3A%2F%2Fcollab.firm.example\r\n\r\nBad";
+        assert!(extract_amalgative_banner(bad_scheme, &trusted).is_none());
     }
 }

@@ -17,7 +17,11 @@ import {
   aiProposeMeeting,
   aiSummariseThread,
   aiTriageMessages,
+  amalgativeMcpCallTool,
+  amalgativeMcpListTools,
   decideApproval,
+  type AmalgativeMcpCallResultDto,
+  type AmalgativeMcpToolDto,
   deleteAutomation,
   exportAuditLog,
   installAutomationTemplate,
@@ -42,7 +46,7 @@ interface Props {
   readonly onClose: () => void;
 }
 
-type Tab = "summarise" | "draft" | "extract" | "find" | "triage" | "schedule" | "automate" | "audit";
+type Tab = "summarise" | "draft" | "extract" | "find" | "triage" | "schedule" | "workspace" | "automate" | "audit";
 
 export function AssistantPanel({
   selectedMessageId,
@@ -78,6 +82,11 @@ export function AssistantPanel({
   const [expandedAuditId, setExpandedAuditId] = useState<number | null>(null);
   const [exportedAudit, setExportedAudit] = useState<string | null>(null);
 
+  const [mcpTools, setMcpTools] = useState<readonly AmalgativeMcpToolDto[]>([]);
+  const [selectedMcpTool, setSelectedMcpTool] = useState("");
+  const [mcpArgsJson, setMcpArgsJson] = useState("{}");
+  const [mcpResult, setMcpResult] = useState<AmalgativeMcpCallResultDto | null>(null);
+
   const refreshAutomationState = useCallback(async () => {
     const [tpls, autos, rns, aprs] = await Promise.all([
       loadAutomationTemplates(),
@@ -103,6 +112,14 @@ export function AssistantPanel({
   useEffect(() => {
     if (tab === "automate") void refreshAutomationState();
     if (tab === "audit") void refreshAudit();
+    if (tab === "workspace") {
+      void amalgativeMcpListTools()
+        .then((list) => {
+          setMcpTools(list);
+          if (list.length > 0 && !selectedMcpTool) setSelectedMcpTool(list[0]!.name);
+        })
+        .catch((e) => setError(String(e)));
+    }
   }, [tab, refreshAutomationState, refreshAudit]);
 
   const provenanceModel =
@@ -272,6 +289,7 @@ export function AssistantPanel({
             ["find", "Find"],
             ["triage", "Triage"],
             ["schedule", "Schedule"],
+            ["workspace", "Workspace"],
             ["automate", "Automate"],
             ["audit", "Audit"],
           ] as const
@@ -669,6 +687,96 @@ export function AssistantPanel({
               </div>
             )}
           </>
+        )}
+
+        {tab === "workspace" && (
+          <div className="asst-card">
+            <p className="asst-sub">
+              Live tools from your connected Amalgative Server (<code>POST /mcp</code>). Write actions require explicit approval.
+            </p>
+            {mcpTools.length === 0 ? (
+              <p className="asst-sub">
+                No tools loaded. Enable Remote MCP Bridge in Settings → Amalgative and connect your server.
+              </p>
+            ) : (
+              <>
+                <select
+                  value={selectedMcpTool}
+                  onChange={(e) => {
+                    setSelectedMcpTool(e.target.value);
+                    setMcpResult(null);
+                  }}
+                >
+                  {mcpTools.map((t) => (
+                    <option key={t.name} value={t.name}>
+                      {t.name}{t.requiresApproval ? " (approval)" : ""}
+                    </option>
+                  ))}
+                </select>
+                <textarea
+                  rows={3}
+                  className="cal-nl-input"
+                  value={mcpArgsJson}
+                  onChange={(e) => setMcpArgsJson(e.target.value)}
+                  placeholder='{"roomId": "..."}'
+                />
+                <button
+                  type="button"
+                  className="btn primary"
+                  disabled={busy || !selectedMcpTool}
+                  onClick={() => {
+                    setBusy(true);
+                    setError(null);
+                    void amalgativeMcpCallTool(selectedMcpTool, mcpArgsJson, false)
+                      .then((res) => setMcpResult(res))
+                      .catch((e) => setError(String(e)))
+                      .finally(() => setBusy(false));
+                  }}
+                >
+                  {busy ? "Calling…" : "Run Tool"}
+                </button>
+              </>
+            )}
+            {mcpResult?.requiresApproval && (
+              <div className="imip-warn">
+                <p>{mcpResult.summary}</p>
+                <div className="approval-actions">
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={() => {
+                      setBusy(true);
+                      void amalgativeMcpCallTool(selectedMcpTool, mcpArgsJson, true)
+                        .then((res) => setMcpResult(res))
+                        .catch((e) => setError(String(e)))
+                        .finally(() => setBusy(false));
+                    }}
+                  >
+                    Approve &amp; Execute
+                  </button>
+                  <button type="button" className="btn" onClick={() => setMcpResult(null)}>
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+            {mcpResult?.error && <p className="imip-warn">{mcpResult.error}</p>}
+            {mcpResult?.outputJson && (
+              <>
+                <pre className="approval-pre">{mcpResult.outputJson}</pre>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    setIntent((prev) => `${prev ? `${prev}\n` : ""}Context from ${selectedMcpTool}: ${mcpResult.outputJson!.slice(0, 600)}`);
+                    setTab("draft");
+                  }}
+                >
+                  Use in Draft Reply
+                </button>
+              </>
+            )}
+          </div>
         )}
 
         {tab === "audit" && (

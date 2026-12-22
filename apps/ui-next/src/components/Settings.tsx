@@ -81,13 +81,16 @@ import {
   syncCaldavSource,
   syncCarddavSource,
   deleteDavSource,
+  getOAuthProviderConfig,
   listDavSources,
   loadCryptoStatus,
   saveDavSource,
+  saveOAuthProviderConfig,
   syncDavSourceNow,
   type CryptoStatusDto,
   type DavSourceDto,
   type AiSettingsDraft,
+  type OAuthProviderConfigDto,
 } from "../lib/store";
 import type { DesktopIntegrationStatusDto } from "../ipc/DesktopIntegrationStatusDto";
 import type { UpdateCheckResultDto } from "../ipc/UpdateCheckResultDto";
@@ -98,6 +101,7 @@ import type { ProviderProfileDto } from "../ipc/ProviderProfileDto";
 import type { Rule } from "../ipc/Rule";
 import type { UsageSummary } from "../ipc/UsageSummary";
 import { Accounts } from "./Accounts";
+import { AmalgativeSettingsTab } from "./AmalgativeSettingsTab";
 import { Icon, type IconName } from "./Icon";
 
 interface Props {
@@ -120,6 +124,7 @@ interface Props {
   readonly onSetAiEnabled: (on: boolean) => void;
   readonly onSettingsRestored?: () => void;
   readonly onShowAvatarsChange?: (on: boolean) => void;
+  readonly onAmalgativeConnectionChanged?: (connected: boolean) => void;
 }
 
 export type SettingsTab =
@@ -128,6 +133,7 @@ export type SettingsTab =
   | "composing"
   | "rules"
   | "ai"
+  | "amalgative"
   | "data"
   | "updates";
 
@@ -141,6 +147,7 @@ const NAV_ITEMS: readonly {
   { id: "composing", label: "Composing", icon: "compose" },
   { id: "rules", label: "Rules", icon: "flag" },
   { id: "ai", label: "AI & MCP", icon: "sparkles" },
+  { id: "amalgative", label: "Amalgative", icon: "link" },
   { id: "data", label: "Import", icon: "archive" },
   { id: "updates", label: "Updates", icon: "download" },
 ];
@@ -175,7 +182,30 @@ export function Settings({
   onSetAiEnabled,
   onSettingsRestored,
   onShowAvatarsChange,
+  onAmalgativeConnectionChanged,
 }: Props) {
+  const [oauthCfg, setOauthCfg] = useState<OAuthProviderConfigDto | null>(null);
+  const [oauthGId, setOauthGId] = useState("");
+  const [oauthGSecret, setOauthGSecret] = useState("");
+  const [oauthMId, setOauthMId] = useState("");
+  const [oauthMTenant, setOauthMTenant] = useState("common");
+  const [oauthMGraph, setOauthMGraph] = useState(false);
+  const [oauthStatus, setOauthStatus] = useState("");
+
+  useEffect(() => {
+    let live = true;
+    void getOAuthProviderConfig().then((cfg) => {
+      if (!live || !cfg) return;
+      setOauthCfg(cfg);
+      setOauthGId(cfg.googleClientId);
+      setOauthMId(cfg.microsoftClientId);
+      setOauthMTenant(cfg.microsoftTenantId || "common");
+      setOauthMGraph(cfg.microsoftGraphEnabled);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
   const sheet = useRef<HTMLDivElement | null>(null);
   const returnTo = useRef<Element | null>(null);
   const [tab, setTab] = useState<SettingsTab>(initialTab);
@@ -846,17 +876,107 @@ export function Settings({
           )}
 
           {tab === "accounts" && (
-            /* ⚠⚠ 03 §11's Accounts pane lives HERE rather than only in a menu,
-               for the same reason Settings itself does: `View ▸ Show Menu Bar` can
-               hide the menu surface, and an account you cannot reach is one you
-               cannot pause when it is the thing going wrong. */
             <div className="settings-accounts-wrap">
               <Accounts
                 accounts={accounts}
                 onChanged={onAccountsChanged}
                 onReconsent={onReconsent}
+                microsoftGraphEnabled={oauthMGraph}
               />
+
+              <h3 className="prefs-subhead">OAuth &amp; Exchange (Modern Auth)</h3>
+              <p className="prefs-note">
+                Configure Google Desktop OAuth (or use an instant Google App Password when adding an account)
+                and Microsoft Entra ID for Exchange Online / Microsoft 365 (post-EWS replacement).
+                Client secrets are stored exclusively in your OS keyring.
+              </p>
+              <div className="prefs-form">
+                <label className="prefs-label" htmlFor="set-g-cid">Google Client ID:</label>
+                <div className="prefs-control">
+                  <input
+                    id="set-g-cid"
+                    type="text"
+                    value={oauthGId}
+                    placeholder="123456-abc.apps.googleusercontent.com"
+                    onChange={(e) => setOauthGId(e.target.value)}
+                  />
+                </div>
+                <label className="prefs-label" htmlFor="set-g-sec">Google Client Secret:</label>
+                <div className="prefs-control">
+                  <input
+                    id="set-g-sec"
+                    type="password"
+                    value={oauthGSecret}
+                    placeholder={oauthCfg?.hasGoogleClientSecret ? "Saved in keyring (enter to replace)" : "GOCSPX-…"}
+                    onChange={(e) => setOauthGSecret(e.target.value)}
+                  />
+                </div>
+                <label className="prefs-label" htmlFor="set-m-cid">Entra Client ID:</label>
+                <div className="prefs-control">
+                  <input
+                    id="set-m-cid"
+                    type="text"
+                    value={oauthMId}
+                    placeholder="Microsoft Entra public client GUID"
+                    onChange={(e) => setOauthMId(e.target.value)}
+                  />
+                </div>
+                <label className="prefs-label" htmlFor="set-m-tid">Entra Tenant ID:</label>
+                <div className="prefs-control">
+                  <input
+                    id="set-m-tid"
+                    type="text"
+                    value={oauthMTenant}
+                    placeholder="common or org tenant GUID"
+                    onChange={(e) => setOauthMTenant(e.target.value)}
+                  />
+                </div>
+                <span className="prefs-label">Microsoft Graph:</span>
+                <div className="prefs-control">
+                  <label className="prefs-check">
+                    <input
+                      type="checkbox"
+                      checked={oauthMGraph}
+                      onChange={(e) => setOauthMGraph(e.target.checked)}
+                    />
+                    Enable Graph Calendar, Contacts &amp; Mail fallback (replaces retired EWS)
+                  </label>
+                </div>
+                <span className="prefs-label" />
+                <div className="prefs-control am-inline">
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={() => {
+                      setOauthStatus("");
+                      void saveOAuthProviderConfig({
+                        googleClientId: oauthGId.trim(),
+                        googleClientSecret: oauthGSecret.trim() ? oauthGSecret.trim() : null,
+                        microsoftClientId: oauthMId.trim(),
+                        microsoftTenantId: oauthMTenant.trim() || "common",
+                        microsoftGraphEnabled: oauthMGraph,
+                      })
+                        .then((saved) => {
+                          setOauthCfg(saved);
+                          setOauthGSecret("");
+                          setOauthStatus("OAuth settings saved.");
+                        })
+                        .catch((e) => setOauthStatus(`Error: ${String(e)}`));
+                    }}
+                  >
+                    Save OAuth Config
+                  </button>
+                  {oauthStatus && <span className="shint">{oauthStatus}</span>}
+                </div>
+              </div>
             </div>
+          )}
+
+          {tab === "amalgative" && (
+            <AmalgativeSettingsTab
+              onSettingsRestored={onSettingsRestored}
+              onConnectionChanged={onAmalgativeConnectionChanged}
+            />
           )}
 
           {tab === "composing" && (

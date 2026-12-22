@@ -396,6 +396,7 @@ export async function loadBody(
       unsubscribeMailto: null,
       unsubscribeOneClick: false,
       readReceiptTo: null,
+      amalgativeBanner: null,
     } as MessageBody;
   }
 }
@@ -1606,4 +1607,348 @@ export async function removeSavedDraft(draftId: number): Promise<void> {
   const invoke = invoker();
   if (!invoke) return;
   await invoke("delete_draft", { draftId });
+}
+
+// ── OAuth Provider Config & Microsoft Graph (Exchange / M365) ────────────────
+
+export type OAuthProviderConfigDto = {
+  googleClientId: string;
+  hasGoogleClientSecret: boolean;
+  microsoftClientId: string;
+  microsoftTenantId: string;
+  microsoftGraphEnabled: boolean;
+  googleConfiguredVia: string;
+  microsoftConfiguredVia: string;
+};
+
+export type OAuthProviderConfigInput = {
+  googleClientId: string;
+  googleClientSecret: string | null;
+  microsoftClientId: string;
+  microsoftTenantId: string;
+  microsoftGraphEnabled: boolean;
+};
+
+export type GraphSyncResultDto = {
+  accountId: number;
+  eventsSynced: number;
+  contactsSynced: number;
+  inboxChecked: boolean;
+  inboxMessagesSeen: number;
+  detail: string;
+};
+
+export async function getOAuthProviderConfig(): Promise<OAuthProviderConfigDto | null> {
+  const invoke = invoker();
+  if (!invoke) return null;
+  try {
+    return (await invoke("get_oauth_provider_config")) as OAuthProviderConfigDto;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveOAuthProviderConfig(input: OAuthProviderConfigInput): Promise<OAuthProviderConfigDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("save_oauth_provider_config", { input })) as OAuthProviderConfigDto;
+}
+
+export async function syncMicrosoftGraphAccount(accountId: number): Promise<GraphSyncResultDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("sync_microsoft_graph_account", { accountId })) as GraphSyncResultDto;
+}
+
+// ── Amalgative Server (OSS) & Amalgative Cloud Integration ───────────────────
+
+export type AmalgativeConfigDto = {
+  serverUrl: string;
+  cloudUrl: string;
+  identity: string;
+  orgId: string;
+  displayName: string;
+  hasToken: boolean;
+  hasSyncPassphrase: boolean;
+  caldavEnabled: boolean;
+  carddavEnabled: boolean;
+  mcpEnabled: boolean;
+  mentionsSseEnabled: boolean;
+  e2eeSyncEnabled: boolean;
+  lastSyncAt: number | null;
+  lastSyncRev: number;
+  connected: boolean;
+};
+
+export type AmalgativeConfigInput = {
+  serverUrl: string;
+  cloudUrl: string;
+  sessionToken: string | null;
+  caldavEnabled: boolean;
+  carddavEnabled: boolean;
+  mcpEnabled: boolean;
+  mentionsSseEnabled: boolean;
+  e2eeSyncEnabled: boolean;
+};
+
+export type AmalgativeConnectionTestDto = {
+  ok: boolean;
+  serverOk: boolean;
+  cloudOk: boolean;
+  identity: string;
+  orgId: string;
+  planTier: string;
+  detail: string;
+};
+
+export type AmalgativeSpaceDto = { id: string; name: string; role: string };
+export type AmalgativeDestinationsDto = {
+  identity: string;
+  planrooms: readonly AmalgativeSpaceDto[];
+  draftSpaces: readonly AmalgativeSpaceDto[];
+};
+
+export type AmalgativeOffloadResultDto = {
+  shareId: string;
+  filename: string;
+  sizeBytes: number;
+  sha256: string;
+  downloadUrl: string;
+  openUrl: string;
+  expiresAt: number | null;
+};
+
+export type AmalgativeSaveResultDto = {
+  ok: boolean;
+  label: string;
+  openUrl: string | null;
+};
+
+export type AmalgativeMcpToolDto = {
+  name: string;
+  description: string;
+  requiresApproval: boolean;
+};
+
+export type AmalgativeMcpCallResultDto = {
+  requiresApproval: boolean;
+  summary: string;
+  outputJson: string | null;
+  error: string | null;
+};
+
+export type AmalgativeProjectDto = { id: string; name: string };
+export type AmalgativeFiledThreadDto = {
+  id: number;
+  messageId: number | null;
+  threadId: number | null;
+  projectId: string;
+  projectName: string;
+  resourceId: string;
+  mode: string;
+  filedAt: number;
+};
+
+export type AmalgativeMentionDto = {
+  id: string;
+  projectId: string | null;
+  resourceKind: string | null;
+  resourceId: string | null;
+  actor: string;
+  excerpt: string;
+  openUri: string | null;
+  webOpenUrl: string | null;
+  createdAt: number;
+  readAt: number | null;
+};
+
+export type AmalgativeConfigSyncResultDto = {
+  ok: boolean;
+  revision: number;
+  updatedAt: number;
+  uiPrefsJson: string | null;
+  rulesMerged: number;
+  smartMailboxesMerged: number;
+  detail: string;
+};
+
+export async function openAmalgativeUri(uri: string): Promise<void> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  await invoke("open_amalgative_uri", { uri });
+}
+
+export async function amalgativeGetConfig(): Promise<AmalgativeConfigDto | null> {
+  const invoke = invoker();
+  if (!invoke) return null;
+  try {
+    return (await invoke("amalgative_get_config")) as AmalgativeConfigDto;
+  } catch {
+    return null;
+  }
+}
+
+export async function amalgativeSaveConfig(input: AmalgativeConfigInput): Promise<AmalgativeConfigDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("amalgative_save_config", { input })) as AmalgativeConfigDto;
+}
+
+export async function amalgativeDisconnect(): Promise<AmalgativeConfigDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("amalgative_disconnect")) as AmalgativeConfigDto;
+}
+
+export async function amalgativeAuthStartEmail(serverUrl: string, email: string): Promise<string> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return String(await invoke("amalgative_auth_start_email", { serverUrl, email }));
+}
+
+export async function amalgativeAuthVerifyEmail(
+  serverUrl: string,
+  email: string,
+  code: string,
+): Promise<AmalgativeConfigDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("amalgative_auth_verify_email", { serverUrl, email, code })) as AmalgativeConfigDto;
+}
+
+export async function amalgativeTestConnection(): Promise<AmalgativeConnectionTestDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("amalgative_test_connection")) as AmalgativeConnectionTestDto;
+}
+
+export async function amalgativeListDestinations(): Promise<AmalgativeDestinationsDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("amalgative_list_destinations")) as AmalgativeDestinationsDto;
+}
+
+export async function amalgativeOffloadAttachment(opts: {
+  filePath?: string | null;
+  filename?: string | null;
+  contentType?: string | null;
+  contentBase64?: string | null;
+  targetKind: string;
+  targetId: string;
+}): Promise<AmalgativeOffloadResultDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("amalgative_offload_attachment", {
+    filePath: opts.filePath ?? null,
+    filename: opts.filename ?? null,
+    contentType: opts.contentType ?? null,
+    contentBase64: opts.contentBase64 ?? null,
+    targetKind: opts.targetKind,
+    targetId: opts.targetId,
+  })) as AmalgativeOffloadResultDto;
+}
+
+export async function amalgativeSaveAttachment(
+  messageId: number,
+  partId: number,
+  targetKind: string,
+  targetId: string,
+  signingTitle: string | null,
+  signerEmails: readonly string[],
+): Promise<AmalgativeSaveResultDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("amalgative_save_attachment", {
+    messageId,
+    partId,
+    targetKind,
+    targetId,
+    signingTitle,
+    signerEmails,
+  })) as AmalgativeSaveResultDto;
+}
+
+export async function amalgativeMcpListTools(): Promise<readonly AmalgativeMcpToolDto[]> {
+  const invoke = invoker();
+  if (!invoke) return [];
+  return (await invoke("amalgative_mcp_list_tools")) as AmalgativeMcpToolDto[];
+}
+
+export async function amalgativeMcpCallTool(
+  toolName: string,
+  argumentsJson: string,
+  approved: boolean,
+): Promise<AmalgativeMcpCallResultDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("amalgative_mcp_call_tool", { toolName, argumentsJson, approved })) as AmalgativeMcpCallResultDto;
+}
+
+export async function amalgativeListCloudProjects(): Promise<readonly AmalgativeProjectDto[]> {
+  const invoke = invoker();
+  if (!invoke) return [];
+  return (await invoke("amalgative_list_cloud_projects")) as AmalgativeProjectDto[];
+}
+
+export async function amalgativeFileToProject(
+  messageId: number,
+  projectId: string,
+  projectName: string,
+  mode: "link" | "snapshot",
+): Promise<AmalgativeFiledThreadDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("amalgative_file_to_project", {
+    messageId,
+    projectId,
+    projectName,
+    mode,
+  })) as AmalgativeFiledThreadDto;
+}
+
+export async function amalgativeListFiledForMessage(
+  messageId: number,
+  threadId: number | null,
+): Promise<readonly AmalgativeFiledThreadDto[]> {
+  const invoke = invoker();
+  if (!invoke) return [];
+  try {
+    return (await invoke("amalgative_list_filed_for_message", { messageId, threadId })) as AmalgativeFiledThreadDto[];
+  } catch {
+    return [];
+  }
+}
+
+export async function amalgativeSetSyncPassphrase(passphrase: string): Promise<void> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  await invoke("amalgative_set_sync_passphrase", { passphrase });
+}
+
+export async function amalgativeConfigSyncPush(uiPrefsJson: string): Promise<AmalgativeConfigSyncResultDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("amalgative_config_sync_push", { uiPrefsJson })) as AmalgativeConfigSyncResultDto;
+}
+
+export async function amalgativeConfigSyncPull(): Promise<AmalgativeConfigSyncResultDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("amalgative_config_sync_pull")) as AmalgativeConfigSyncResultDto;
+}
+
+export async function amalgativeListMentions(unreadOnly: boolean): Promise<readonly AmalgativeMentionDto[]> {
+  const invoke = invoker();
+  if (!invoke) return [];
+  try {
+    return (await invoke("amalgative_list_mentions", { unreadOnly })) as AmalgativeMentionDto[];
+  } catch {
+    return [];
+  }
+}
+
+export async function amalgativeMarkMentionRead(id: string): Promise<void> {
+  const invoke = invoker();
+  if (!invoke) return;
+  await invoke("amalgative_mark_mention_read", { id });
 }

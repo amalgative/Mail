@@ -214,6 +214,13 @@ const MIGRATIONS: &[Migration] = &[
         // ⚠ Purely additive: dav_sources table and source_id links on calendars/address_books.
         destructive: false,
     },
+    Migration {
+        version: 19,
+        name: "0019_amalgative_and_kv",
+        sql: include_str!("../migrations/0019_amalgative_and_kv.sql"),
+        // ⚠ Purely additive: app_kv, amalgative_mentions, amalgative_filed_threads.
+        destructive: false,
+    },
 ];
 
 /// The schema version this build expects.
@@ -1699,7 +1706,13 @@ mod tests {
          DROP TABLE IF EXISTS provider_profiles;
          DROP INDEX IF EXISTS idx_message_snoozes_until;
          DROP TABLE IF EXISTS message_snoozes;
-         DROP TABLE IF EXISTS dav_sources;";
+         DROP TABLE IF EXISTS dav_sources;
+         DROP INDEX IF EXISTS idx_amalgative_filed_thread;
+         DROP INDEX IF EXISTS idx_amalgative_filed_msg;
+         DROP TABLE IF EXISTS amalgative_filed_threads;
+         DROP INDEX IF EXISTS idx_amalgative_mentions_created;
+         DROP TABLE IF EXISTS amalgative_mentions;
+         DROP TABLE IF EXISTS app_kv;";
 
     const UNDO_AFTER_0004: &str = "DROP INDEX IF EXISTS idx_message_refs_ref;
          DROP TABLE IF EXISTS message_refs;
@@ -2244,7 +2257,10 @@ mod tests {
                      DROP TABLE IF EXISTS automations;
                      ALTER TABLE calendars DROP COLUMN source_id;
                      ALTER TABLE address_books DROP COLUMN source_id;
-                     DROP TABLE IF EXISTS dav_sources;",
+                     DROP TABLE IF EXISTS dav_sources;
+                     DROP TABLE IF EXISTS amalgative_filed_threads;
+                     DROP TABLE IF EXISTS amalgative_mentions;
+                     DROP TABLE IF EXISTS app_kv;",
                 )
                 .unwrap();
             s.conn().pragma_update(None, "user_version", 15).unwrap();
@@ -2279,7 +2295,10 @@ mod tests {
                      DROP TABLE IF EXISTS message_snoozes;
                      ALTER TABLE calendars DROP COLUMN source_id;
                      ALTER TABLE address_books DROP COLUMN source_id;
-                     DROP TABLE IF EXISTS dav_sources;",
+                     DROP TABLE IF EXISTS dav_sources;
+                     DROP TABLE IF EXISTS amalgative_filed_threads;
+                     DROP TABLE IF EXISTS amalgative_mentions;
+                     DROP TABLE IF EXISTS app_kv;",
                 )
                 .unwrap();
             s.conn().pragma_update(None, "user_version", 16).unwrap();
@@ -2317,6 +2336,53 @@ mod tests {
             .query_row("SELECT count(*) FROM message_snoozes", [], |r| r.get(0))
             .unwrap();
         assert_eq!(rem, 0, "ON DELETE CASCADE must remove snooze row");
+    }
+
+    #[test]
+    fn migration_0019_adds_app_kv_mentions_and_filed_threads() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("store.db");
+        {
+            let s = Store::open(&path).unwrap();
+            s.conn()
+                .execute_batch(
+                    "DROP INDEX IF EXISTS idx_amalgative_filed_thread;
+                     DROP INDEX IF EXISTS idx_amalgative_filed_msg;
+                     DROP TABLE IF EXISTS amalgative_filed_threads;
+                     DROP INDEX IF EXISTS idx_amalgative_mentions_created;
+                     DROP TABLE IF EXISTS amalgative_mentions;
+                     DROP TABLE IF EXISTS app_kv;",
+                )
+                .unwrap();
+            s.conn().pragma_update(None, "user_version", 18).unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.schema_version().unwrap(), expected_version());
+        s.conn()
+            .execute(
+                "INSERT INTO app_kv (key, value, updated_at) VALUES ('k', 'v', 100)",
+                [],
+            )
+            .unwrap();
+        let got: String = s
+            .conn()
+            .query_row("SELECT value FROM app_kv WHERE key = 'k'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(got, "v");
+        s.conn()
+            .execute(
+                "INSERT INTO amalgative_mentions (id, actor, excerpt, created_at)
+                 VALUES ('m1', 'alice@example.com', 'check this', 100)",
+                [],
+            )
+            .unwrap();
+        s.conn()
+            .execute(
+                "INSERT INTO amalgative_filed_threads (project_id, project_name, resource_id, mode, filed_at)
+                 VALUES ('p1', 'HQ', 'msg-1', 'link', 100)",
+                [],
+            )
+            .unwrap();
     }
 
     #[test]

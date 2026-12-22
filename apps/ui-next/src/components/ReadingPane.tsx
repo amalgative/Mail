@@ -7,9 +7,20 @@ import { partyLabel } from "../lib/format";
 import { FLAG_COLOURS, flagColourHex } from "../lib/flags";
 import { getReaderZoomPref, isMdnHandled, markMdnHandled, setReaderZoomPref, type MailTag } from "../lib/prefs";
 import {
+  amalgativeFileToProject,
+  amalgativeGetConfig,
+  amalgativeListCloudProjects,
+  amalgativeListDestinations,
+  amalgativeListFiledForMessage,
+  amalgativeSaveAttachment,
   decryptMessageCrypto,
+  openAmalgativeUri,
   sendReadReceipt,
   verifyMessageCrypto,
+  type AmalgativeConfigDto,
+  type AmalgativeDestinationsDto,
+  type AmalgativeFiledThreadDto,
+  type AmalgativeProjectDto,
   type CryptoDecryptResult,
   type CryptoVerifyResult,
 } from "../lib/store";
@@ -120,7 +131,31 @@ export function ReadingPane({
   const [unsubBusy, setUnsubBusy] = useState(false);
   const [unsubDone, setUnsubDone] = useState<string>("");
   const [senderPhotoUrl, setSenderPhotoUrl] = useState<string | null>(null);
+  const [amCfg, setAmCfg] = useState<AmalgativeConfigDto | null>(null);
+  const [filedThreads, setFiledThreads] = useState<readonly AmalgativeFiledThreadDto[]>([]);
+  const [fileModalOpen, setFileModalOpen] = useState(false);
+  const [cloudProjects, setCloudProjects] = useState<readonly AmalgativeProjectDto[]>([]);
+  const [fileProjId, setFileProjId] = useState("");
+  const [fileMode, setFileMode] = useState<"link" | "snapshot">("link");
+  const [fileBusy, setFileBusy] = useState(false);
+  const [saveAttPart, setSaveAttPart] = useState<{ partId: number; filename: string } | null>(null);
+  const [dests, setDests] = useState<AmalgativeDestinationsDto | null>(null);
+  const [destKind, setDestKind] = useState<"planroom" | "draft_space" | "sign_request">("planroom");
+  const [destId, setDestId] = useState("");
+  const [signEmails, setSignEmails] = useState("");
+  const [amNote, setAmNote] = useState("");
   const frameRef = useRef<HTMLIFrameElement | null>(null);
+
+  useEffect(() => {
+    if (!storeBacked) return;
+    let live = true;
+    void amalgativeGetConfig().then((c) => {
+      if (live) setAmCfg(c);
+    });
+    return () => {
+      live = false;
+    };
+  }, [storeBacked]);
 
   const activeContactId =
     selection.size === 1
@@ -154,14 +189,21 @@ export function ReadingPane({
     setUnsubBusy(false);
     setDecrypted(null);
     setDecryptErr(null);
+    setAmNote("");
+    setSaveAttPart(null);
+    setFileModalOpen(false);
     if (!storeBacked || !activeMsgId) {
       setCryptoState(null);
+      setFiledThreads([]);
       return;
     }
     let live = true;
     void verifyMessageCrypto(activeMsgId).then((res) => {
       if (!live) return;
       setCryptoState(res && res.status !== "none" ? res : null);
+    });
+    void amalgativeListFiledForMessage(activeMsgId, null).then((rows) => {
+      if (live) setFiledThreads(rows);
     });
     return () => {
       live = false;
@@ -703,7 +745,164 @@ export function ReadingPane({
               Create Rule…
             </button>
           )}
+          {amCfg?.connected && body && (
+            <button
+              type="button"
+              className="rp-act-btn"
+              onClick={() => {
+                setFileModalOpen(true);
+                setAmNote("");
+                void amalgativeListCloudProjects()
+                  .then((ps) => {
+                    setCloudProjects(ps);
+                    if (ps.length > 0 && !fileProjId) setFileProjId(ps[0]!.id);
+                  })
+                  .catch((e) => setAmNote(String(e)));
+              }}
+            >
+              File to Project
+            </button>
+          )}
+          {filedThreads.map((ft) => (
+            <span key={ft.id} className="am-filed-badge" title={`Filed (${ft.mode})`}>
+              Filed: {ft.projectName}
+            </span>
+          ))}
+          {amNote && <span className="rp-export-note">{amNote}</span>}
           {exportNote && <span className="rp-export-note">{exportNote}</span>}
+        </div>
+      )}
+
+      {body?.amalgativeBanner && body.amalgativeBanner.verified && (
+        <div className="am-action-banner" role="region" aria-label="Amalgative action">
+          <span className="am-banner-badge">Verified</span>
+          <span className="am-banner-text">
+            <strong>{body.amalgativeBanner.appName}</strong>
+            {body.amalgativeBanner.resourceId ? ` · ${body.amalgativeBanner.resourceId}` : ""}
+          </span>
+          <button
+            type="button"
+            className="btn primary"
+            onClick={() => {
+              void openAmalgativeUri(body.amalgativeBanner!.openUri).catch((e) =>
+                setAmNote(String(e)),
+              );
+            }}
+          >
+            {body.amalgativeBanner.actionLabel}
+          </button>
+        </div>
+      )}
+
+      {fileModalOpen && body && (
+        <div className="am-inline-panel" role="dialog" aria-label="File email to Cloud Project Hub">
+          <div className="am-inline-panel-row">
+            <strong>File to Project Hub</strong>
+            <select value={fileProjId} onChange={(e) => setFileProjId(e.target.value)}>
+              {cloudProjects.length === 0 && <option value="">No projects found</option>}
+              {cloudProjects.map((p) => (
+                <option key={p.id} value={p.id}>{p.name}</option>
+              ))}
+            </select>
+            <select value={fileMode} onChange={(e) => setFileMode(e.target.value === "snapshot" ? "snapshot" : "link")}>
+              <option value="link">Link thread (metadata only)</option>
+              <option value="snapshot">Archive snapshot (.eml)</option>
+            </select>
+            <button
+              type="button"
+              className="btn primary"
+              disabled={fileBusy || !fileProjId}
+              onClick={() => {
+                const proj = cloudProjects.find((p) => p.id === fileProjId);
+                if (!proj) return;
+                setFileBusy(true);
+                void amalgativeFileToProject(Number(body.messageId), proj.id, proj.name, fileMode)
+                  .then((row) => {
+                    setFiledThreads((prev) => [row, ...prev]);
+                    setAmNote(`Filed to ${proj.name} (${fileMode}).`);
+                    setFileModalOpen(false);
+                  })
+                  .catch((e) => setAmNote(String(e)))
+                  .finally(() => setFileBusy(false));
+              }}
+            >
+              {fileBusy ? "Filing…" : "File"}
+            </button>
+            <button type="button" className="btn" onClick={() => setFileModalOpen(false)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {saveAttPart && body && (
+        <div className="am-inline-panel" role="dialog" aria-label="Save attachment to Amalgative Server">
+          <div className="am-inline-panel-row">
+            <strong>Send “{saveAttPart.filename}”</strong>
+            <select
+              value={destKind}
+              onChange={(e) => setDestKind(e.target.value as "planroom" | "draft_space" | "sign_request")}
+            >
+              <option value="planroom">Plan Room</option>
+              <option value="draft_space">Draft Space</option>
+              <option value="sign_request">Signing Request</option>
+            </select>
+            {destKind === "planroom" && (
+              <select value={destId} onChange={(e) => setDestId(e.target.value)}>
+                {(dests?.planrooms ?? []).length === 0 && <option value="">No plan rooms</option>}
+                {(dests?.planrooms ?? []).map((p) => (
+                  <option key={p.id} value={p.id}>{p.name}</option>
+                ))}
+              </select>
+            )}
+            {destKind === "draft_space" && (
+              <select value={destId} onChange={(e) => setDestId(e.target.value)}>
+                {(dests?.draftSpaces ?? []).length === 0 && <option value="">No draft spaces</option>}
+                {(dests?.draftSpaces ?? []).map((d) => (
+                  <option key={d.id} value={d.id}>{d.name}</option>
+                ))}
+              </select>
+            )}
+            {destKind === "sign_request" && (
+              <input
+                type="text"
+                placeholder="Signer emails (comma-separated)"
+                value={signEmails}
+                onChange={(e) => setSignEmails(e.target.value)}
+              />
+            )}
+            <button
+              type="button"
+              className="btn primary"
+              disabled={fileBusy || (destKind !== "sign_request" && !destId)}
+              onClick={() => {
+                setFileBusy(true);
+                const emails = signEmails
+                  .split(",")
+                  .map((s) => s.trim())
+                  .filter(Boolean);
+                void amalgativeSaveAttachment(
+                  Number(body.messageId),
+                  saveAttPart.partId,
+                  destKind,
+                  destId,
+                  saveAttPart.filename,
+                  emails,
+                )
+                  .then((res) => {
+                    setAmNote(res.label);
+                    setSaveAttPart(null);
+                  })
+                  .catch((e) => setAmNote(String(e)))
+                  .finally(() => setFileBusy(false));
+              }}
+            >
+              {fileBusy ? "Saving…" : "Send"}
+            </button>
+            <button type="button" className="btn" onClick={() => setSaveAttPart(null)}>
+              Cancel
+            </button>
+          </div>
         </div>
       )}
 
@@ -1076,6 +1275,31 @@ export function ReadingPane({
                     }}
                   >
                     Preview
+                  </button>
+                )}
+                {a.downloaded && amCfg?.connected && (
+                  <button
+                    type="button"
+                    className="chip-act"
+                    title="Send to Amalgative Plan Room, Draft Space, or Signing Request"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const lower = a.filename.toLowerCase();
+                      const defaultKind: "planroom" | "draft_space" | "sign_request" =
+                        lower.endsWith(".dxf") || lower.endsWith(".dwg") ? "draft_space" : "planroom";
+                      setDestKind(defaultKind);
+                      setSaveAttPart({ partId: pId, filename: a.filename });
+                      setAmNote("");
+                      void amalgativeListDestinations()
+                        .then((d) => {
+                          setDests(d);
+                          const list = defaultKind === "draft_space" ? d.draftSpaces : d.planrooms;
+                          setDestId(list[0]?.id ?? "");
+                        })
+                        .catch((err) => setAmNote(String(err)));
+                    }}
+                  >
+                    Amalgative
                   </button>
                 )}
                 {a.downloaded && onOpenAttachment && (

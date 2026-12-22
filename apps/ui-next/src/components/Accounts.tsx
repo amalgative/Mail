@@ -1,7 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import type { AccountStatus } from "../ipc/AccountStatus";
 import type { AccountFootprint } from "../ipc/AccountFootprint";
-import { accountFootprint, removeAccount, setAccountEnabled } from "../lib/store";
+import {
+  accountFootprint,
+  removeAccount,
+  setAccountEnabled,
+  syncMicrosoftGraphAccount,
+} from "../lib/store";
 import {
   getAccountAliases,
   getNamedSignatures,
@@ -11,18 +16,10 @@ import {
 import { AddAccount } from "./AddAccount";
 
 interface Props {
-  /**
-   * Every account, enabled or not.
-   *
-   * ⚠ `account_status` queries the table directly rather than through
-   * `Account::load_all` — which selects `WHERE enabled = 1` — so a disabled
-   * account is present here. That is what makes re-enabling reachable at all.
-   */
   readonly accounts: readonly AccountStatus[] | undefined;
-  /** Re-read the store after anything here changes it. */
   readonly onChanged: () => void;
-  /** 10 §2.3's re-consent, owned by the shell because it opens a browser. */
   readonly onReconsent: (a: AccountStatus) => void;
+  readonly microsoftGraphEnabled?: boolean;
 }
 
 /**
@@ -48,11 +45,12 @@ interface Props {
  * owner is in this pane trying to fix something. `enabled` is carried as its
  * own boolean for that reason.
  */
-export function Accounts({ accounts, onChanged, onReconsent }: Props) {
+export function Accounts({ accounts, onChanged, onReconsent, microsoftGraphEnabled = false }: Props) {
   const [adding, setAdding] = useState(false);
   const [confirming, setConfirming] = useState<AccountStatus | undefined>();
   const [busyId, setBusyId] = useState<bigint | undefined>();
   const [error, setError] = useState<string | undefined>();
+  const [notice, setNotice] = useState<string | undefined>();
   const [aliasOpenId, setAliasOpenId] = useState<string | null>(null);
   const [aliasName, setAliasName] = useState("");
   const [aliasEmail, setAliasEmail] = useState("");
@@ -112,6 +110,24 @@ export function Accounts({ accounts, onChanged, onReconsent }: Props) {
               {a.needsReconsent && (
                 <button type="button" onClick={() => onReconsent(a)}>
                   Sign in again
+                </button>
+              )}
+              {microsoftGraphEnabled && (
+                <button
+                  type="button"
+                  disabled={busyId === a.id}
+                  title="Sync Exchange / Microsoft 365 Calendar & Contacts via Microsoft Graph (post-EWS)"
+                  onClick={() => {
+                    setBusyId(a.id);
+                    setError(undefined);
+                    setNotice(undefined);
+                    void syncMicrosoftGraphAccount(Number(a.id))
+                      .then((r) => setNotice(r.detail))
+                      .catch((e) => setError(String(e)))
+                      .finally(() => setBusyId(undefined));
+                  }}
+                >
+                  Sync Graph
                 </button>
               )}
               <button
@@ -253,6 +269,11 @@ export function Accounts({ accounts, onChanged, onReconsent }: Props) {
         it at any time.
       </p>
 
+      {notice && (
+        <p className="shint" role="status">
+          {notice}
+        </p>
+      )}
       {error && (
         <p className="onboarding-error" role="alert">
           {error}

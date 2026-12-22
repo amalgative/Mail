@@ -42,6 +42,8 @@ const COMPOSE_TIMEOUT_SECS: u64 = 20;
 mod account_status;
 mod add_account;
 mod ai;
+mod amalgative;
+mod amalgative_sync;
 mod attach_text;
 mod automation;
 mod body;
@@ -55,6 +57,7 @@ mod importer;
 mod junk;
 mod list;
 mod mcp_bridge;
+mod ms_graph;
 mod notify;
 mod oauth_ipc;
 mod refreshing_creds;
@@ -1812,6 +1815,7 @@ fn store_handles() -> Option<StoreHandles> {
     };
     let _ = calendar::ensure_default_calendars(store.conn());
     let _ = contacts::ensure_default_address_book(store.conn());
+    oauth_ipc::hydrate_oauth_cache(store.conn());
     // 02 §4's numbers: eight readers, bounded queues.
     let (writer, pool) = match store.split(lm_store::PoolConfig::default()) {
         Ok(v) => v,
@@ -2660,6 +2664,423 @@ fn read_eml_file_preview(path: String) -> Result<String, String> {
         out.push_str("\n\n[… truncated at 512 KiB …]");
     }
     Ok(out)
+}
+
+#[tauri::command]
+async fn get_oauth_provider_config(
+    state: tauri::State<'_, StoreHandles>,
+) -> Result<oauth_ipc::OAuthProviderConfigDto, String> {
+    let writer = state.writer.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        writer
+            .write_blocking(|conn| Ok(oauth_ipc::get_oauth_config(conn)))
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn save_oauth_provider_config(
+    state: tauri::State<'_, StoreHandles>,
+    input: oauth_ipc::OAuthProviderConfigInput,
+) -> Result<oauth_ipc::OAuthProviderConfigDto, String> {
+    let writer = state.writer.clone();
+    let now = unix_now();
+    tauri::async_runtime::spawn_blocking(move || {
+        writer
+            .write_blocking(move |conn| Ok(oauth_ipc::save_oauth_config(conn, &input, now)))
+            .map_err(|e| e.to_string())?
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn sync_microsoft_graph_account(
+    state: tauri::State<'_, StoreHandles>,
+    account_id: i64,
+) -> Result<ms_graph::GraphSyncResultDto, String> {
+    let writer = state.writer.clone();
+    let now = unix_now();
+    tauri::async_runtime::spawn_blocking(move || {
+        ms_graph::sync_account_blocking(&writer, account_id, now)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn open_amalgative_uri(
+    state: tauri::State<'_, StoreHandles>,
+    uri: String,
+) -> Result<(), String> {
+    let writer = state.writer.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let trusted = writer
+            .write_blocking(|conn| Ok(amalgative::trusted_server_urls(conn)))
+            .map_err(|e| e.to_string())?;
+        if body::validate_amalgative_uri(&uri, &trusted).is_none() {
+            return Err("Refused untrusted or invalid Amalgative deep-link URI.".into());
+        }
+        body::open_with_os(&uri).map_err(|e| format!("Could not open Amalgative app: {e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn amalgative_get_config(
+    state: tauri::State<'_, StoreHandles>,
+) -> Result<amalgative::AmalgativeConfigDto, String> {
+    let writer = state.writer.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        writer
+            .write_blocking(|conn| Ok(amalgative::get_config(conn)))
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn amalgative_save_config(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, StoreHandles>,
+    sse: tauri::State<'_, amalgative::MentionsStreamHandle>,
+    input: amalgative::AmalgativeConfigInput,
+) -> Result<amalgative::AmalgativeConfigDto, String> {
+    let writer = state.writer.clone();
+    let writer_sse = state.writer.clone();
+    let now = unix_now();
+    let dto = tauri::async_runtime::spawn_blocking(move || {
+        writer
+            .write_blocking(move |conn| Ok(amalgative::save_config(conn, &input, now)))
+            .map_err(|e| e.to_string())?
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    if dto.mentions_sse_enabled && dto.connected {
+        amalgative::start_mentions_sse(&sse, writer_sse, app);
+    } else {
+        sse.stop();
+    }
+    Ok(dto)
+}
+
+#[tauri::command]
+async fn amalgative_disconnect(
+    state: tauri::State<'_, StoreHandles>,
+    sse: tauri::State<'_, amalgative::MentionsStreamHandle>,
+) -> Result<amalgative::AmalgativeConfigDto, String> {
+    sse.stop();
+    let writer = state.writer.clone();
+    let now = unix_now();
+    tauri::async_runtime::spawn_blocking(move || {
+        writer
+            .write_blocking(move |conn| Ok(amalgative::disconnect(conn, now)))
+            .map_err(|e| e.to_string())?
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn amalgative_auth_start_email(server_url: String, email: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || amalgative::auth_start_email(&server_url, &email))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn amalgative_auth_verify_email(
+    state: tauri::State<'_, StoreHandles>,
+    server_url: String,
+    email: String,
+    code: String,
+) -> Result<amalgative::AmalgativeConfigDto, String> {
+    let writer = state.writer.clone();
+    let now = unix_now();
+    tauri::async_runtime::spawn_blocking(move || {
+        writer
+            .write_blocking(move |conn| {
+                Ok(amalgative::auth_verify_email(
+                    conn,
+                    &server_url,
+                    &email,
+                    &code,
+                    now,
+                ))
+            })
+            .map_err(|e| e.to_string())?
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn amalgative_test_connection(
+    state: tauri::State<'_, StoreHandles>,
+) -> Result<amalgative::AmalgativeConnectionTestDto, String> {
+    let writer = state.writer.clone();
+    let now = unix_now();
+    tauri::async_runtime::spawn_blocking(move || {
+        writer
+            .write_blocking(move |conn| Ok(amalgative::test_connection(conn, now)))
+            .map_err(|e| e.to_string())?
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn amalgative_list_destinations(
+    state: tauri::State<'_, StoreHandles>,
+) -> Result<amalgative::AmalgativeDestinationsDto, String> {
+    let writer = state.writer.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        writer
+            .write_blocking(|conn| Ok(amalgative::list_destinations(conn)))
+            .map_err(|e| e.to_string())?
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn amalgative_offload_attachment(
+    state: tauri::State<'_, StoreHandles>,
+    file_path: Option<String>,
+    filename: Option<String>,
+    content_type: Option<String>,
+    content_base64: Option<String>,
+    target_kind: String,
+    target_id: String,
+) -> Result<amalgative::AmalgativeOffloadResultDto, String> {
+    let writer = state.writer.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let cfg = writer
+            .write_blocking(|conn| Ok(amalgative::get_config(conn)))
+            .map_err(|e| e.to_string())?;
+        amalgative::offload_local_file(
+            &cfg.server_url,
+            file_path.as_deref(),
+            filename.as_deref(),
+            content_type.as_deref(),
+            content_base64.as_deref(),
+            &target_kind,
+            &target_id,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn amalgative_save_attachment(
+    state: tauri::State<'_, StoreHandles>,
+    message_id: i64,
+    part_id: i64,
+    target_kind: String,
+    target_id: String,
+    signing_title: Option<String>,
+    signer_emails: Vec<String>,
+) -> Result<amalgative::AmalgativeSaveResultDto, String> {
+    let writer = state.writer.clone();
+    let blobs = state.blobs.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        writer
+            .write_blocking(move |conn| {
+                Ok(amalgative::save_attachment_to_server(
+                    conn,
+                    &blobs,
+                    &amalgative::SaveAttachmentRequest {
+                        message_id,
+                        part_id,
+                        target_kind: &target_kind,
+                        target_id: &target_id,
+                        signing_title: signing_title.as_deref(),
+                        signer_emails: &signer_emails,
+                    },
+                ))
+            })
+            .map_err(|e| e.to_string())?
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn amalgative_mcp_list_tools(
+    state: tauri::State<'_, StoreHandles>,
+) -> Result<Vec<amalgative::AmalgativeMcpToolDto>, String> {
+    let writer = state.writer.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        writer
+            .write_blocking(|conn| Ok(amalgative::mcp_list_tools(conn)))
+            .map_err(|e| e.to_string())?
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn amalgative_mcp_call_tool(
+    state: tauri::State<'_, StoreHandles>,
+    tool_name: String,
+    arguments_json: String,
+    approved: bool,
+) -> Result<amalgative::AmalgativeMcpCallResultDto, String> {
+    let writer = state.writer.clone();
+    let now = unix_now();
+    tauri::async_runtime::spawn_blocking(move || {
+        writer
+            .write_blocking(move |conn| {
+                Ok(amalgative::mcp_call_tool(
+                    conn,
+                    &tool_name,
+                    &arguments_json,
+                    approved,
+                    now,
+                ))
+            })
+            .map_err(|e| e.to_string())?
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn amalgative_list_cloud_projects(
+    state: tauri::State<'_, StoreHandles>,
+) -> Result<Vec<amalgative::AmalgativeProjectDto>, String> {
+    let writer = state.writer.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        writer
+            .write_blocking(|conn| Ok(amalgative::list_cloud_projects(conn)))
+            .map_err(|e| e.to_string())?
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn amalgative_file_to_project(
+    state: tauri::State<'_, StoreHandles>,
+    message_id: i64,
+    project_id: String,
+    project_name: String,
+    mode: String,
+) -> Result<amalgative::AmalgativeFiledThreadDto, String> {
+    let writer = state.writer.clone();
+    let blobs = state.blobs.clone();
+    let now = unix_now();
+    tauri::async_runtime::spawn_blocking(move || {
+        writer
+            .write_blocking(move |conn| {
+                Ok(amalgative::file_message_to_project(
+                    conn,
+                    &blobs,
+                    message_id,
+                    &project_id,
+                    &project_name,
+                    &mode,
+                    now,
+                ))
+            })
+            .map_err(|e| e.to_string())?
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn amalgative_list_filed_for_message(
+    state: tauri::State<'_, StoreHandles>,
+    message_id: i64,
+    thread_id: Option<i64>,
+) -> Result<Vec<amalgative::AmalgativeFiledThreadDto>, String> {
+    let writer = state.writer.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        writer
+            .write_blocking(move |conn| {
+                Ok(amalgative::list_filed_for_message(
+                    conn, message_id, thread_id,
+                ))
+            })
+            .map_err(|e| e.to_string())?
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn amalgative_set_sync_passphrase(passphrase: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || amalgative::set_sync_passphrase(&passphrase))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn amalgative_config_sync_push(
+    state: tauri::State<'_, StoreHandles>,
+    ui_prefs_json: String,
+) -> Result<amalgative::AmalgativeConfigSyncResultDto, String> {
+    let writer = state.writer.clone();
+    let now = unix_now();
+    tauri::async_runtime::spawn_blocking(move || {
+        writer
+            .write_blocking(move |conn| Ok(amalgative::config_sync_push(conn, &ui_prefs_json, now)))
+            .map_err(|e| e.to_string())?
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn amalgative_config_sync_pull(
+    state: tauri::State<'_, StoreHandles>,
+) -> Result<amalgative::AmalgativeConfigSyncResultDto, String> {
+    let writer = state.writer.clone();
+    let now = unix_now();
+    tauri::async_runtime::spawn_blocking(move || {
+        writer
+            .write_blocking(move |conn| Ok(amalgative::config_sync_pull(conn, now)))
+            .map_err(|e| e.to_string())?
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn amalgative_list_mentions(
+    state: tauri::State<'_, StoreHandles>,
+    unread_only: bool,
+) -> Result<Vec<amalgative::AmalgativeMentionDto>, String> {
+    let writer = state.writer.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        writer
+            .write_blocking(move |conn| Ok(amalgative::list_mentions(conn, unread_only)))
+            .map_err(|e| e.to_string())?
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn amalgative_mark_mention_read(
+    state: tauri::State<'_, StoreHandles>,
+    id: String,
+) -> Result<(), String> {
+    let writer = state.writer.clone();
+    let now = unix_now();
+    tauri::async_runtime::spawn_blocking(move || {
+        writer
+            .write_blocking(move |conn| Ok(amalgative::mark_mention_read(conn, &id, now)))
+            .map_err(|e| e.to_string())?
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -5726,9 +6147,21 @@ fn main() {
             move |ctx, req| body::serve_link(&b, ctx.app_handle(), &req.uri().to_string())
         });
 
+        builder = builder.manage(amalgative::MentionsStreamHandle::default());
         builder = builder.manage(h);
     }
     let app = builder
+        .setup(|app| {
+            if let (Some(h), Some(sse)) = (
+                app.try_state::<StoreHandles>(),
+                app.try_state::<amalgative::MentionsStreamHandle>(),
+            ) {
+                let w = h.writer.clone();
+                let handle = app.handle().clone();
+                amalgative::start_mentions_sse(&sse, w, handle);
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             report_selftest,
             selftest_requested,
@@ -5881,7 +6314,30 @@ fn main() {
             save_contact_photo,
             get_contact_photo,
             delete_contact_photo,
-            read_eml_file_preview
+            read_eml_file_preview,
+            get_oauth_provider_config,
+            save_oauth_provider_config,
+            sync_microsoft_graph_account,
+            open_amalgative_uri,
+            amalgative_get_config,
+            amalgative_save_config,
+            amalgative_disconnect,
+            amalgative_auth_start_email,
+            amalgative_auth_verify_email,
+            amalgative_test_connection,
+            amalgative_list_destinations,
+            amalgative_offload_attachment,
+            amalgative_save_attachment,
+            amalgative_mcp_list_tools,
+            amalgative_mcp_call_tool,
+            amalgative_list_cloud_projects,
+            amalgative_file_to_project,
+            amalgative_list_filed_for_message,
+            amalgative_set_sync_passphrase,
+            amalgative_config_sync_push,
+            amalgative_config_sync_pull,
+            amalgative_list_mentions,
+            amalgative_mark_mention_read
         ])
         // LM_MAIL_THEME lets the screenshot harness capture each viewing mode
         // (docs/03-ui-spec.md §2.1) without driving the UI. It goes through the
