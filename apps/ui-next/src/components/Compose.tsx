@@ -23,8 +23,11 @@ import {
   amalgativeGetConfig,
   amalgativeOffloadAttachment,
   composeAndQueue,
+  getOAuthProviderConfig,
   loadCryptoStatus,
   pickLocalPath,
+  sendMicrosoftGraphMail,
+  setFollowUp,
   suggestRecipients,
   type AmalgativeConfigDto,
   type CryptoKeyInfo,
@@ -446,6 +449,9 @@ export function Compose() {
   const [cryptoKeyId, setCryptoKeyId] = useState<string>(() => getCryptoPrefs().defaultKeyId);
   const [cryptoKeys, setCryptoKeys] = useState<readonly CryptoKeyInfo[]>([]);
   const [amCfg, setAmCfg] = useState<AmalgativeConfigDto | null>(null);
+  const [graphEnabled, setGraphEnabled] = useState(false);
+  const [sendViaGraph, setSendViaGraph] = useState(false);
+  const [followUpDays, setFollowUpDays] = useState<number>(0);
   const [offloadBusy, setOffloadBusy] = useState(false);
   const [offloadNote, setOffloadNote] = useState("");
   const [requestReadReceipt, setRequestReadReceipt] = useState(false);
@@ -476,6 +482,9 @@ export function Compose() {
       if (st) setCryptoKeys(st.keys);
     });
     void amalgativeGetConfig().then((cfg) => setAmCfg(cfg));
+    void getOAuthProviderConfig().then((cfg) => {
+      if (cfg?.microsoftGraphEnabled) setGraphEnabled(true);
+    });
   }, []);
 
   const insertOffloadCard = (res: {
@@ -1263,6 +1272,33 @@ export function Compose() {
     setOpenPopover(null);
     setStatus(isScheduled ? "Scheduling\u2026" : "Queueing\u2026");
     try {
+      if (sendViaGraph && !isScheduled) {
+        await sendMicrosoftGraphMail({
+          accountId: Number(account.id),
+          to: toList,
+          cc: ccList,
+          bcc: bccList,
+          subject,
+          body: htmlBody && htmlBody.trim() ? htmlBody : plainBody,
+          isHtml: Boolean(htmlBody && htmlBody.trim()),
+        });
+        setStatus("Sent via Microsoft Graph.");
+        setRecipients([]);
+        setRaw("");
+        setCc([]);
+        setRawCc("");
+        setBcc([]);
+        setRawBcc("");
+        setSubject("");
+        setAttachments([]);
+        setInlineImages([]);
+        setMdText("");
+        setMdPreview(false);
+        if (bodyRef.current) bodyRef.current.innerHTML = "";
+        setDirtyTick(0);
+        setSending(false);
+        return;
+      }
       const opId = await composeAndQueue({
         accountId: account.id,
         from: fromHeader,
@@ -1303,6 +1339,11 @@ export function Compose() {
       setAttachments([]);
       setInReplyTo(null);
       setReferences([]);
+      if (followUpDays > 0 && seedMessageId !== null) {
+        const remindAt = Math.floor(Date.now() / 1000) + followUpDays * 86400;
+        void setFollowUp(seedMessageId, remindAt, `Waiting on ${toList[0] ?? "reply"}`);
+      }
+      setFollowUpDays(0);
       setSeedMessageId(null);
       setShowMeeting(false);
       setReplyTo("");
@@ -1364,6 +1405,8 @@ export function Compose() {
     showPriority,
     priority,
     showMeeting,
+    sendViaGraph,
+    followUpDays,
     meetingTitle,
     meetingStart,
     meetingEnd,
@@ -1831,6 +1874,32 @@ export function Compose() {
                   />
                   <span>Request read receipt</span>
                 </label>
+                {graphEnabled && (
+                  <label className="msgopt-item">
+                    <input
+                      type="checkbox"
+                      checked={sendViaGraph}
+                      onChange={(e) => setSendViaGraph(e.target.checked)}
+                    />
+                    <span>Send via Microsoft Graph</span>
+                  </label>
+                )}
+                <div className="msep" />
+                <div className="schedule-title">Remind if no reply</div>
+                <div className="msgopt-crypto-row">
+                  <select
+                    aria-label="Remind if no reply"
+                    className="fmt-select"
+                    value={String(followUpDays)}
+                    onChange={(e) => setFollowUpDays(Number(e.target.value))}
+                  >
+                    <option value="0">Off</option>
+                    <option value="1">1 day</option>
+                    <option value="2">2 days</option>
+                    <option value="3">3 days</option>
+                    <option value="7">1 week</option>
+                  </select>
+                </div>
                 <div className="msep" />
                 <div className="schedule-title">Security ({cryptoMode.toUpperCase()})</div>
                 <label className="msgopt-item">

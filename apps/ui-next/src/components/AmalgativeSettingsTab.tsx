@@ -32,7 +32,9 @@ export function AmalgativeSettingsTab({ onSettingsRestored, onConnectionChanged 
   const [mcpEnabled, setMcpEnabled] = useState(false);
   const [mentionsSseEnabled, setMentionsSseEnabled] = useState(false);
   const [e2eeSyncEnabled, setE2eeSyncEnabled] = useState(false);
+  const [autoE2eeSync, setAutoE2eeSync] = useState(false);
   const [syncPassphrase, setSyncPassphrase] = useState("");
+  const [syncConflict, setSyncConflict] = useState<{ detail: string; remoteRevision: number | null } | null>(null);
 
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
@@ -47,6 +49,7 @@ export function AmalgativeSettingsTab({ onSettingsRestored, onConnectionChanged 
     setMcpEnabled(dto.mcpEnabled);
     setMentionsSseEnabled(dto.mentionsSseEnabled);
     setE2eeSyncEnabled(dto.e2eeSyncEnabled);
+    setAutoE2eeSync(Boolean(dto.autoE2eeSync));
     onConnectionChanged?.(dto.connected);
   };
 
@@ -74,6 +77,7 @@ export function AmalgativeSettingsTab({ onSettingsRestored, onConnectionChanged 
         mcpEnabled,
         mentionsSseEnabled,
         e2eeSyncEnabled,
+        autoE2eeSync,
       });
       setTokenInput("");
       applyDto(saved);
@@ -165,13 +169,18 @@ export function AmalgativeSettingsTab({ onSettingsRestored, onConnectionChanged 
     }
   };
 
-  const pushSync = async () => {
+  const pushSync = async (force = false) => {
     setBusy(true);
     setError("");
     setStatus("");
     try {
       const uiPrefsJson = JSON.stringify(exportAppPrefsSnapshot());
-      const res = await amalgativeConfigSyncPush(uiPrefsJson);
+      const res = await amalgativeConfigSyncPush(uiPrefsJson, force);
+      if (res.conflict) {
+        setSyncConflict({ detail: res.detail, remoteRevision: res.remoteRevision });
+        return;
+      }
+      setSyncConflict(null);
       const fresh = await amalgativeGetConfig();
       if (fresh) applyDto(fresh);
       setStatus(res.detail);
@@ -188,6 +197,7 @@ export function AmalgativeSettingsTab({ onSettingsRestored, onConnectionChanged 
     setStatus("");
     try {
       const res = await amalgativeConfigSyncPull();
+      setSyncConflict(null);
       if (res.uiPrefsJson) {
         const parsed = JSON.parse(res.uiPrefsJson) as AppPrefsSnapshot;
         importAppPrefsSnapshot(parsed);
@@ -317,6 +327,10 @@ export function AmalgativeSettingsTab({ onSettingsRestored, onConnectionChanged 
           <input type="checkbox" checked={mentionsSseEnabled} onChange={(e) => setMentionsSseEnabled(e.target.checked)} />
           Live @mentions Feed (Cloud SSE stream under Favourites)
         </label>
+        <label className="prefs-check">
+          <input type="checkbox" checked={autoE2eeSync} onChange={(e) => setAutoE2eeSync(e.target.checked)} />
+          Automatically sync encrypted settings across devices
+        </label>
       </div>
 
       <h3 className="prefs-subhead">Encrypted Multi-Device Config Sync</h3>
@@ -339,7 +353,7 @@ export function AmalgativeSettingsTab({ onSettingsRestored, onConnectionChanged 
         </div>
         <span className="prefs-label">Actions:</span>
         <div className="prefs-control am-inline">
-          <button type="button" className="btn" disabled={busy || !cfg?.hasSyncPassphrase || !cfg?.hasToken} onClick={() => void pushSync()}>
+          <button type="button" className="btn" disabled={busy || !cfg?.hasSyncPassphrase || !cfg?.hasToken} onClick={() => void pushSync(false)}>
             Push Now
           </button>
           <button type="button" className="btn" disabled={busy || !cfg?.hasSyncPassphrase || !cfg?.hasToken} onClick={() => void pullSync()}>
@@ -354,6 +368,19 @@ export function AmalgativeSettingsTab({ onSettingsRestored, onConnectionChanged 
         </div>
       </div>
 
+      {syncConflict && (
+        <div className="sync-conflict-banner" role="alert">
+          <p>{syncConflict.detail}</p>
+          <div className="am-inline">
+            <button type="button" className="btn" disabled={busy} onClick={() => void pullSync()}>
+              Keep Cloud
+            </button>
+            <button type="button" className="btn primary" disabled={busy} onClick={() => void pushSync(true)}>
+              Keep Local (Overwrite Cloud)
+            </button>
+          </div>
+        </div>
+      )}
       {status && <p className="prefs-note" role="status">{status}</p>}
       {error && <p className="onboarding-error" role="alert">{error}</p>}
     </div>

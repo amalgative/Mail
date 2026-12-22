@@ -1,4 +1,4 @@
-//! Microsoft Graph API sync for Exchange Online / Microsoft 365 accounts
+//! Microsoft Graph API two-way sync for Exchange Online / Microsoft 365 accounts
 //! (post-EWS replacement: Microsoft retires EWS in Exchange Online in Oct 2026).
 //!
 //! All outbound requests go exclusively through `lm_policy::HttpClient` with
@@ -6,25 +6,79 @@
 
 use std::time::Duration;
 
+use lm_blob::Blobs;
 use lm_policy::{EgressMode, EgressPolicy, HostKind, HttpClient};
 use lm_secrets::SecretRecord;
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::Serialize;
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
 const GRAPH_HOST: &str = "graph.microsoft.com";
 const GRAPH_BASE: &str = "https://graph.microsoft.com/v1.0";
+
+const FLAG_SEEN: i64 = 1 << 0;
+const FLAG_FLAGGED: i64 = 1 << 2;
+const FLAG_DRAFT: i64 = 1 << 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
 #[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
 #[serde(rename_all = "camelCase")]
 pub struct GraphSyncResultDto {
     pub account_id: i64,
+    pub folders_synced: usize,
+    pub messages_synced: usize,
     pub events_synced: usize,
     pub contacts_synced: usize,
     pub inbox_checked: bool,
     pub inbox_messages_seen: usize,
     pub detail: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GraphSendMailRequest {
+    pub account_id: i64,
+    pub to: Vec<String>,
+    #[serde(default)]
+    pub cc: Vec<String>,
+    #[serde(default)]
+    pub bcc: Vec<String>,
+    pub subject: String,
+    pub body: String,
+    #[serde(default)]
+    pub is_html: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GraphCreateEventRequest {
+    pub account_id: i64,
+    pub summary: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub location: String,
+    pub dtstart_utc: i64,
+    pub dtend_utc: i64,
+    #[serde(default)]
+    pub is_all_day: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GraphCreateContactRequest {
+    pub account_id: i64,
+    pub display_name: String,
+    #[serde(default)]
+    pub given_name: Option<String>,
+    #[serde(default)]
+    pub family_name: Option<String>,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub phone: Option<String>,
+    #[serde(default)]
+    pub organization: Option<String>,
 }
 
 fn build_graph_http() -> Result<HttpClient, String> {
@@ -47,7 +101,7 @@ fn ensure_graph_calendar(conn: &Connection, account_id: i64, email: &str) -> Res
     }
     conn.execute(
         "INSERT INTO calendars (account_id, uuid, name, colour, url, kind, read_only, visible)
-         VALUES (?1, ?2, ?3, '#0078D4', 'https://graph.microsoft.com/v1.0/me/events', 'caldav', 1, 1)",
+         VALUES (?1, ?2, ?3, '#0078D4', 'https://graph.microsoft.com/v1.0/me/events', 'caldav', 0, 1)",
         params![account_id, uuid, format!("Exchange ({email})")],
     )
     .map_err(|e| e.to_string())?;
@@ -71,7 +125,7 @@ fn ensure_graph_address_book(
     }
     conn.execute(
         "INSERT INTO address_books (account_id, name, url, read_only)
-         VALUES (?1, ?2, ?3, 1)",
+         VALUES (?1, ?2, ?3, 0)",
         params![account_id, format!("Exchange ({email})"), url],
     )
     .map_err(|e| e.to_string())?;
@@ -83,8 +137,6 @@ fn parse_graph_datetime(dt_obj: Option<&Value>, is_all_day: bool) -> Option<i64>
     if raw.is_empty() {
         return None;
     }
-    // Graph returns ISO 8601 strings like "2026-12-22T18:00:00.0000000" (UTC when requested)
-    // or "2026-12-22T00:00:00.0000000" for all-day events.
     let trimmed = raw.split('.').next().unwrap_or(raw).trim_end_matches('Z');
     let candidate = if is_all_day || trimmed.len() == 10 {
         format!("{}T00:00:00Z", &trimmed[..trimmed.len().min(10)])
@@ -97,6 +149,395 @@ fn parse_graph_datetime(dt_obj: Option<&Value>, is_all_day: bool) -> Option<i64>
         .parse::<jiff::Timestamp>()
         .ok()
         .map(|ts| ts.as_second())
+}
+
+fn format_graph_datetime(epoch_secs: i64, is_all_day: bool) -> String {
+    let ts = jiff::Timestamp::from_second(epoch_secs).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
+    let iso = ts.to_string();
+    if is_all_day {
+        format!("{}T00:00:00", &iso[..iso.len().min(10)])
+    } else {
+        let base = iso.split('.').next().unwrap_or(&iso).trim_end_matches('Z');
+        base.to_owned()
+    }
+}
+
+pub fn map_graph_folder_role(display_name: &str) -> Option<&'static str> {
+    match display_name.trim().to_ascii_lowercase().as_str() {
+        "inbox" => Some("inbox"),
+        "sent items" | "sent" => Some("sent"),
+        "drafts" => Some("drafts"),
+        "archive" => Some("archive"),
+        "deleted items" | "trash" => Some("trash"),
+        "junk email" | "junk" | "spam" => Some("junk"),
+        _ => None,
+    }
+}
+
+pub fn build_send_mail_payload(req: &GraphSendMailRequest) -> Value {
+    let map_addrs = |list: &[String]| -> Vec<Value> {
+        list.iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(|addr| json!({ "emailAddress": { "address": addr } }))
+            .collect()
+    };
+    json!({
+        "message": {
+            "subject": req.subject,
+            "body": {
+                "contentType": if req.is_html { "HTML" } else { "Text" },
+                "content": req.body,
+            },
+            "toRecipients": map_addrs(&req.to),
+            "ccRecipients": map_addrs(&req.cc),
+            "bccRecipients": map_addrs(&req.bcc),
+        },
+        "saveToSentItems": true
+    })
+}
+
+pub fn fetch_graph_mail_folders(
+    http: &HttpClient,
+    access_token: &str,
+) -> Result<Vec<Value>, String> {
+    let auth = format!("Bearer {access_token}");
+    let url = format!(
+        "{GRAPH_BASE}/me/mailFolders?$top=50&$select=id,displayName,totalItemCount,unreadItemCount"
+    );
+    let resp = http
+        .get_json(&url, &[("Authorization", auth.as_str())])
+        .map_err(|e| format!("Microsoft Graph mailFolders request failed: {e}"))?;
+    if resp.status == 401 || resp.status == 403 {
+        return Err(format!(
+            "Microsoft Graph mail denied (HTTP {}). Ensure Mail.ReadWrite / Mail.Send scopes are enabled in Settings → Accounts → OAuth and re-consent.",
+            resp.status
+        ));
+    }
+    if resp.status >= 400 {
+        return Err(format!(
+            "Microsoft Graph mailFolders error (HTTP {}): {}",
+            resp.status,
+            resp.body.chars().take(240).collect::<String>()
+        ));
+    }
+    let parsed: Value = serde_json::from_str(&resp.body)
+        .map_err(|e| format!("invalid Graph mailFolders JSON: {e}"))?;
+    Ok(parsed
+        .get("value")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default())
+}
+
+pub fn fetch_graph_folder_messages(
+    http: &HttpClient,
+    access_token: &str,
+    folder_id: &str,
+) -> Result<Vec<Value>, String> {
+    let auth = format!("Bearer {access_token}");
+    let url = format!(
+        "{GRAPH_BASE}/me/mailFolders/{folder_id}/messages?$top=50&$orderby=receivedDateTime desc&$select=id,internetMessageId,subject,bodyPreview,body,from,toRecipients,ccRecipients,receivedDateTime,sentDateTime,isRead,isDraft,flag,hasAttachments"
+    );
+    let resp = http
+        .get_json(&url, &[("Authorization", auth.as_str())])
+        .map_err(|e| format!("Microsoft Graph messages request failed: {e}"))?;
+    if resp.status >= 400 {
+        return Err(format!(
+            "Microsoft Graph messages error (HTTP {}): {}",
+            resp.status,
+            resp.body.chars().take(240).collect::<String>()
+        ));
+    }
+    let parsed: Value = serde_json::from_str(&resp.body)
+        .map_err(|e| format!("invalid Graph messages JSON: {e}"))?;
+    Ok(parsed
+        .get("value")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default())
+}
+
+fn recipients_to_json(val: Option<&Value>) -> Option<String> {
+    let arr = val?.as_array()?;
+    let list: Vec<Value> = arr
+        .iter()
+        .filter_map(|item| {
+            let ea = item.get("emailAddress")?;
+            let addr = ea.get("address")?.as_str()?.trim();
+            if addr.is_empty() {
+                return None;
+            }
+            let name = ea
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            Some(json!({ "name": name, "addr": addr }))
+        })
+        .collect();
+    if list.is_empty() {
+        None
+    } else {
+        serde_json::to_string(&list).ok()
+    }
+}
+
+pub fn upsert_graph_mail(
+    conn: &Connection,
+    blobs: &Blobs,
+    account_id: i64,
+    folder_id: &str,
+    display_name: &str,
+    messages: &[Value],
+    now_utc: i64,
+) -> Result<(i64, usize), String> {
+    let role = map_graph_folder_role(display_name);
+    let path = format!("graph:{folder_id}");
+    conn.execute(
+        "INSERT INTO mailboxes (account_id, name, path, role, role_source, subscribed)
+         VALUES (?1, ?2, ?3, ?4, ?5, 1)
+         ON CONFLICT(account_id, path) DO UPDATE SET
+            name = excluded.name,
+            role = COALESCE(excluded.role, mailboxes.role)",
+        params![
+            account_id,
+            display_name,
+            path,
+            role,
+            role.map(|_| "special-use"),
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    let mailbox_id: i64 = conn
+        .query_row(
+            "SELECT id FROM mailboxes WHERE account_id = ?1 AND path = ?2",
+            params![account_id, path],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+
+    let mut synced = 0usize;
+    for msg in messages {
+        let Some(gid) = msg
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let message_id_hdr = msg
+            .get("internetMessageId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.trim_matches(['<', '>']).to_owned())
+            .unwrap_or_else(|| format!("graph:{gid}"));
+        let subject = msg
+            .get("subject")
+            .and_then(Value::as_str)
+            .unwrap_or("(No subject)");
+        let preview = msg.get("bodyPreview").and_then(Value::as_str).unwrap_or("");
+        let sender_name = msg
+            .get("from")
+            .and_then(|f| f.get("emailAddress"))
+            .and_then(|e| e.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let sender_addr = msg
+            .get("from")
+            .and_then(|f| f.get("emailAddress"))
+            .and_then(|e| e.get("address"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let sender_display = sender_name
+            .or(sender_addr)
+            .unwrap_or("Unknown sender")
+            .to_owned();
+        let to_addrs = recipients_to_json(msg.get("toRecipients"));
+        let cc_addrs = recipients_to_json(msg.get("ccRecipients"));
+        let date_received = msg
+            .get("receivedDateTime")
+            .and_then(Value::as_str)
+            .and_then(|s| s.parse::<jiff::Timestamp>().ok())
+            .map(|ts| ts.as_second())
+            .unwrap_or(now_utc);
+        let date_sent = msg
+            .get("sentDateTime")
+            .and_then(Value::as_str)
+            .and_then(|s| s.parse::<jiff::Timestamp>().ok())
+            .map(|ts| ts.as_second())
+            .unwrap_or(date_received);
+
+        let is_read = msg.get("isRead").and_then(Value::as_bool).unwrap_or(false);
+        let is_draft = msg.get("isDraft").and_then(Value::as_bool).unwrap_or(false);
+        let is_flagged = msg
+            .get("flag")
+            .and_then(|f| f.get("flagStatus"))
+            .and_then(Value::as_str)
+            .map(|s| s.eq_ignore_ascii_case("flagged"))
+            .unwrap_or(false);
+        let has_attachments = msg
+            .get("hasAttachments")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let mut flags = 0i64;
+        if is_read {
+            flags |= FLAG_SEEN;
+        }
+        if is_flagged {
+            flags |= FLAG_FLAGGED;
+        }
+        if is_draft {
+            flags |= FLAG_DRAFT;
+        }
+
+        let body_content = msg
+            .get("body")
+            .and_then(|b| b.get("content"))
+            .and_then(Value::as_str)
+            .unwrap_or(preview);
+        let body_is_html = msg
+            .get("body")
+            .and_then(|b| b.get("contentType"))
+            .and_then(Value::as_str)
+            .map(|s| s.eq_ignore_ascii_case("html"))
+            .unwrap_or(false);
+        let body_bytes = body_content.as_bytes();
+        let body_hash = if !body_bytes.is_empty() {
+            Some(blobs.put(body_bytes).map_err(|e| e.to_string())?)
+        } else {
+            None
+        };
+        let body_state = if body_hash.is_some() { "full" } else { "none" };
+        let size_bytes = body_bytes.len() as i64;
+
+        let existing_id: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM messages WHERE account_id = ?1 AND message_id_hdr = ?2 LIMIT 1",
+                params![account_id, message_id_hdr],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        let msg_id = if let Some(id) = existing_id {
+            conn.execute(
+                "UPDATE messages
+                 SET subject = ?1, base_subject = ?1, sender_name = ?2, sender_addr = ?3,
+                     sender_display = ?4, to_addrs = ?5, cc_addrs = ?6, date_sent = ?7,
+                     date_received = ?8, size_bytes = ?9, flags = ?10, has_attachments = ?11,
+                     preview = ?12, body_state = ?13, updated_at = ?14
+                 WHERE id = ?15",
+                params![
+                    subject,
+                    sender_name,
+                    sender_addr,
+                    sender_display,
+                    to_addrs,
+                    cc_addrs,
+                    date_sent,
+                    date_received,
+                    size_bytes,
+                    flags,
+                    i32::from(has_attachments),
+                    preview,
+                    body_state,
+                    now_utc,
+                    id,
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            id
+        } else {
+            conn.execute(
+                "INSERT INTO messages (
+                    account_id, message_id_hdr, subject, base_subject, sender_name, sender_addr,
+                    sender_display, to_addrs, cc_addrs, date_sent, date_received, size_bytes,
+                    flags, has_attachments, preview, body_state, created_at, updated_at
+                 ) VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16)",
+                params![
+                    account_id,
+                    message_id_hdr,
+                    subject,
+                    sender_name,
+                    sender_addr,
+                    sender_display,
+                    to_addrs,
+                    cc_addrs,
+                    date_sent,
+                    date_received,
+                    size_bytes,
+                    flags,
+                    i32::from(has_attachments),
+                    preview,
+                    body_state,
+                    now_utc,
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.last_insert_rowid()
+        };
+
+        conn.execute(
+            "INSERT INTO message_mailboxes (message_id, mailbox_id, sender_display, date_received)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(message_id, mailbox_id) DO UPDATE SET
+                sender_display = excluded.sender_display,
+                date_received = excluded.date_received",
+            params![msg_id, mailbox_id, sender_display, date_received],
+        )
+        .map_err(|e| e.to_string())?;
+
+        conn.execute(
+            "INSERT INTO message_remote_ids (message_id, mailbox_id, remote_id)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(message_id, mailbox_id) DO UPDATE SET
+                remote_id = excluded.remote_id",
+            params![msg_id, mailbox_id, gid],
+        )
+        .map_err(|e| e.to_string())?;
+
+        if let Some(hash) = body_hash {
+            let mime_type = if body_is_html {
+                "text/html"
+            } else {
+                "text/plain"
+            };
+            conn.execute(
+                "INSERT INTO message_parts (message_id, part_path, mime_type, disposition, size_bytes, blob_hash)
+                 VALUES (?1, '1', ?2, 'inline', ?3, ?4)
+                 ON CONFLICT(message_id, part_path) DO UPDATE SET
+                    mime_type = excluded.mime_type,
+                    size_bytes = excluded.size_bytes,
+                    blob_hash = excluded.blob_hash",
+                params![msg_id, mime_type, size_bytes, hash],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        synced += 1;
+    }
+
+    let (total_count, unread_count): (i64, i64) = conn
+        .query_row(
+            "SELECT COUNT(*), COALESCE(SUM(CASE WHEN (m.flags & 1) = 0 THEN 1 ELSE 0 END), 0)
+             FROM message_mailboxes mm
+             JOIN messages m ON m.id = mm.message_id
+             WHERE mm.mailbox_id = ?1",
+            [mailbox_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|e| e.to_string())?;
+    conn.execute(
+        "UPDATE mailboxes SET total_count = ?1, unread_count = ?2 WHERE id = ?3",
+        params![total_count, unread_count, mailbox_id],
+    )
+    .map_err(|e| e.to_string())?;
+
+    Ok((mailbox_id, synced))
 }
 
 pub fn fetch_graph_calendar(http: &HttpClient, access_token: &str) -> Result<Vec<Value>, String> {
@@ -376,30 +817,11 @@ pub fn upsert_graph_contacts(
     Ok(synced)
 }
 
-pub fn check_graph_mail_access(http: &HttpClient, access_token: &str) -> Result<usize, String> {
-    let auth = format!("Bearer {access_token}");
-    let url = format!("{GRAPH_BASE}/me/mailFolders/inbox/messages?$top=50&$select=id,subject");
-    let resp = http
-        .get_json(&url, &[("Authorization", auth.as_str())])
-        .map_err(|e| e.to_string())?;
-    if resp.status >= 400 {
-        return Err(format!("HTTP {}", resp.status));
-    }
-    let parsed: Value = serde_json::from_str(&resp.body).unwrap_or(Value::Null);
-    Ok(parsed
-        .get("value")
-        .and_then(Value::as_array)
-        .map(|a| a.len())
-        .unwrap_or(0))
-}
-
-/// Blocking entry point run inside `spawn_blocking` to sync Microsoft Graph
-/// Calendar + Contacts (and check Graph Mail fallback access) for one account.
-pub fn sync_account_blocking(
+fn load_graph_access_token(
     writer: &lm_store::Writer,
     account_id: i64,
     now_utc: i64,
-) -> Result<GraphSyncResultDto, String> {
+) -> Result<(String, String), String> {
     let account = writer
         .write_blocking(move |conn| Ok(lm_sync::setup::load_one(conn, account_id)))
         .map_err(|e| e.to_string())?
@@ -474,42 +896,301 @@ pub fn sync_account_blocking(
             )
         }
     };
+    Ok((account.email, access_token))
+}
 
+/// Send an email directly via Microsoft Graph (`POST /v1.0/me/sendMail`).
+pub fn send_graph_mail_blocking(
+    writer: &lm_store::Writer,
+    req: &GraphSendMailRequest,
+    now_utc: i64,
+) -> Result<(), String> {
+    if req.to.iter().all(|s| s.trim().is_empty()) {
+        return Err("At least one recipient is required.".into());
+    }
+    let (_email, access_token) = load_graph_access_token(writer, req.account_id, now_utc)?;
     let http = build_graph_http()?;
-    let email = account.email.clone();
+    let auth = format!("Bearer {access_token}");
+    let body = serde_json::to_string(&build_send_mail_payload(req)).map_err(|e| e.to_string())?;
+    let resp = http
+        .post_json(
+            &format!("{GRAPH_BASE}/me/sendMail"),
+            &[("Authorization", auth.as_str())],
+            &body,
+        )
+        .map_err(|e| format!("Microsoft Graph sendMail failed: {e}"))?;
+    if resp.status >= 400 {
+        return Err(format!(
+            "Microsoft Graph sendMail error (HTTP {}): {}",
+            resp.status,
+            resp.body.chars().take(240).collect::<String>()
+        ));
+    }
+    Ok(())
+}
+
+/// Write back read/flag state to Microsoft Graph (`PATCH /v1.0/me/messages/{id}`).
+#[allow(dead_code)]
+pub fn update_graph_message_flags_blocking(
+    writer: &lm_store::Writer,
+    account_id: i64,
+    graph_message_id: &str,
+    is_read: Option<bool>,
+    is_flagged: Option<bool>,
+    now_utc: i64,
+) -> Result<(), String> {
+    let (_email, access_token) = load_graph_access_token(writer, account_id, now_utc)?;
+    let http = build_graph_http()?;
+    let auth = format!("Bearer {access_token}");
+    let mut patch = serde_json::Map::new();
+    if let Some(read) = is_read {
+        patch.insert("isRead".into(), json!(read));
+    }
+    if let Some(flagged) = is_flagged {
+        patch.insert(
+            "flag".into(),
+            json!({ "flagStatus": if flagged { "flagged" } else { "notFlagged" } }),
+        );
+    }
+    let payload = Value::Object(patch).to_string();
+    let resp = http
+        .patch_json(
+            &format!("{GRAPH_BASE}/me/messages/{graph_message_id}"),
+            &[("Authorization", auth.as_str())],
+            &payload,
+        )
+        .map_err(|e| format!("Microsoft Graph flag update failed: {e}"))?;
+    if resp.status >= 400 {
+        return Err(format!(
+            "Microsoft Graph flag update error (HTTP {}): {}",
+            resp.status,
+            resp.body.chars().take(240).collect::<String>()
+        ));
+    }
+    Ok(())
+}
+
+/// Create an event in Exchange Online via Microsoft Graph (`POST /v1.0/me/events`)
+/// and store it locally immediately.
+pub fn create_graph_event_blocking(
+    writer: &lm_store::Writer,
+    req: &GraphCreateEventRequest,
+    now_utc: i64,
+) -> Result<String, String> {
+    let (email, access_token) = load_graph_access_token(writer, req.account_id, now_utc)?;
+    let http = build_graph_http()?;
+    let auth = format!("Bearer {access_token}");
+    let payload = json!({
+        "subject": req.summary,
+        "body": { "contentType": "Text", "content": req.description },
+        "location": { "displayName": req.location },
+        "isAllDay": req.is_all_day,
+        "start": { "dateTime": format_graph_datetime(req.dtstart_utc, req.is_all_day), "timeZone": "UTC" },
+        "end": { "dateTime": format_graph_datetime(req.dtend_utc.max(req.dtstart_utc), req.is_all_day), "timeZone": "UTC" },
+    })
+    .to_string();
+    let resp = http
+        .post_json(
+            &format!("{GRAPH_BASE}/me/events"),
+            &[("Authorization", auth.as_str())],
+            &payload,
+        )
+        .map_err(|e| format!("Microsoft Graph create event failed: {e}"))?;
+    if resp.status >= 400 {
+        return Err(format!(
+            "Microsoft Graph create event error (HTTP {}): {}",
+            resp.status,
+            resp.body.chars().take(240).collect::<String>()
+        ));
+    }
+    let created: Value = serde_json::from_str(&resp.body)
+        .map_err(|e| format!("invalid Graph create event JSON: {e}"))?;
+    let gid = created
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let account_id = req.account_id;
+    let _ = writer.write_blocking(move |conn| {
+        Ok(upsert_graph_events(
+            conn,
+            account_id,
+            &email,
+            vec![created],
+            now_utc,
+        ))
+    });
+    Ok(gid)
+}
+
+/// Delete an event in Exchange Online via Microsoft Graph (`DELETE /v1.0/me/events/{id}`).
+pub fn delete_graph_event_blocking(
+    writer: &lm_store::Writer,
+    account_id: i64,
+    graph_event_id: &str,
+    now_utc: i64,
+) -> Result<(), String> {
+    let (_email, access_token) = load_graph_access_token(writer, account_id, now_utc)?;
+    let http = build_graph_http()?;
+    let auth = format!("Bearer {access_token}");
+    let resp = http
+        .delete_json(
+            &format!("{GRAPH_BASE}/me/events/{graph_event_id}"),
+            &[("Authorization", auth.as_str())],
+        )
+        .map_err(|e| format!("Microsoft Graph delete event failed: {e}"))?;
+    if resp.status >= 400 && resp.status != 404 {
+        return Err(format!(
+            "Microsoft Graph delete event error (HTTP {}): {}",
+            resp.status,
+            resp.body.chars().take(240).collect::<String>()
+        ));
+    }
+    Ok(())
+}
+
+/// Create a contact in Exchange Online via Microsoft Graph (`POST /v1.0/me/contacts`)
+/// and store it locally immediately.
+pub fn create_graph_contact_blocking(
+    writer: &lm_store::Writer,
+    req: &GraphCreateContactRequest,
+    now_utc: i64,
+) -> Result<String, String> {
+    let (email, access_token) = load_graph_access_token(writer, req.account_id, now_utc)?;
+    let http = build_graph_http()?;
+    let auth = format!("Bearer {access_token}");
+    let mut obj = serde_json::Map::new();
+    obj.insert("displayName".into(), json!(req.display_name));
+    if let Some(g) = req.given_name.as_deref().filter(|s| !s.trim().is_empty()) {
+        obj.insert("givenName".into(), json!(g));
+    }
+    if let Some(f) = req.family_name.as_deref().filter(|s| !s.trim().is_empty()) {
+        obj.insert("surname".into(), json!(f));
+    }
+    if let Some(em) = req.email.as_deref().filter(|s| !s.trim().is_empty()) {
+        obj.insert(
+            "emailAddresses".into(),
+            json!([{ "address": em, "name": req.display_name }]),
+        );
+    }
+    if let Some(ph) = req.phone.as_deref().filter(|s| !s.trim().is_empty()) {
+        obj.insert("mobilePhone".into(), json!(ph));
+    }
+    if let Some(org) = req.organization.as_deref().filter(|s| !s.trim().is_empty()) {
+        obj.insert("companyName".into(), json!(org));
+    }
+    let payload = Value::Object(obj).to_string();
+    let resp = http
+        .post_json(
+            &format!("{GRAPH_BASE}/me/contacts"),
+            &[("Authorization", auth.as_str())],
+            &payload,
+        )
+        .map_err(|e| format!("Microsoft Graph create contact failed: {e}"))?;
+    if resp.status >= 400 {
+        return Err(format!(
+            "Microsoft Graph create contact error (HTTP {}): {}",
+            resp.status,
+            resp.body.chars().take(240).collect::<String>()
+        ));
+    }
+    let created: Value = serde_json::from_str(&resp.body)
+        .map_err(|e| format!("invalid Graph create contact JSON: {e}"))?;
+    let gid = created
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let account_id = req.account_id;
+    let _ = writer.write_blocking(move |conn| {
+        Ok(upsert_graph_contacts(
+            conn,
+            account_id,
+            &email,
+            vec![created],
+        ))
+    });
+    Ok(gid)
+}
+
+/// Blocking entry point run inside `spawn_blocking` to sync Microsoft Graph
+/// Mail folders/messages, Calendar, and Contacts for one account.
+pub fn sync_account_blocking(
+    writer: &lm_store::Writer,
+    blobs: &Blobs,
+    account_id: i64,
+    now_utc: i64,
+) -> Result<GraphSyncResultDto, String> {
+    let (email, access_token) = load_graph_access_token(writer, account_id, now_utc)?;
+    let http = build_graph_http()?;
+
+    let mut folder_batches: Vec<(String, String, Vec<Value>)> = Vec::new();
+    let mut inbox_checked = false;
+    let mut inbox_messages_seen = 0usize;
+    if let Ok(folders) = fetch_graph_mail_folders(&http, &access_token) {
+        inbox_checked = true;
+        for f in folders {
+            let Some(fid) = f
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let name = f
+                .get("displayName")
+                .and_then(Value::as_str)
+                .unwrap_or("Folder")
+                .to_owned();
+            let msgs = fetch_graph_folder_messages(&http, &access_token, fid).unwrap_or_default();
+            if map_graph_folder_role(&name) == Some("inbox") {
+                inbox_messages_seen = msgs.len();
+            }
+            folder_batches.push((fid.to_owned(), name, msgs));
+        }
+    }
+
     let raw_events = fetch_graph_calendar(&http, &access_token)?;
     let raw_contacts = fetch_graph_contacts(&http, &access_token)?;
-    let (inbox_checked, inbox_messages_seen) = match check_graph_mail_access(&http, &access_token) {
-        Ok(n) => (true, n),
-        Err(_) => (false, 0),
-    };
 
-    let synced: Result<(usize, usize), String> = writer
+    let blobs_clone = blobs.clone();
+    let synced: Result<(usize, usize, usize, usize), String> = writer
         .write_blocking(move |conn| {
-            let res = (|| -> Result<(usize, usize), String> {
+            let res = (|| -> Result<(usize, usize, usize, usize), String> {
+                let folders_synced = folder_batches.len();
+                let mut messages_synced = 0usize;
+                for (fid, name, msgs) in folder_batches {
+                    let (_mb_id, n) = upsert_graph_mail(
+                        conn,
+                        &blobs_clone,
+                        account_id,
+                        &fid,
+                        &name,
+                        &msgs,
+                        now_utc,
+                    )?;
+                    messages_synced += n;
+                }
                 let e = upsert_graph_events(conn, account_id, &email, raw_events, now_utc)?;
                 let c = upsert_graph_contacts(conn, account_id, &email, raw_contacts)?;
-                Ok((e, c))
+                Ok((folders_synced, messages_synced, e, c))
             })();
             Ok(res)
         })
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string());
-    let (events_synced, contacts_synced) = synced?;
+    let (folders_synced, messages_synced, events_synced, contacts_synced) = synced?;
 
     Ok(GraphSyncResultDto {
         account_id,
+        folders_synced,
+        messages_synced,
         events_synced,
         contacts_synced,
         inbox_checked,
         inbox_messages_seen,
         detail: format!(
-            "Synced {events_synced} calendar events and {contacts_synced} contacts via Microsoft Graph{}",
-            if inbox_checked {
-                format!(" (Graph Mail reachable: {inbox_messages_seen} recent inbox items)")
-            } else {
-                String::new()
-            }
+            "Synced {folders_synced} mail folders ({messages_synced} messages), {events_synced} calendar events, and {contacts_synced} contacts via Microsoft Graph"
         ),
     })
 }
@@ -529,5 +1210,116 @@ mod tests {
             serde_json::json!({ "dateTime": "2026-12-25T00:00:00.0000000", "timeZone": "UTC" });
         let ts2 = parse_graph_datetime(Some(&all_day), true).expect("all-day timestamp");
         assert!(ts2 > ts);
+    }
+
+    #[test]
+    fn maps_graph_well_known_folder_roles() {
+        assert_eq!(map_graph_folder_role("Inbox"), Some("inbox"));
+        assert_eq!(map_graph_folder_role("Sent Items"), Some("sent"));
+        assert_eq!(map_graph_folder_role("Drafts"), Some("drafts"));
+        assert_eq!(map_graph_folder_role("Archive"), Some("archive"));
+        assert_eq!(map_graph_folder_role("Deleted Items"), Some("trash"));
+        assert_eq!(map_graph_folder_role("Junk Email"), Some("junk"));
+        assert_eq!(map_graph_folder_role("Projects"), None);
+    }
+
+    #[test]
+    fn builds_graph_sendmail_payload_with_recipients() {
+        let req = GraphSendMailRequest {
+            account_id: 1,
+            to: vec!["alice@example.com".into()],
+            cc: vec!["bob@example.com".into()],
+            bcc: vec![],
+            subject: "Hello".into(),
+            body: "<p>Hi</p>".into(),
+            is_html: true,
+        };
+        let payload = build_send_mail_payload(&req);
+        assert_eq!(payload["message"]["subject"], "Hello");
+        assert_eq!(payload["message"]["body"]["contentType"], "HTML");
+        assert_eq!(
+            payload["message"]["toRecipients"][0]["emailAddress"]["address"],
+            "alice@example.com"
+        );
+        assert_eq!(
+            payload["message"]["ccRecipients"][0]["emailAddress"]["address"],
+            "bob@example.com"
+        );
+        assert_eq!(payload["saveToSentItems"], true);
+    }
+
+    #[test]
+    fn upserts_graph_mail_idempotently_and_stores_body_blob() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = lm_store::Store::open(dir.path().join("s.db")).expect("store");
+        let blobs = Blobs::open(dir.path().join("blobs")).expect("blobs");
+        let conn = store.conn();
+
+        conn.execute(
+            "INSERT INTO accounts (uuid, display_name, email, kind, protocol_config, secret_handle, sync_policy, state, created_at, updated_at)
+             VALUES ('u-gr-1', 'Work', 'me@corp.test', 'imap', '{}', 'h1', '{}', '{}', 1000, 1000)",
+            [],
+        )
+        .expect("insert account");
+        let account_id = conn.last_insert_rowid();
+
+        let msgs = vec![json!({
+            "id": "g-msg-1",
+            "internetMessageId": "<abc123@corp.test>",
+            "subject": "Quarterly Plan",
+            "bodyPreview": "See attached plan",
+            "body": { "contentType": "html", "content": "<p>See attached plan</p>" },
+            "from": { "emailAddress": { "name": "Alice", "address": "alice@corp.test" } },
+            "toRecipients": [{ "emailAddress": { "name": "Me", "address": "me@corp.test" } }],
+            "receivedDateTime": "2026-12-22T12:00:00Z",
+            "isRead": false,
+            "isDraft": false,
+            "flag": { "flagStatus": "flagged" },
+            "hasAttachments": true
+        })];
+
+        let (mb1, n1) = upsert_graph_mail(
+            conn,
+            &blobs,
+            account_id,
+            "inbox-id",
+            "Inbox",
+            &msgs,
+            1_700_000_000,
+        )
+        .expect("upsert 1");
+        assert_eq!(n1, 1);
+
+        let (mb2, n2) = upsert_graph_mail(
+            conn,
+            &blobs,
+            account_id,
+            "inbox-id",
+            "Inbox",
+            &msgs,
+            1_700_000_100,
+        )
+        .expect("upsert 2");
+        assert_eq!(mb1, mb2);
+        assert_eq!(n2, 1);
+
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))
+            .expect("count");
+        let part_hash: String = conn
+            .query_row(
+                "SELECT blob_hash FROM message_parts WHERE part_path = '1'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("hash");
+        let role: String = conn
+            .query_row("SELECT role FROM mailboxes WHERE id = ?1", [mb1], |r| {
+                r.get(0)
+            })
+            .expect("role");
+        assert_eq!(count, 1);
+        assert_eq!(role, "inbox");
+        assert!(!part_hash.is_empty());
     }
 }

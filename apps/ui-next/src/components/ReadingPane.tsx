@@ -62,6 +62,7 @@ interface Props {
   readonly activeThreadMsgId?: number;
   readonly onSelectThreadMessage?: (id: number) => void;
   readonly onSnooze?: (untilUtc: number) => void;
+  readonly onSetFollowUp?: (messageId: number, remindAt: number) => void;
   readonly onMoveTo?: (destMailboxId: number) => void;
   readonly moveTargets?: readonly MoveTargetMailbox[];
   readonly onSaveAttachment?: (messageId: number, partId: number) => void;
@@ -105,7 +106,7 @@ export function ReadingPane({
   messages, selection, showAddresses, headerOpen: open, onToggleHeader,
   body, imip, onAllowRemote, onRespondImip, onViewInCalendar, onArchive, onDelete, onMarkRead, onToggleFlag,
   onSetFlagColour, onBlockSender, onUnsubscribe, onOneClickUnsubscribe, threadMembers, activeThreadMsgId, onSelectThreadMessage,
-  onSnooze, onMoveTo, moveTargets,
+  onSnooze, onSetFollowUp, onMoveTo, moveTargets,
   onSaveAttachment, onSaveAllAttachments, onOpenAttachment, onQuickReply, onPopOutReply, onReply, onReplyAll, onForward, onExportEml, onViewSource,
   onPreviewAttachment, onCreateRuleFromMessage, onFilterFromSender, onComposeToAddr, onAddContactFromSender, contactLookup, storeBacked,
   isMuted, onToggleMuteThread, mailTags, activeTagIds, onToggleTag,
@@ -114,6 +115,7 @@ export function ReadingPane({
   const [exportNote, setExportNote] = useState<string>("");
   const [snoozeOpen, setSnoozeOpen] = useState(false);
   const [snoozeCustom, setSnoozeCustom] = useState("");
+  const [followUpOpen, setFollowUpOpen] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
   const [flagOpen, setFlagOpen] = useState(false);
   const [tagPopOpen, setTagPopOpen] = useState(false);
@@ -602,12 +604,49 @@ export function ReadingPane({
                 className={`rp-act-btn${snoozeOpen ? " is-active" : ""}`}
                 onClick={() => {
                   setFlagOpen(false);
+                  setFollowUpOpen(false);
                   setSnoozeOpen((v) => !v);
                 }}
               >
                 <Icon name="clock" size={12} /> Snooze
               </button>
               {snoozeOpen && renderSnoozePopover()}
+            </span>
+          )}
+          {onSetFollowUp && (
+            <span className="rp-pop-anchor">
+              <button
+                type="button"
+                className={`rp-act-btn${followUpOpen ? " is-active" : ""}`}
+                onClick={() => {
+                  setFlagOpen(false);
+                  setSnoozeOpen(false);
+                  setFollowUpOpen((v) => !v);
+                }}
+              >
+                <Icon name="clock" size={12} /> Follow Up
+              </button>
+              {followUpOpen && (
+                <div className="rp-snooze-pop" role="menu" aria-label="Follow up if no reply">
+                  {[
+                    { label: "Tomorrow (1d)", days: 1 },
+                    { label: "In 3 days", days: 3 },
+                    { label: "In 1 week", days: 7 },
+                  ].map((opt) => (
+                    <button
+                      key={opt.days}
+                      type="button"
+                      className="rp-snooze-item"
+                      onClick={() => {
+                        setFollowUpOpen(false);
+                        onSetFollowUp(Number(m.id), Math.floor(Date.now() / 1000) + opt.days * 86400);
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </span>
           )}
           {onSetFlagColour && (

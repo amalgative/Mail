@@ -52,6 +52,7 @@ mod compose;
 mod contacts;
 mod crypto;
 mod dav_sync;
+mod follow_up;
 mod imap_ops;
 mod importer;
 mod junk;
@@ -1816,6 +1817,9 @@ fn store_handles() -> Option<StoreHandles> {
     let _ = calendar::ensure_default_calendars(store.conn());
     let _ = contacts::ensure_default_address_book(store.conn());
     oauth_ipc::hydrate_oauth_cache(store.conn());
+    if let Some(dir) = store_path().parent() {
+        lm_secrets::vault::set_data_dir(dir.to_path_buf());
+    }
     // 02 §4's numbers: eight readers, bounded queues.
     let (writer, pool) = match store.split(lm_store::PoolConfig::default()) {
         Ok(v) => v,
@@ -2606,14 +2610,25 @@ async fn archive_messages(
 
 static LAUNCH_ACTION: OnceLock<std::sync::Mutex<Option<String>>> = OnceLock::new();
 
+const MAX_LAUNCH_URI_LEN: usize = 2048;
+
 fn parse_launch_arg(args: &[String]) -> Option<String> {
     for raw in args.iter().skip(1) {
         let trimmed = raw.trim();
+        if trimmed.len() > MAX_LAUNCH_URI_LEN {
+            continue;
+        }
         if trimmed == "--compose" || trimmed == "--new-event" {
             return Some(trimmed.to_string());
         }
         if trimmed.len() > 7
             && trimmed[..7].eq_ignore_ascii_case("mailto:")
+            && !trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
+        {
+            return Some(trimmed.to_string());
+        }
+        if trimmed.len() > 18
+            && trimmed[..18].eq_ignore_ascii_case("amalgative-mail://")
             && !trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
         {
             return Some(trimmed.to_string());
@@ -2632,6 +2647,138 @@ fn parse_launch_arg(args: &[String]) -> Option<String> {
         }
     }
     None
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AmalgativeMailLinkTarget {
+    found: bool,
+    message_id: Option<i64>,
+    thread_id: Option<i64>,
+    search_query: Option<String>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ParsedMailLink {
+    message_id_hdr: Option<String>,
+    message_id: Option<i64>,
+    thread_id: Option<i64>,
+    query: Option<String>,
+}
+
+fn parse_amalgative_mail_uri(uri: &str) -> Result<ParsedMailLink, String> {
+    let trimmed = uri.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_LAUNCH_URI_LEN
+        || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return Err("Invalid amalgative-mail:// URI.".into());
+    }
+    let parsed = url::Url::parse(trimmed).map_err(|e| format!("Invalid URI: {e}"))?;
+    if !parsed.scheme().eq_ignore_ascii_case("amalgative-mail") {
+        return Err("Expected amalgative-mail:// scheme.".into());
+    }
+    let mut out = ParsedMailLink::default();
+    for (k, v) in parsed.query_pairs() {
+        let val = v.trim();
+        if val.is_empty() {
+            continue;
+        }
+        match k.as_ref() {
+            "messageId" | "message_id_hdr" | "msgid" => {
+                out.message_id_hdr = Some(val.trim_matches(['<', '>']).to_owned());
+            }
+            "id" | "rowId" => {
+                out.message_id = val.parse::<i64>().ok();
+            }
+            "threadId" | "thread_id" => {
+                out.thread_id = val.parse::<i64>().ok();
+            }
+            "query" | "q" => {
+                out.query = Some(val.to_owned());
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+async fn resolve_amalgative_mail_link(
+    state: tauri::State<'_, StoreHandles>,
+    uri: String,
+) -> Result<AmalgativeMailLinkTarget, String> {
+    let parsed = parse_amalgative_mail_uri(&uri)?;
+    let writer = state.writer.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        writer
+            .write_blocking(move |conn| {
+                use rusqlite::OptionalExtension;
+                if let Some(ref hdr) = parsed.message_id_hdr {
+                    let row: Option<(i64, Option<i64>)> = conn
+                        .query_row(
+                            "SELECT id, thread_id FROM messages
+                             WHERE message_id_hdr = ?1 OR message_id_hdr = ?2
+                             LIMIT 1",
+                            rusqlite::params![hdr, format!("<{hdr}>")],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )
+                        .optional()?;
+                    if let Some((mid, tid)) = row {
+                        return Ok(AmalgativeMailLinkTarget {
+                            found: true,
+                            message_id: Some(mid),
+                            thread_id: tid,
+                            search_query: None,
+                        });
+                    }
+                }
+                if let Some(id) = parsed.message_id {
+                    let row: Option<(i64, Option<i64>)> = conn
+                        .query_row(
+                            "SELECT id, thread_id FROM messages WHERE id = ?1 LIMIT 1",
+                            [id],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )
+                        .optional()?;
+                    if let Some((mid, tid)) = row {
+                        return Ok(AmalgativeMailLinkTarget {
+                            found: true,
+                            message_id: Some(mid),
+                            thread_id: tid,
+                            search_query: None,
+                        });
+                    }
+                }
+                if let Some(tid) = parsed.thread_id {
+                    let row: Option<i64> = conn
+                        .query_row(
+                            "SELECT id FROM messages WHERE thread_id = ?1 ORDER BY date_received DESC LIMIT 1",
+                            [tid],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    if let Some(mid) = row {
+                        return Ok(AmalgativeMailLinkTarget {
+                            found: true,
+                            message_id: Some(mid),
+                            thread_id: Some(tid),
+                            search_query: None,
+                        });
+                    }
+                }
+                let fallback_query = parsed.query.or(parsed.message_id_hdr);
+                Ok(AmalgativeMailLinkTarget {
+                    found: false,
+                    message_id: None,
+                    thread_id: parsed.thread_id,
+                    search_query: fallback_query,
+                })
+            })
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -2667,6 +2814,19 @@ fn read_eml_file_preview(path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
+fn get_local_vault_status() -> lm_secrets::vault::VaultStatus {
+    lm_secrets::vault::vault_status()
+}
+
+#[tauri::command]
+fn unlock_local_vault(
+    passphrase: String,
+    create_if_missing: bool,
+) -> Result<lm_secrets::vault::VaultStatus, String> {
+    lm_secrets::vault::unlock_vault(&passphrase, create_if_missing).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn get_oauth_provider_config(
     state: tauri::State<'_, StoreHandles>,
 ) -> Result<oauth_ipc::OAuthProviderConfigDto, String> {
@@ -2697,14 +2857,123 @@ async fn save_oauth_provider_config(
 }
 
 #[tauri::command]
+async fn set_follow_up(
+    state: tauri::State<'_, StoreHandles>,
+    message_id: i64,
+    remind_at: i64,
+    note: Option<String>,
+) -> Result<(), String> {
+    let now = unix_now();
+    state
+        .writer
+        .write(move |conn| {
+            Ok(follow_up::set_follow_up(
+                conn,
+                message_id,
+                remind_at,
+                note.as_deref(),
+                now,
+            ))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn list_follow_ups(
+    state: tauri::State<'_, StoreHandles>,
+) -> Result<Vec<follow_up::FollowUpItemDto>, String> {
+    let now = unix_now();
+    state
+        .writer
+        .write(move |conn| Ok(follow_up::list_follow_ups(conn, now)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn dismiss_follow_up(
+    state: tauri::State<'_, StoreHandles>,
+    message_id: i64,
+) -> Result<(), String> {
+    let now = unix_now();
+    state
+        .writer
+        .write(move |conn| Ok(follow_up::dismiss_follow_up(conn, message_id, now)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn snooze_follow_up(
+    state: tauri::State<'_, StoreHandles>,
+    message_id: i64,
+    remind_at: i64,
+) -> Result<(), String> {
+    let now = unix_now();
+    state
+        .writer
+        .write(move |conn| {
+            Ok(follow_up::snooze_follow_up(
+                conn, message_id, remind_at, now,
+            ))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn sync_microsoft_graph_account(
     state: tauri::State<'_, StoreHandles>,
     account_id: i64,
 ) -> Result<ms_graph::GraphSyncResultDto, String> {
     let writer = state.writer.clone();
+    let blobs = state.blobs.clone();
     let now = unix_now();
     tauri::async_runtime::spawn_blocking(move || {
-        ms_graph::sync_account_blocking(&writer, account_id, now)
+        ms_graph::sync_account_blocking(&writer, &blobs, account_id, now)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn send_microsoft_graph_mail(
+    state: tauri::State<'_, StoreHandles>,
+    input: ms_graph::GraphSendMailRequest,
+) -> Result<(), String> {
+    let writer = state.writer.clone();
+    let now = unix_now();
+    tauri::async_runtime::spawn_blocking(move || {
+        ms_graph::send_graph_mail_blocking(&writer, &input, now)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn create_microsoft_graph_event(
+    state: tauri::State<'_, StoreHandles>,
+    input: ms_graph::GraphCreateEventRequest,
+) -> Result<String, String> {
+    let writer = state.writer.clone();
+    let now = unix_now();
+    tauri::async_runtime::spawn_blocking(move || {
+        ms_graph::create_graph_event_blocking(&writer, &input, now)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn create_microsoft_graph_contact(
+    state: tauri::State<'_, StoreHandles>,
+    input: ms_graph::GraphCreateContactRequest,
+) -> Result<String, String> {
+    let writer = state.writer.clone();
+    let now = unix_now();
+    tauri::async_runtime::spawn_blocking(move || {
+        ms_graph::create_graph_contact_blocking(&writer, &input, now)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -3025,12 +3294,21 @@ async fn amalgative_set_sync_passphrase(passphrase: String) -> Result<(), String
 async fn amalgative_config_sync_push(
     state: tauri::State<'_, StoreHandles>,
     ui_prefs_json: String,
+    force: Option<bool>,
 ) -> Result<amalgative::AmalgativeConfigSyncResultDto, String> {
     let writer = state.writer.clone();
     let now = unix_now();
+    let force_overwrite = force.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
         writer
-            .write_blocking(move |conn| Ok(amalgative::config_sync_push(conn, &ui_prefs_json, now)))
+            .write_blocking(move |conn| {
+                Ok(amalgative::config_sync_push(
+                    conn,
+                    &ui_prefs_json,
+                    force_overwrite,
+                    now,
+                ))
+            })
             .map_err(|e| e.to_string())?
     })
     .await
@@ -3509,31 +3787,63 @@ async fn save_event(
 
 #[tauri::command]
 async fn delete_event(state: tauri::State<'_, StoreHandles>, event_id: i64) -> Result<(), String> {
-    state
-        .writer
+    let writer = state.writer.clone();
+    let graph_target: Option<(i64, String)> = writer
         .write(move |conn| {
-            let meta: Option<(i64, Option<String>, Option<String>)> = conn
+            struct EventDeleteMeta {
+                cal_id: i64,
+                href: Option<String>,
+                etag: Option<String>,
+                acct_id: Option<i64>,
+                uid: String,
+            }
+            let meta = conn
                 .query_row(
-                    "SELECT calendar_id, href, etag FROM events WHERE id = ?1",
+                    "SELECT e.calendar_id, e.href, e.etag, c.account_id, e.uid
+                     FROM events e
+                     JOIN calendars c ON c.id = e.calendar_id
+                     WHERE e.id = ?1",
                     [event_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| {
+                        Ok(EventDeleteMeta {
+                            cal_id: r.get(0)?,
+                            href: r.get(1)?,
+                            etag: r.get(2)?,
+                            acct_id: r.get(3)?,
+                            uid: r.get(4)?,
+                        })
+                    },
                 )
                 .ok();
             if let Err(e) = calendar::delete_event(conn, event_id) {
                 return Ok(Err(e));
             }
-            if let Some((cal_id, href, etag)) = meta {
+            let mut graph_del = None;
+            if let Some(m) = meta {
                 let _ = dav_sync::delete_event_writeback(
                     conn,
-                    cal_id,
-                    href.as_deref(),
-                    etag.as_deref(),
+                    m.cal_id,
+                    m.href.as_deref(),
+                    m.etag.as_deref(),
                 );
+                if let (Some(acct_id), Some(gid)) = (m.acct_id, m.uid.strip_prefix("msgraph:")) {
+                    if !gid.is_empty() {
+                        graph_del = Some((acct_id, gid.to_owned()));
+                    }
+                }
             }
-            Ok(Ok(()))
+            Ok(Ok(graph_del))
         })
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())??;
+    if let Some((account_id, gid)) = graph_target {
+        let now = unix_now();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            let _ = ms_graph::delete_graph_event_blocking(&writer, account_id, &gid, now);
+        })
+        .await;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -6315,9 +6625,19 @@ fn main() {
             get_contact_photo,
             delete_contact_photo,
             read_eml_file_preview,
+            resolve_amalgative_mail_link,
+            get_local_vault_status,
+            unlock_local_vault,
             get_oauth_provider_config,
             save_oauth_provider_config,
             sync_microsoft_graph_account,
+            send_microsoft_graph_mail,
+            create_microsoft_graph_event,
+            create_microsoft_graph_contact,
+            set_follow_up,
+            list_follow_ups,
+            dismiss_follow_up,
+            snooze_follow_up,
             open_amalgative_uri,
             amalgative_get_config,
             amalgative_save_config,
@@ -7369,5 +7689,30 @@ mod window_capability_tests {
             parse_launch_arg(&["lm-mail".into(), "/nonexistent/missing.eml".into()]),
             None
         );
+        assert_eq!(
+            parse_launch_arg(&[
+                "lm-mail".into(),
+                "amalgative-mail://open?messageId=abc%40corp.test".into()
+            ])
+            .as_deref(),
+            Some("amalgative-mail://open?messageId=abc%40corp.test")
+        );
+        assert_eq!(
+            parse_launch_arg(&[
+                "lm-mail".into(),
+                "amalgative-mail://open?q=bad\r\nheader".into()
+            ]),
+            None
+        );
+        let overlong = format!("amalgative-mail://open?q={}", "a".repeat(2100));
+        assert_eq!(parse_launch_arg(&["lm-mail".into(), overlong]), None);
+
+        let parsed = crate::parse_amalgative_mail_uri(
+            "amalgative-mail://open?messageId=%3Cabc%40corp.test%3E&threadId=42&id=9",
+        )
+        .expect("parse uri");
+        assert_eq!(parsed.message_id_hdr.as_deref(), Some("abc@corp.test"));
+        assert_eq!(parsed.thread_id, Some(42));
+        assert_eq!(parsed.message_id, Some(9));
     }
 }

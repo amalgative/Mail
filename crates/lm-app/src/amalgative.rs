@@ -53,6 +53,8 @@ struct StoredConfig {
     #[serde(default)]
     pub e2ee_sync_enabled: bool,
     #[serde(default)]
+    pub auto_e2ee_sync: bool,
+    #[serde(default)]
     pub last_sync_at: Option<i64>,
     #[serde(default)]
     pub last_sync_rev: i64,
@@ -74,6 +76,7 @@ pub struct AmalgativeConfigDto {
     pub mcp_enabled: bool,
     pub mentions_sse_enabled: bool,
     pub e2ee_sync_enabled: bool,
+    pub auto_e2ee_sync: bool,
     pub last_sync_at: Option<i64>,
     pub last_sync_rev: i64,
     pub connected: bool,
@@ -92,6 +95,8 @@ pub struct AmalgativeConfigInput {
     pub mcp_enabled: bool,
     pub mentions_sse_enabled: bool,
     pub e2ee_sync_enabled: bool,
+    #[serde(default)]
+    pub auto_e2ee_sync: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
@@ -209,6 +214,8 @@ pub struct AmalgativeMentionDto {
 #[serde(rename_all = "camelCase")]
 pub struct AmalgativeConfigSyncResultDto {
     pub ok: bool,
+    pub conflict: bool,
+    pub remote_revision: Option<i64>,
     pub revision: i64,
     pub updated_at: i64,
     pub ui_prefs_json: Option<String>,
@@ -370,6 +377,7 @@ pub fn get_config(conn: &Connection) -> AmalgativeConfigDto {
         mcp_enabled: cfg.mcp_enabled,
         mentions_sse_enabled: cfg.mentions_sse_enabled,
         e2ee_sync_enabled: cfg.e2ee_sync_enabled,
+        auto_e2ee_sync: cfg.auto_e2ee_sync,
         last_sync_at: cfg.last_sync_at,
         last_sync_rev: cfg.last_sync_rev,
         connected,
@@ -472,6 +480,7 @@ pub fn save_config(
     cfg.mcp_enabled = input.mcp_enabled;
     cfg.mentions_sse_enabled = input.mentions_sse_enabled;
     cfg.e2ee_sync_enabled = input.e2ee_sync_enabled;
+    cfg.auto_e2ee_sync = input.auto_e2ee_sync;
     if let Some(tok) = input.session_token.as_deref() {
         write_secret(SECRET_SESSION_TOKEN, tok)?;
     }
@@ -1359,6 +1368,7 @@ pub fn set_sync_passphrase(passphrase: &str) -> Result<(), String> {
 pub fn config_sync_push(
     conn: &Connection,
     ui_prefs_json: &str,
+    force: bool,
     now: i64,
 ) -> Result<AmalgativeConfigSyncResultDto, String> {
     let mut cfg = load_stored(conn);
@@ -1397,14 +1407,15 @@ pub fn config_sync_push(
     let plain = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
     let env = crate::amalgative_sync::encrypt_payload(&passphrase, &plain)?;
 
-    let body = json!({
-        "ciphertextB64": env.ciphertext_b64,
-        "nonceB64": env.nonce_b64,
-        "saltB64": env.salt_b64,
-        "kdfIterations": env.kdf_iterations,
-        "expectedRevision": cfg.last_sync_rev,
-    })
-    .to_string();
+    let mut body_obj = serde_json::Map::new();
+    body_obj.insert("ciphertextB64".into(), json!(env.ciphertext_b64));
+    body_obj.insert("nonceB64".into(), json!(env.nonce_b64));
+    body_obj.insert("saltB64".into(), json!(env.salt_b64));
+    body_obj.insert("kdfIterations".into(), json!(env.kdf_iterations));
+    if !force {
+        body_obj.insert("expectedRevision".into(), json!(cfg.last_sync_rev));
+    }
+    let body = Value::Object(body_obj).to_string();
     let auth = format!("Bearer {token}");
     let http = http_for_url(&base, 30)?;
     let resp = http
@@ -1414,10 +1425,29 @@ pub fn config_sync_push(
             &body,
         )
         .map_err(|e| format!("Config sync push failed: {e}"))?;
-    if resp.status == 409 {
-        return Err(
-            "Another device pushed newer settings. Click Pull Now first, then push again.".into(),
-        );
+    if resp.status == 409 && !force {
+        let parsed_err: Value = serde_json::from_str(&resp.body).unwrap_or(Value::Null);
+        let remote_revision = parsed_err
+            .get("remoteRevision")
+            .or_else(|| parsed_err.get("revision"))
+            .or_else(|| parsed_err.get("blob").and_then(|b| b.get("revision")))
+            .and_then(Value::as_i64);
+        return Ok(AmalgativeConfigSyncResultDto {
+            ok: false,
+            conflict: true,
+            remote_revision,
+            revision: cfg.last_sync_rev,
+            updated_at: now,
+            ui_prefs_json: None,
+            rules_merged: 0,
+            smart_mailboxes_merged: 0,
+            detail: format!(
+                "Sync conflict: another device pushed newer settings{}. Choose Keep Cloud or Keep Local.",
+                remote_revision
+                    .map(|r| format!(" (remote rev {r})"))
+                    .unwrap_or_default()
+            ),
+        });
     }
     if resp.status >= 400 {
         return Err(format!(
@@ -1436,6 +1466,8 @@ pub fn config_sync_push(
     save_stored(conn, &cfg, now)?;
     Ok(AmalgativeConfigSyncResultDto {
         ok: true,
+        conflict: false,
+        remote_revision: Some(rev),
         revision: rev,
         updated_at: now,
         ui_prefs_json: None,
@@ -1476,6 +1508,8 @@ pub fn config_sync_pull(
     let Some(blob) = parsed.get("blob").filter(|b| !b.is_null()) else {
         return Ok(AmalgativeConfigSyncResultDto {
             ok: true,
+            conflict: false,
+            remote_revision: Some(0),
             revision: 0,
             updated_at: now,
             ui_prefs_json: None,
@@ -1558,6 +1592,8 @@ pub fn config_sync_pull(
     save_stored(conn, &cfg, now)?;
     Ok(AmalgativeConfigSyncResultDto {
         ok: true,
+        conflict: false,
+        remote_revision: Some(rev),
         revision: rev,
         updated_at: now,
         ui_prefs_json: Some(payload.ui_prefs_json),

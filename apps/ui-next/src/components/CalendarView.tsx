@@ -4,6 +4,7 @@ import type { EventOccurrence } from "../ipc/EventOccurrence";
 import type { ParsedEventPreview } from "../ipc/ParsedEventPreview";
 import {
   createCalendar,
+  createMicrosoftGraphEvent,
   deleteCalendar,
   deleteCalendarEvent,
   deleteEventOccurrence,
@@ -589,6 +590,25 @@ export function CalendarView({
       attendees: mergedAttendees,
     };
     try {
+      const targetCal = calendars.find((c) => Number(c.id) === Number(payload.calendarId));
+      const graphMatch = targetCal?.uuid?.match(/^msgraph-cal-(\d+)$/);
+      if (eventDraft.id === null && graphMatch) {
+        await createMicrosoftGraphEvent({
+          accountId: Number(graphMatch[1]),
+          summary: payload.summary,
+          description: payload.description ?? "",
+          location: payload.location ?? "",
+          dtstartUtc: payload.startUtc,
+          dtendUtc: payload.endUtc,
+          isAllDay: payload.isAllDay,
+        });
+        setCalNotice("Created event in Exchange via Microsoft Graph.");
+        setInviteInput("");
+        setEventDraft(null);
+        setConfirmRecurringDelete(false);
+        await reload();
+        return;
+      }
       const savedId =
         eventDraft.id !== null && eventDraft.isRecurringSeries && seriesScope === "this"
           ? await editEventOccurrence(eventDraft.id, eventDraft.origStartUtc, {
@@ -608,7 +628,7 @@ export function CalendarView({
     } catch (e) {
       setStatusError(String(e));
     }
-  }, [eventDraft, inviteInput, seriesScope, reload]);
+  }, [eventDraft, inviteInput, seriesScope, calendars, reload]);
 
   const removeEventDraft = useCallback(
     async (scope: "this" | "all" = "all") => {

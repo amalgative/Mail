@@ -4,9 +4,9 @@ import { MESSAGES } from "./lib/messages";
 import type { MessageBody } from "./ipc/MessageBody";
 import type { ImipInvite } from "./ipc/ImipInvite";
 import type { LinkClick } from "./ipc/LinkClick";
-import { allowRemoteFrom, amalgativeGetConfig, amalgativeListMentions, applyAppimageUpdate, archiveMessages, cancelSubmission, checkForUpdates, composeAndQueue, createMailbox, deleteMailbox, deleteMessages, discardSubmission, emptyMailbox, exportMailboxMbox, exportMessageEml, fetchMessageRawSource, listSavedDrafts, listSnoozed, loadAccountStatus, loadAiSettings, loadBody, loadContacts, loadMailboxes, loadMessageImip, loadMessages, loadOccurrences, loadOutbox, loadSmartMailboxes, loadThreadMessages, loadUnifiedMessages, markAllRead, markMessagesJunk, moveMessages, notifyDesktop, oneClickUnsubscribe, openAttachment, openExternalUrl, openMessageWindow, previewAttachment, readEmlFilePreview, reconsentAccount, removeSavedDraft, removeSmartMailbox, renameMailbox, reportReady, rescheduleSubmission, respondToImip, restartIntoUpdate, retrySubmission, runRulesOnMailbox, runRulesOnMessages, saveAttachment, saveContactEntry, saveSmartMailbox, searchMessages, sendSubmissionNow, setMessageFlagColour, setMessagesFlags, snoozeMessages, syncNow, takeLaunchAction, unsnoozeMessages, type AttachmentPreviewDto, type Loaded, type UnifiedKind, type UpdateInstallResultDto } from "./lib/store";
+import { allowRemoteFrom, amalgativeConfigSyncPull, amalgativeConfigSyncPush, amalgativeGetConfig, amalgativeListMentions, applyAppimageUpdate, archiveMessages, cancelSubmission, checkForUpdates, composeAndQueue, createMailbox, deleteMailbox, deleteMessages, discardSubmission, dismissFollowUp, emptyMailbox, exportMailboxMbox, exportMessageEml, fetchMessageRawSource, listFollowUps, listSavedDrafts, listSnoozed, loadAccountStatus, loadAiSettings, loadBody, loadContacts, loadMailboxes, loadMessageImip, loadMessages, loadOccurrences, loadOutbox, loadSmartMailboxes, loadThreadMessages, loadUnifiedMessages, markAllRead, markMessagesJunk, moveMessages, notifyDesktop, oneClickUnsubscribe, openAttachment, openExternalUrl, openMessageWindow, previewAttachment, readEmlFilePreview, reconsentAccount, removeSavedDraft, removeSmartMailbox, renameMailbox, reportReady, rescheduleSubmission, resolveAmalgativeMailLink, respondToImip, restartIntoUpdate, retrySubmission, runRulesOnMailbox, runRulesOnMessages, saveAttachment, saveContactEntry, saveSmartMailbox, searchMessages, sendSubmissionNow, setFollowUp, setMessageFlagColour, setMessagesFlags, snoozeFollowUp, snoozeMessages, syncNow, takeLaunchAction, unsnoozeMessages, type AttachmentPreviewDto, type FollowUpItemDto, type Loaded, type UnifiedKind, type UpdateInstallResultDto } from "./lib/store";
 import type { UpdateCheckResultDto } from "./ipc/UpdateCheckResultDto";
-import { formatHoldDuration, getAiEnabledPref, getAutoCheckUpdatesPref, getAutoDownloadUpdatesPref, getMailTags, getMarkReadDelayMs, getMessageTagsMap, getMinimizeOnClosePref, getMutedThreads, getNotificationsPref, getShowAvatarsPref, getSkippedUpdateVersionPref, getUndoHoldSecs, hasAiEnabledPref, removeTagFromAllMessages, saveMailTags, setAiEnabledPref, setSkippedUpdateVersionPref, toggleMessageTag, toggleThreadMuted, type MailTag } from "./lib/prefs";
+import { exportAppPrefsSnapshot, formatHoldDuration, getAiEnabledPref, getAutoCheckUpdatesPref, getAutoDownloadUpdatesPref, getMailTags, getMarkReadDelayMs, getMessageTagsMap, getMinimizeOnClosePref, getMutedThreads, getNotificationsPref, getShowAvatarsPref, getSkippedUpdateVersionPref, getUndoHoldSecs, hasAiEnabledPref, importAppPrefsSnapshot, removeTagFromAllMessages, saveMailTags, setAiEnabledPref, setSkippedUpdateVersionPref, toggleMessageTag, toggleThreadMuted, type AppPrefsSnapshot, type MailTag } from "./lib/prefs";
 import type { ComposeSeed } from "./ipc/ComposeSeed";
 import type { OutboxEntry } from "./ipc/OutboxEntry";
 import type { SnoozedItem } from "./ipc/SnoozedItem";
@@ -16,6 +16,7 @@ import { CalendarView, type CalendarSpan } from "./components/CalendarView";
 import { ContactsView } from "./components/ContactsView";
 import { OutboxView } from "./components/OutboxView";
 import { SnoozedView } from "./components/SnoozedView";
+import { FollowUpsView } from "./components/FollowUpsView";
 import { DraftsView } from "./components/DraftsView";
 import { MentionsView } from "./components/MentionsView";
 import type { SavedDraft } from "./ipc/SavedDraft";
@@ -92,6 +93,7 @@ export function App() {
   /** Distinct from `selfTest === null`, which now also means "nobody asked". */
   const [selfTestRunning, setSelfTestRunning] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const prevSettingsOpenRef = useRef(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("general");
   const [unifiedView, setUnifiedView] = useState<UnifiedKind | null>(null);
   const [aboutOpen, setAboutOpen] = useState(false);
@@ -132,6 +134,47 @@ export function App() {
   // the fixture while that is in flight would flash INVENTED MAIL on every
   // normal launch before swapping it for the real thing.
   const [source, setSource] = useState<"deciding" | "fixture" | "store">("deciding");
+
+  // Quiet startup E2EE config pull when autoE2eeSync is enabled.
+  useEffect(() => {
+    if (source !== "store") return;
+    let alive = true;
+    void amalgativeGetConfig().then(async (cfg) => {
+      if (!alive || !cfg?.connected || !cfg.autoE2eeSync || !cfg.hasSyncPassphrase) return;
+      try {
+        const res = await amalgativeConfigSyncPull();
+        if (alive && res.uiPrefsJson && res.revision > cfg.lastSyncRev) {
+          importAppPrefsSnapshot(JSON.parse(res.uiPrefsJson) as AppPrefsSnapshot);
+        }
+      } catch {
+        // quiet background pull
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [source]);
+
+  // Debounced quiet E2EE config push when Settings closes.
+  useEffect(() => {
+    const wasOpen = prevSettingsOpenRef.current;
+    prevSettingsOpenRef.current = settingsOpen;
+    if (source !== "store" || !wasOpen || settingsOpen) return;
+    const t = setTimeout(() => {
+      void amalgativeGetConfig().then(async (cfg) => {
+        if (!cfg?.connected || !cfg.autoE2eeSync || !cfg.hasSyncPassphrase) return;
+        try {
+          const res = await amalgativeConfigSyncPush(JSON.stringify(exportAppPrefsSnapshot()), false);
+          if (res.conflict) {
+            setActionError(res.detail);
+          }
+        } catch {
+          // quiet background push
+        }
+      });
+    }, 2000);
+    return () => clearTimeout(t);
+  }, [source, settingsOpen]);
   const [loaded, setLoaded] = useState<Loaded | undefined>(undefined);
   const [boxes, setBoxes] = useState<readonly StoreBox[] | undefined>(undefined);
   // 03 §223's status dot, and the error detail it opens.
@@ -191,6 +234,8 @@ export function App() {
     };
   }, [source, refreshAmalgativeState]);
   const [snoozedOpen, setSnoozedOpen] = useState(false);
+  const [followUpsOpen, setFollowUpsOpen] = useState(false);
+  const [followUpItems, setFollowUpItems] = useState<readonly FollowUpItemDto[]>([]);
   const [draftsOpen, setDraftsOpen] = useState(false);
   const [savedDrafts, setSavedDrafts] = useState<readonly SavedDraft[]>([]);
   const [ruleSeed, setRuleSeed] = useState<{
@@ -1049,6 +1094,7 @@ export function App() {
     setScheduledOpen(false);
     setMentionsOpen(false);
     setSnoozedOpen(false);
+    setFollowUpsOpen(false);
     setDraftsOpen(false);
     setQuickFilter("all");
     // ⚠ Leaving the smart mailbox too. Selecting a real mailbox is leaving the
@@ -1064,6 +1110,7 @@ export function App() {
     setScheduledOpen(false);
     setMentionsOpen(false);
     setSnoozedOpen(false);
+    setFollowUpsOpen(false);
     setDraftsOpen(false);
     setQuickFilter("all");
     setOpenSmart(undefined);
@@ -1103,6 +1150,7 @@ export function App() {
   const onSelectScheduled = useCallback(() => {
     setScheduledOpen(true);
     setSnoozedOpen(false);
+    setFollowUpsOpen(false);
     setDraftsOpen(false);
     setUnifiedView(null);
     setOpenSmart(undefined);
@@ -1110,8 +1158,21 @@ export function App() {
     void refreshOutbox();
   }, [refreshOutbox]);
 
+  const refreshFollowUps = useCallback(async () => {
+    const items = await listFollowUps();
+    setFollowUpItems(items);
+  }, []);
+
+  useEffect(() => {
+    if (source !== "store") return;
+    void refreshFollowUps();
+    const t = setInterval(() => void refreshFollowUps(), 60000);
+    return () => clearInterval(t);
+  }, [source, refreshFollowUps]);
+
   const onSelectSnoozed = useCallback(() => {
     setSnoozedOpen(true);
+    setFollowUpsOpen(false);
     setScheduledOpen(false);
     setMentionsOpen(false);
     setDraftsOpen(false);
@@ -1121,8 +1182,21 @@ export function App() {
     void refreshSnoozed();
   }, [refreshSnoozed]);
 
+  const onSelectFollowUps = useCallback(() => {
+    setFollowUpsOpen(true);
+    setSnoozedOpen(false);
+    setScheduledOpen(false);
+    setMentionsOpen(false);
+    setDraftsOpen(false);
+    setUnifiedView(null);
+    setOpenSmart(undefined);
+    setQuery(EMPTY_QUERY);
+    void refreshFollowUps();
+  }, [refreshFollowUps]);
+
   const onSelectDrafts = useCallback(() => {
     setDraftsOpen(true);
+    setFollowUpsOpen(false);
     setScheduledOpen(false);
     setMentionsOpen(false);
     setSnoozedOpen(false);
@@ -1218,6 +1292,7 @@ export function App() {
     setScheduledOpen(false);
     setMentionsOpen(false);
     setSnoozedOpen(false);
+    setFollowUpsOpen(false);
     setDraftsOpen(false);
     setQuery({ tokens: [{ field: "from", value: addr.trim() }], text: "" });
   }, []);
@@ -1813,6 +1888,19 @@ export function App() {
           // ignore
         }
         openCompose();
+      } else if (/^amalgative-mail:/i.test(arg)) {
+        setMode("mail");
+        void resolveAmalgativeMailLink(arg)
+          .then((target) => {
+            if (target.found && target.messageId !== null) {
+              setSelection(new Set([Number(target.messageId)]));
+            } else if (target.searchQuery) {
+              setQuery({ tokens: [], text: target.searchQuery });
+            }
+          })
+          .catch(() => {
+            // ignore malformed launch link
+          });
       } else if (arg.startsWith("import-ics:")) {
         const icsPath = arg.slice("import-ics:".length).trim();
         if (icsPath) {
@@ -3063,7 +3151,7 @@ export function App() {
           // mailbox can be named "", so it matches nothing by construction.
           selected={
             source === "store"
-              ? openSmart !== undefined || unifiedView !== null || scheduledOpen || snoozedOpen || draftsOpen || mentionsOpen || !queryIsEmpty(query)
+              ? openSmart !== undefined || unifiedView !== null || scheduledOpen || snoozedOpen || followUpsOpen || draftsOpen || mentionsOpen || !queryIsEmpty(query)
                 ? ""
                 : mailbox.label
               : "All Inboxes"
@@ -3086,6 +3174,7 @@ export function App() {
                       onSelectMentions: () => {
                         setScheduledOpen(false);
                         setSnoozedOpen(false);
+                        setFollowUpsOpen(false);
                         setDraftsOpen(false);
                         setMentionsOpen(true);
                         setMode("mail");
@@ -3095,6 +3184,9 @@ export function App() {
                 snoozedOpen,
                 snoozedCount: snoozedItems.length,
                 onSelectSnoozed,
+                followUpsOpen,
+                followUpsCount: followUpItems.filter((i) => i.isDue).length,
+                onSelectFollowUps,
                 draftsOpen,
                 draftsCount: savedDrafts.length,
                 onSelectDrafts,
@@ -3217,6 +3309,22 @@ export function App() {
             onUnsnooze={onUnsnoozeOne}
             onReschedule={onRescheduleSnooze}
           />
+        ) : followUpsOpen && source === "store" ? (
+          <FollowUpsView
+            items={followUpItems}
+            onOpenMessage={(id) => {
+              setFollowUpsOpen(false);
+              setSelection(new Set([id]));
+            }}
+            onSnooze={async (id, remindAt) => {
+              await snoozeFollowUp(id, remindAt);
+              await refreshFollowUps();
+            }}
+            onDismiss={async (id) => {
+              await dismissFollowUp(id);
+              await refreshFollowUps();
+            }}
+          />
         ) : draftsOpen && source === "store" ? (
           <DraftsView
             drafts={savedDrafts}
@@ -3329,6 +3437,9 @@ export function App() {
                 activeThreadMsgId: viewingId,
                 onSelectThreadMessage: (id: number) => setActiveThreadMsgId(id),
                 onSnooze: onSnoozeSelected,
+                onSetFollowUp: (msgId: number, remindAt: number) => {
+                  void setFollowUp(msgId, remindAt).then(() => refreshFollowUps());
+                },
                 moveTargets,
                 onMoveTo: (destId: number) => {
                   if (selection.size > 0) onMoveMessages([...selection], destId);

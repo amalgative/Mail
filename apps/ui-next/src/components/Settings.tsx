@@ -81,7 +81,10 @@ import {
   syncCaldavSource,
   syncCarddavSource,
   deleteDavSource,
+  getLocalVaultStatus,
   getOAuthProviderConfig,
+  unlockLocalVault,
+  type VaultStatusDto,
   listDavSources,
   loadCryptoStatus,
   saveDavSource,
@@ -191,9 +194,16 @@ export function Settings({
   const [oauthMTenant, setOauthMTenant] = useState("common");
   const [oauthMGraph, setOauthMGraph] = useState(false);
   const [oauthStatus, setOauthStatus] = useState("");
+  const [vaultStatus, setVaultStatus] = useState<VaultStatusDto | null>(null);
+  const [vaultPass, setVaultPass] = useState("");
+  const [vaultMsg, setVaultMsg] = useState("");
+  const [vaultErr, setVaultErr] = useState("");
 
   useEffect(() => {
     let live = true;
+    void getLocalVaultStatus().then((st) => {
+      if (live && st) setVaultStatus(st);
+    });
     void getOAuthProviderConfig().then((cfg) => {
       if (!live || !cfg) return;
       setOauthCfg(cfg);
@@ -883,6 +893,46 @@ export function Settings({
                 onReconsent={onReconsent}
                 microsoftGraphEnabled={oauthMGraph}
               />
+
+              {vaultStatus && !vaultStatus.nativeKeyringAvailable && (
+                <div className="vault-card">
+                  <h3 className="prefs-subhead">Local Encrypted Vault (Keyring Fallback)</h3>
+                  <p className="prefs-note">
+                    No OS Secret Service was detected. Credentials can be stored in a local AES-256-GCM encrypted vault (PBKDF2 210k, mode 0600) at <code>{vaultStatus.vaultPath}</code>.
+                  </p>
+                  <div className="settings-inline-form">
+                    <input
+                      type="password"
+                      placeholder={vaultStatus.vaultExists ? "Enter vault passphrase" : "Create vault passphrase (min 6 chars)"}
+                      value={vaultPass}
+                      onChange={(e) => setVaultPass(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn primary"
+                      disabled={vaultPass.length < 6}
+                      onClick={() => {
+                        setVaultErr("");
+                        setVaultMsg("");
+                        void unlockLocalVault(vaultPass, !vaultStatus.vaultExists)
+                          .then((st) => {
+                            setVaultStatus(st);
+                            setVaultPass("");
+                            setVaultMsg(st.vaultUnlocked ? "Local vault unlocked." : "Vault locked.");
+                          })
+                          .catch((e) => setVaultErr(String(e)));
+                      }}
+                    >
+                      {vaultStatus.vaultUnlocked ? "Re-verify" : vaultStatus.vaultExists ? "Unlock Vault" : "Create Vault"}
+                    </button>
+                  </div>
+                  <p className="prefs-note">
+                    Status: <strong>{vaultStatus.vaultUnlocked ? "Unlocked" : "Locked"}</strong>
+                    {vaultMsg ? ` · ${vaultMsg}` : ""}
+                  </p>
+                  {vaultErr && <p className="onboarding-error" role="alert">{vaultErr}</p>}
+                </div>
+              )}
 
               <h3 className="prefs-subhead">OAuth &amp; Exchange (Modern Auth)</h3>
               <p className="prefs-note">
@@ -2066,16 +2116,21 @@ export function Settings({
               <div className="settings-stack">
                 <div className="dav-presets">
                   {[
-                    { label: "iCloud", url: "https://caldav.icloud.com/" },
-                    { label: "Fastmail", url: "https://caldav.fastmail.com/" },
-                    { label: "Nextcloud", url: "https://cloud.example.com/remote.php/dav/" },
-                    { label: ".ics Feed", url: "https://example.com/calendar.ics" },
+                    { label: "iCloud", url: "https://caldav.icloud.com/", kind: "caldav" as const },
+                    { label: "Fastmail", url: "https://caldav.fastmail.com/", kind: "caldav" as const },
+                    { label: "Google Calendar (CalDAV)", url: "https://apidata.googleusercontent.com/caldav/v2/", kind: "caldav" as const },
+                    { label: "Google Contacts (CardDAV)", url: "https://www.googleapis.com/carddav/v1/principals/", kind: "carddav" as const },
+                    { label: "Nextcloud", url: "https://cloud.example.com/remote.php/dav/", kind: "caldav" as const },
+                    { label: ".ics Feed", url: "https://example.com/calendar.ics", kind: "caldav" as const },
                   ].map((pr) => (
                     <button
                       key={pr.label}
                       type="button"
                       className="btn ob-provider-pill"
-                      onClick={() => setDavUrl(pr.url)}
+                      onClick={() => {
+                        setDavUrl(pr.url);
+                        setDavKind(pr.kind);
+                      }}
                     >
                       {pr.label}
                     </button>

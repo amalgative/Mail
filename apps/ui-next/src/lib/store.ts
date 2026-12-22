@@ -1631,12 +1631,70 @@ export type OAuthProviderConfigInput = {
 
 export type GraphSyncResultDto = {
   accountId: number;
+  foldersSynced: number;
+  messagesSynced: number;
   eventsSynced: number;
   contactsSynced: number;
   inboxChecked: boolean;
   inboxMessagesSeen: number;
   detail: string;
 };
+
+export type GraphSendMailRequest = {
+  accountId: number;
+  to: string[];
+  cc?: string[];
+  bcc?: string[];
+  subject: string;
+  body: string;
+  isHtml?: boolean;
+};
+
+export type GraphCreateEventRequest = {
+  accountId: number;
+  summary: string;
+  description?: string;
+  location?: string;
+  dtstartUtc: number;
+  dtendUtc: number;
+  isAllDay?: boolean;
+};
+
+export type GraphCreateContactRequest = {
+  accountId: number;
+  displayName: string;
+  givenName?: string | null;
+  familyName?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  organization?: string | null;
+};
+
+export type VaultStatusDto = {
+  nativeKeyringAvailable: boolean;
+  vaultExists: boolean;
+  vaultUnlocked: boolean;
+  vaultPath: string;
+};
+
+export async function getLocalVaultStatus(): Promise<VaultStatusDto | null> {
+  const invoke = invoker();
+  if (!invoke) return null;
+  try {
+    return (await invoke("get_local_vault_status")) as VaultStatusDto;
+  } catch {
+    return null;
+  }
+}
+
+export async function unlockLocalVault(
+  passphrase: string,
+  createIfMissing: boolean,
+): Promise<VaultStatusDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("unlock_local_vault", { passphrase, createIfMissing })) as VaultStatusDto;
+}
 
 export async function getOAuthProviderConfig(): Promise<OAuthProviderConfigDto | null> {
   const invoke = invoker();
@@ -1654,10 +1712,86 @@ export async function saveOAuthProviderConfig(input: OAuthProviderConfigInput): 
   return (await invoke("save_oauth_provider_config", { input })) as OAuthProviderConfigDto;
 }
 
+export type AmalgativeMailLinkTarget = {
+  found: boolean;
+  messageId: number | null;
+  threadId: number | null;
+  searchQuery: string | null;
+};
+
+export async function resolveAmalgativeMailLink(uri: string): Promise<AmalgativeMailLinkTarget> {
+  const invoke = invoker();
+  if (!invoke) return { found: false, messageId: null, threadId: null, searchQuery: null };
+  return (await invoke("resolve_amalgative_mail_link", { uri })) as AmalgativeMailLinkTarget;
+}
+
+export type FollowUpItemDto = {
+  messageId: number;
+  threadId: number | null;
+  subject: string;
+  senderDisplay: string;
+  toAddrs: string | null;
+  remindAt: number;
+  status: string;
+  note: string | null;
+  isDue: boolean;
+  createdAt: number;
+};
+
+export async function setFollowUp(
+  messageId: number,
+  remindAt: number,
+  note?: string | null,
+): Promise<void> {
+  const invoke = invoker();
+  if (!invoke) return;
+  await invoke("set_follow_up", { messageId, remindAt, note: note ?? null });
+}
+
+export async function listFollowUps(): Promise<FollowUpItemDto[]> {
+  const invoke = invoker();
+  if (!invoke) return [];
+  try {
+    return (await invoke("list_follow_ups")) as FollowUpItemDto[];
+  } catch {
+    return [];
+  }
+}
+
+export async function dismissFollowUp(messageId: number): Promise<void> {
+  const invoke = invoker();
+  if (!invoke) return;
+  await invoke("dismiss_follow_up", { messageId });
+}
+
+export async function snoozeFollowUp(messageId: number, remindAt: number): Promise<void> {
+  const invoke = invoker();
+  if (!invoke) return;
+  await invoke("snooze_follow_up", { messageId, remindAt });
+}
+
 export async function syncMicrosoftGraphAccount(accountId: number): Promise<GraphSyncResultDto> {
   const invoke = invoker();
   if (!invoke) throw new Error("not running in the app");
   return (await invoke("sync_microsoft_graph_account", { accountId })) as GraphSyncResultDto;
+}
+
+export async function sendMicrosoftGraphMail(input: GraphSendMailRequest): Promise<void> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  await invoke("send_microsoft_graph_mail", { input });
+}
+
+export async function createMicrosoftGraphEvent(input: GraphCreateEventRequest): Promise<string> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("create_microsoft_graph_event", { input })) as string;
+}
+
+export async function createMicrosoftGraphContact(input: GraphCreateContactRequest): Promise<string> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("create_microsoft_graph_contact", { input })) as string;
 }
 
 // ── Amalgative Server (OSS) & Amalgative Cloud Integration ───────────────────
@@ -1675,6 +1809,7 @@ export type AmalgativeConfigDto = {
   mcpEnabled: boolean;
   mentionsSseEnabled: boolean;
   e2eeSyncEnabled: boolean;
+  autoE2eeSync: boolean;
   lastSyncAt: number | null;
   lastSyncRev: number;
   connected: boolean;
@@ -1689,6 +1824,7 @@ export type AmalgativeConfigInput = {
   mcpEnabled: boolean;
   mentionsSseEnabled: boolean;
   e2eeSyncEnabled: boolean;
+  autoE2eeSync?: boolean;
 };
 
 export type AmalgativeConnectionTestDto = {
@@ -1764,6 +1900,8 @@ export type AmalgativeMentionDto = {
 
 export type AmalgativeConfigSyncResultDto = {
   ok: boolean;
+  conflict: boolean;
+  remoteRevision: number | null;
   revision: number;
   updatedAt: number;
   uiPrefsJson: string | null;
@@ -1925,10 +2063,13 @@ export async function amalgativeSetSyncPassphrase(passphrase: string): Promise<v
   await invoke("amalgative_set_sync_passphrase", { passphrase });
 }
 
-export async function amalgativeConfigSyncPush(uiPrefsJson: string): Promise<AmalgativeConfigSyncResultDto> {
+export async function amalgativeConfigSyncPush(
+  uiPrefsJson: string,
+  force = false,
+): Promise<AmalgativeConfigSyncResultDto> {
   const invoke = invoker();
   if (!invoke) throw new Error("not running in the app");
-  return (await invoke("amalgative_config_sync_push", { uiPrefsJson })) as AmalgativeConfigSyncResultDto;
+  return (await invoke("amalgative_config_sync_push", { uiPrefsJson, force })) as AmalgativeConfigSyncResultDto;
 }
 
 export async function amalgativeConfigSyncPull(): Promise<AmalgativeConfigSyncResultDto> {

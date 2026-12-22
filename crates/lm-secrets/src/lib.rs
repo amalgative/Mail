@@ -45,6 +45,7 @@
 
 pub mod record;
 pub mod store;
+pub mod vault;
 
 pub use record::{
     decode as decode_record, encode as encode_record, Expiry, RecordError, SecretRecord,

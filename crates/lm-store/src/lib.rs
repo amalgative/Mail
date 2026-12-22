@@ -221,6 +221,13 @@ const MIGRATIONS: &[Migration] = &[
         // ⚠ Purely additive: app_kv, amalgative_mentions, amalgative_filed_threads.
         destructive: false,
     },
+    Migration {
+        version: 20,
+        name: "0020_follow_ups",
+        sql: include_str!("../migrations/0020_follow_ups.sql"),
+        // ⚠ Purely additive: message_follow_ups table and idx_follow_ups_status_at index.
+        destructive: false,
+    },
 ];
 
 /// The schema version this build expects.
@@ -1664,7 +1671,9 @@ mod tests {
     /// half of this same constant lists
     /// `idx_mbt_page` and a reader comparing the two should not have to know
     /// which omissions are deliberate.
-    const UNDO_AFTER_0009: &str = "DROP TRIGGER IF EXISTS mbt_rethread;
+    const UNDO_AFTER_0009: &str = "DROP INDEX IF EXISTS idx_follow_ups_status_at;
+         DROP TABLE IF EXISTS message_follow_ups;
+         DROP TRIGGER IF EXISTS mbt_rethread;
          DROP TRIGGER IF EXISTS mbt_message_gone;
          DROP TRIGGER IF EXISTS mbt_leave;
          DROP TRIGGER IF EXISTS mbt_join;
@@ -2383,6 +2392,33 @@ mod tests {
                 [],
             )
             .unwrap();
+    }
+
+    #[test]
+    fn migration_0020_adds_message_follow_ups() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("store.db");
+        {
+            let s = Store::open(&path).unwrap();
+            s.conn()
+                .execute_batch(
+                    "DROP INDEX IF EXISTS idx_follow_ups_status_at;
+                     DROP TABLE IF EXISTS message_follow_ups;",
+                )
+                .unwrap();
+            s.conn().pragma_update(None, "user_version", 19).unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.schema_version().unwrap(), expected_version());
+        let exists: i64 = s
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'message_follow_ups'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(exists, 1);
     }
 
     #[test]

@@ -116,13 +116,16 @@ export function Accounts({ accounts, onChanged, onReconsent, microsoftGraphEnabl
                 <button
                   type="button"
                   disabled={busyId === a.id}
-                  title="Sync Exchange / Microsoft 365 Calendar & Contacts via Microsoft Graph (post-EWS)"
+                  title="Sync Exchange / Microsoft 365 Mail, Calendar & Contacts via Microsoft Graph (post-EWS)"
                   onClick={() => {
                     setBusyId(a.id);
                     setError(undefined);
                     setNotice(undefined);
                     void syncMicrosoftGraphAccount(Number(a.id))
-                      .then((r) => setNotice(r.detail))
+                      .then((r) => {
+                        setNotice(r.detail);
+                        onChanged();
+                      })
                       .catch((e) => setError(String(e)))
                       .finally(() => setBusyId(undefined));
                   }}

@@ -1144,6 +1144,25 @@ impl HttpClient {
         self.json_request(reqwest::Method::PUT, url, headers, Some(json_body))
     }
 
+    /// Execute a policy-checked HTTP PATCH with a JSON body expecting a JSON response.
+    pub fn patch_json(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        json_body: &str,
+    ) -> Result<JsonResponse, HttpError> {
+        self.json_request(reqwest::Method::PATCH, url, headers, Some(json_body))
+    }
+
+    /// Execute a policy-checked HTTP DELETE expecting an optional JSON response.
+    pub fn delete_json(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+    ) -> Result<JsonResponse, HttpError> {
+        self.json_request(reqwest::Method::DELETE, url, headers, None)
+    }
+
     /// Execute a policy-checked HTTP PUT with raw binary bytes (used for chunked
     /// uploads and direct file uploads to Amalgative Server). Redirects are refused.
     pub fn put_bytes(
@@ -1445,6 +1464,22 @@ mod http_tests {
             .post_form_json::<serde_json::Value>(&format!("https://{host}/token"), &[])
             .expect_err("local-only must refuse a Service host");
         assert!(matches!(e, HttpError::Denied(_)), "got {e:?}");
+    }
+
+    #[test]
+    fn local_only_refuses_patch_and_delete_json_for_service_hosts() {
+        let host = "graph.microsoft.com";
+        let mut local = EgressPolicy::new(EgressMode::LocalOnly);
+        local.allow(host, HostKind::Service).ok();
+        let c = HttpClient::new(local, Duration::from_secs(30)).expect("client");
+        let p = c
+            .patch_json(&format!("https://{host}/v1.0/me/messages/1"), &[], "{}")
+            .expect_err("local-only must refuse patch_json to a Service host");
+        assert!(matches!(p, HttpError::Denied(_)), "got {p:?}");
+        let d = c
+            .delete_json(&format!("https://{host}/v1.0/me/events/1"), &[])
+            .expect_err("local-only must refuse delete_json to a Service host");
+        assert!(matches!(d, HttpError::Denied(_)), "got {d:?}");
     }
 
     /// ⚠⚠ A followed redirect connects to a host NOBODY checked — the policy

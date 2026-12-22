@@ -763,9 +763,16 @@ impl SecretStore {
     }
 }
 
+enum BlockingBackend {
+    Native {
+        rt: tokio::runtime::Runtime,
+        inner: SecretStore,
+    },
+    LocalVault,
+}
+
 pub struct BlockingSecretStore {
-    rt: tokio::runtime::Runtime,
-    inner: SecretStore,
+    backend: BlockingBackend,
 }
 
 /// The environment variable that names a Secret Service collection explicitly.
@@ -797,27 +804,50 @@ impl BlockingSecretStore {
             .enable_all()
             .build()
             .map_err(|e| StoreError::Bus(format!("no runtime for the secret store: {e}")))?;
-        let mut inner = rt.block_on(SecretStore::open())?;
-        // ⚠ Applied after `open` so an unset variable changes nothing at all —
-        // the default path stays byte-for-byte what it was.
-        if let Ok(path) = std::env::var(COLLECTION_ENV) {
-            if !path.is_empty() {
-                inner.use_collection(&path)?;
+        match rt.block_on(SecretStore::open()) {
+            Ok(mut inner) => {
+                // ⚠ Applied after `open` so an unset variable changes nothing at all —
+                // the default path stays byte-for-byte what it was.
+                if let Ok(path) = std::env::var(COLLECTION_ENV) {
+                    if !path.is_empty() {
+                        inner.use_collection(&path)?;
+                    }
+                }
+                Ok(BlockingSecretStore {
+                    backend: BlockingBackend::Native { rt, inner },
+                })
             }
+            Err(e @ (StoreError::NoBackend(_) | StoreError::Bus(_)))
+                if crate::vault::is_unlocked() =>
+            {
+                let _ = e;
+                Ok(BlockingSecretStore {
+                    backend: BlockingBackend::LocalVault,
+                })
+            }
+            Err(e) => Err(e),
         }
-        Ok(BlockingSecretStore { rt, inner })
     }
 
     pub fn get(&self, handle: &str) -> Result<Option<SecretRecord>> {
-        self.rt.block_on(self.inner.get(handle))
+        match &self.backend {
+            BlockingBackend::Native { rt, inner } => rt.block_on(inner.get(handle)),
+            BlockingBackend::LocalVault => crate::vault::vault_get(handle),
+        }
     }
 
     pub fn put(&self, handle: &str, record: &SecretRecord) -> Result<()> {
-        self.rt.block_on(self.inner.put(handle, record))
+        match &self.backend {
+            BlockingBackend::Native { rt, inner } => rt.block_on(inner.put(handle, record)),
+            BlockingBackend::LocalVault => crate::vault::vault_put(handle, record),
+        }
     }
 
     pub fn delete(&self, handle: &str) -> Result<()> {
-        self.rt.block_on(self.inner.delete(handle))
+        match &self.backend {
+            BlockingBackend::Native { rt, inner } => rt.block_on(inner.delete(handle)),
+            BlockingBackend::LocalVault => crate::vault::vault_delete(handle),
+        }
     }
 }
 

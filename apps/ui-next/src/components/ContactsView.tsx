@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ContactInfo } from "../ipc/ContactInfo";
 import {
+  createMicrosoftGraphContact,
   deleteContactEntry,
   deleteContactPhoto,
   exportContactsVcard,
+  getOAuthProviderConfig,
   importContactsVcard,
+  loadAccountStatus,
   loadContacts,
   mergeContacts,
   saveContactEntry,
@@ -96,6 +99,20 @@ export function ContactsView({
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<Draft>(emptyDraft);
+  const [graphEnabled, setGraphEnabled] = useState(false);
+  const [saveToGraph, setSaveToGraph] = useState(false);
+  const [graphAccountId, setGraphAccountId] = useState<number | null>(null);
+
+  useEffect(() => {
+    void getOAuthProviderConfig().then((cfg) => {
+      if (cfg?.microsoftGraphEnabled) {
+        setGraphEnabled(true);
+        void loadAccountStatus().then((accts) => {
+          if (accts && accts.length > 0) setGraphAccountId(Number(accts[0]!.id));
+        });
+      }
+    });
+  }, []);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [statusInfo, setStatusInfo] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -354,6 +371,18 @@ export function ContactsView({
         emails: splitCsv(draft.email),
         phones: splitCsv(draft.phone),
       });
+      if (draft.id === null && saveToGraph && graphAccountId !== null) {
+        await createMicrosoftGraphContact({
+          accountId: graphAccountId,
+          displayName: name,
+          givenName: draft.givenName.trim() || null,
+          familyName: draft.familyName.trim() || null,
+          email: splitCsv(draft.email)[0] ?? null,
+          phone: splitCsv(draft.phone)[0] ?? null,
+          organization: draft.organization.trim() || null,
+        });
+      }
+      setSaveToGraph(false);
       await reload();
       setSelectedId(Number(saved.id));
       setEditing(false);
@@ -775,6 +804,16 @@ export function ContactsView({
                 />
                 VIP sender
               </label>
+              {draft.id === null && graphEnabled && graphAccountId !== null && (
+                <label className="cal-vip-chk contact-span-2">
+                  <input
+                    type="checkbox"
+                    checked={saveToGraph}
+                    onChange={(e) => setSaveToGraph(e.target.checked)}
+                  />
+                  Also save to Exchange (Microsoft Graph)
+                </label>
+              )}
             </div>
           </div>
         ) : selected ? (

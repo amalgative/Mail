@@ -4,4 +4,4 @@ export type AmalgativeConfigInput = { serverUrl: string, cloudUrl: string,
 /**
  * When `Some(non_empty)`, writes to OS keyring. When `Some("")`, clears. When `None`, keeps.
  */
-sessionToken: string | null, caldavEnabled: boolean, carddavEnabled: boolean, mcpEnabled: boolean, mentionsSseEnabled: boolean, e2eeSyncEnabled: boolean, };
+sessionToken: string | null, caldavEnabled: boolean, carddavEnabled: boolean, mcpEnabled: boolean, mentionsSseEnabled: boolean, e2eeSyncEnabled: boolean, autoE2eeSync: boolean, };

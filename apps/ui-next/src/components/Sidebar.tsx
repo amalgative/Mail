@@ -194,6 +194,9 @@ interface Props {
   readonly snoozedOpen?: boolean;
   readonly snoozedCount?: number;
   readonly onSelectSnoozed?: () => void;
+  readonly followUpsOpen?: boolean;
+  readonly followUpsCount?: number;
+  readonly onSelectFollowUps?: () => void;
   readonly draftsOpen?: boolean;
   readonly draftsCount?: number;
   readonly onSelectDrafts?: () => void;
@@ -655,6 +658,30 @@ export function Sidebar(p: Props) {
             <span className="lbl">Snoozed</span>
             {(p.snoozedCount ?? 0) > 0 && (
               <span className="count">{p.snoozedCount}</span>
+            )}
+          </div>,
+        );
+      }
+      if (p.onSelectFollowUps) {
+        out.push(
+          <div
+            key="fav-followups"
+            className="row"
+            role="button"
+            tabIndex={0}
+            aria-selected={Boolean(p.followUpsOpen)}
+            onClick={() => p.onSelectFollowUps!()}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                p.onSelectFollowUps!();
+              }
+            }}
+          >
+            <Icon name="clock" />
+            <span className="lbl">Follow-Ups</span>
+            {(p.followUpsCount ?? 0) > 0 && (
+              <span className="count">{p.followUpsCount}</span>
             )}
           </div>,
         );

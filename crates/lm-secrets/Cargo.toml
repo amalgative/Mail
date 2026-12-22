@@ -30,6 +30,9 @@ tokio = { workspace = true, features = ["rt"] }
 # transport struct at the bus boundary is the same category as `record::encode`.
 # ⚠⚠ Do NOT derive `Serialize` on anything else in this crate.
 serde = { workspace = true }
+serde_json = { workspace = true }
+ring = "0.17"
+base64 = "0.22"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time"] }
