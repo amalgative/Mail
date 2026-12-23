@@ -1022,6 +1022,124 @@ pub fn create_graph_event_blocking(
     Ok(gid)
 }
 
+/// Move a message in Exchange Online via Microsoft Graph (`POST /v1.0/me/messages/{id}/move`).
+pub fn move_graph_message_blocking(
+    writer: &lm_store::Writer,
+    account_id: i64,
+    graph_message_id: &str,
+    destination_id: &str,
+    now_utc: i64,
+) -> Result<(), String> {
+    let (_email, access_token) = load_graph_access_token(writer, account_id, now_utc)?;
+    let http = build_graph_http()?;
+    let auth = format!("Bearer {access_token}");
+    let body = json!({ "destinationId": destination_id }).to_string();
+    let resp = http
+        .post_json(
+            &format!("{GRAPH_BASE}/me/messages/{graph_message_id}/move"),
+            &[("Authorization", auth.as_str())],
+            &body,
+        )
+        .map_err(|e| format!("Microsoft Graph move message failed: {e}"))?;
+    if resp.status >= 400 && resp.status != 404 {
+        return Err(format!(
+            "Microsoft Graph move message error (HTTP {}): {}",
+            resp.status,
+            resp.body.chars().take(240).collect::<String>()
+        ));
+    }
+    Ok(())
+}
+
+/// Permanently delete a message in Exchange Online via Microsoft Graph (`DELETE /v1.0/me/messages/{id}`).
+pub fn delete_graph_message_blocking(
+    writer: &lm_store::Writer,
+    account_id: i64,
+    graph_message_id: &str,
+    now_utc: i64,
+) -> Result<(), String> {
+    let (_email, access_token) = load_graph_access_token(writer, account_id, now_utc)?;
+    let http = build_graph_http()?;
+    let auth = format!("Bearer {access_token}");
+    let resp = http
+        .delete_json(
+            &format!("{GRAPH_BASE}/me/messages/{graph_message_id}"),
+            &[("Authorization", auth.as_str())],
+        )
+        .map_err(|e| format!("Microsoft Graph delete message failed: {e}"))?;
+    if resp.status >= 400 && resp.status != 404 {
+        return Err(format!(
+            "Microsoft Graph delete message error (HTTP {}): {}",
+            resp.status,
+            resp.body.chars().take(240).collect::<String>()
+        ));
+    }
+    Ok(())
+}
+
+/// Update an existing event in Exchange Online via Microsoft Graph (`PATCH /v1.0/me/events/{id}`).
+pub fn update_graph_event_blocking(
+    writer: &lm_store::Writer,
+    account_id: i64,
+    graph_event_id: &str,
+    req: &GraphCreateEventRequest,
+    now_utc: i64,
+) -> Result<(), String> {
+    let (_email, access_token) = load_graph_access_token(writer, account_id, now_utc)?;
+    let http = build_graph_http()?;
+    let auth = format!("Bearer {access_token}");
+    let payload = json!({
+        "subject": req.summary,
+        "body": { "contentType": "Text", "content": req.description },
+        "location": { "displayName": req.location },
+        "isAllDay": req.is_all_day,
+        "start": { "dateTime": format_graph_datetime(req.dtstart_utc, req.is_all_day), "timeZone": "UTC" },
+        "end": { "dateTime": format_graph_datetime(req.dtend_utc.max(req.dtstart_utc), req.is_all_day), "timeZone": "UTC" },
+    })
+    .to_string();
+    let resp = http
+        .patch_json(
+            &format!("{GRAPH_BASE}/me/events/{graph_event_id}"),
+            &[("Authorization", auth.as_str())],
+            &payload,
+        )
+        .map_err(|e| format!("Microsoft Graph update event failed: {e}"))?;
+    if resp.status >= 400 {
+        return Err(format!(
+            "Microsoft Graph update event error (HTTP {}): {}",
+            resp.status,
+            resp.body.chars().take(240).collect::<String>()
+        ));
+    }
+    Ok(())
+}
+
+/// Resolve a local destination mailbox ID to a Graph folder ID or well-known folder name.
+pub fn graph_dest_folder_id(conn: &Connection, dest_mailbox_id: i64) -> Option<String> {
+    let (path, role): (String, Option<String>) = conn
+        .query_row(
+            "SELECT path, role FROM mailboxes WHERE id = ?1",
+            [dest_mailbox_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok()?;
+    if let Some(fid) = path.strip_prefix("graph:") {
+        if !fid.is_empty() {
+            return Some(fid.to_owned());
+        }
+    }
+    let well_known = match role.as_deref()? {
+        "inbox" => "inbox",
+        "archive" => "archive",
+        "trash" => "deleteditems",
+        "junk" => "junkemail",
+        "drafts" => "drafts",
+        "sent" => "sentitems",
+        _ => return None,
+    };
+    Some(well_known.to_owned())
+}
+
 /// Delete an event in Exchange Online via Microsoft Graph (`DELETE /v1.0/me/events/{id}`).
 pub fn delete_graph_event_blocking(
     writer: &lm_store::Writer,
@@ -1671,5 +1789,39 @@ mod tests {
 
         let targets = graph_remote_targets_for_messages(conn, &[mid]);
         assert_eq!(targets, vec![(acct, "graph-remote-42".to_string())]);
+    }
+
+    #[test]
+    fn resolves_graph_destination_folder_ids_and_well_known_roles() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = lm_store::Store::open(dir.path().join("s.db")).expect("store");
+        let conn = store.conn();
+        conn.execute(
+            "INSERT INTO accounts (uuid, display_name, email, kind, protocol_config, secret_handle, sync_policy, state, created_at, updated_at)
+             VALUES ('u-gd-1', 'Work', 'me@corp.test', 'imap', '{}', 'h1', '{}', '{}', 1000, 1000)",
+            [],
+        )
+        .expect("acct");
+        let acct = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO mailboxes (account_id, name, path, role, subscribed) VALUES (?1, 'Projects', 'graph:folder-xyz', NULL, 1)",
+            [acct],
+        )
+        .expect("custom");
+        let custom_id = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO mailboxes (account_id, name, path, role, subscribed) VALUES (?1, 'Trash', 'Trash', 'trash', 1)",
+            [acct],
+        )
+        .expect("trash");
+        let trash_id = conn.last_insert_rowid();
+        assert_eq!(
+            graph_dest_folder_id(conn, custom_id).as_deref(),
+            Some("folder-xyz")
+        );
+        assert_eq!(
+            graph_dest_folder_id(conn, trash_id).as_deref(),
+            Some("deleteditems")
+        );
     }
 }

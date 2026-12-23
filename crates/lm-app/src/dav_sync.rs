@@ -602,6 +602,100 @@ pub fn delete_contact_writeback(
         .map(|e| format!("CardDAV delete write-back failed: {e}"))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
+#[serde(rename_all = "camelCase")]
+pub struct DavDiscoveredCollectionDto {
+    pub kind: String,
+    pub name: String,
+    pub url: String,
+    pub colour: Option<String>,
+    pub read_only: bool,
+}
+
+/// Discover CalDAV calendars and/or CardDAV address books via RFC 6764
+/// `/.well-known/{caldav,carddav}` -> principal -> home-set -> collection listing.
+pub fn discover_dav_collections(
+    base_url: &str,
+    kind: &str,
+    username: &str,
+    password: &str,
+) -> Result<Vec<DavDiscoveredCollectionDto>, String> {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    let parsed = url::Url::parse(trimmed).map_err(|e| format!("Invalid server URL: {e}"))?;
+    let scheme = parsed.scheme();
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "Server URL is missing a host.".to_string())?;
+    let is_local = host == "localhost" || host == "127.0.0.1" || host == "::1";
+    if scheme != "https" && !(scheme == "http" && is_local) {
+        return Err("Only https:// (or localhost http://) URLs are allowed.".into());
+    }
+
+    let mut policy = lm_policy::EgressPolicy::new(lm_policy::EgressMode::Configured);
+    policy
+        .allow(host, lm_policy::HostKind::MailOrCalendar)
+        .map_err(|e| e.to_string())?;
+    let http = lm_policy::HttpClient::new(policy, std::time::Duration::from_secs(20))
+        .map_err(|e| e.to_string())?;
+    let auth = build_auth_header(username, password);
+    let mode = kind.trim().to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut errs = Vec::new();
+
+    if mode == "caldav" || mode == "both" {
+        let client = CalDavClient::new(&http, auth.clone());
+        match client.discover(trimmed) {
+            Ok(cols) => {
+                for c in cols {
+                    out.push(DavDiscoveredCollectionDto {
+                        kind: "caldav".into(),
+                        name: if c.display_name.trim().is_empty() {
+                            "Calendar".into()
+                        } else {
+                            c.display_name
+                        },
+                        url: c.url,
+                        colour: c.colour,
+                        read_only: c.read_only,
+                    });
+                }
+            }
+            Err(e) => errs.push(format!("CalDAV: {e}")),
+        }
+    }
+
+    if mode == "carddav" || mode == "both" {
+        let client = CardDavClient::new(&http, auth);
+        match client.discover(trimmed) {
+            Ok(cols) => {
+                for c in cols {
+                    out.push(DavDiscoveredCollectionDto {
+                        kind: "carddav".into(),
+                        name: if c.display_name.trim().is_empty() {
+                            "Address Book".into()
+                        } else {
+                            c.display_name
+                        },
+                        url: c.url,
+                        colour: None,
+                        read_only: c.read_only,
+                    });
+                }
+            }
+            Err(e) => errs.push(format!("CardDAV: {e}")),
+        }
+    }
+
+    if out.is_empty() {
+        if !errs.is_empty() {
+            return Err(errs.join(" · "));
+        }
+        return Err("No CalDAV/CardDAV collections found at that URL.".into());
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

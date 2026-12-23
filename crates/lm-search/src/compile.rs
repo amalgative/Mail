@@ -214,6 +214,40 @@ fn structured(field: Field, value: &str, now: i64, params: &mut Vec<String>) -> 
         },
         Field::Has => match v.as_str() {
             "attachment" | "attachments" => "m.has_attachments = 1".into(),
+            "pdf" => "m.id IN (SELECT mp.message_id FROM message_parts mp \
+                WHERE LOWER(mp.mime_type) = 'application/pdf' \
+                   OR LOWER(COALESCE(mp.filename, '')) LIKE '%.pdf')"
+                .into(),
+            "image" | "images" | "photo" => "m.id IN (SELECT mp.message_id FROM message_parts mp \
+                WHERE LOWER(mp.mime_type) LIKE 'image/%')"
+                .into(),
+            "doc" | "document" | "documents" => {
+                "m.id IN (SELECT mp.message_id FROM message_parts mp \
+                WHERE LOWER(mp.mime_type) LIKE '%wordprocessingml%' \
+                   OR LOWER(mp.mime_type) IN ('application/msword', 'application/rtf', 'application/vnd.oasis.opendocument.text', 'text/plain') \
+                   OR LOWER(COALESCE(mp.filename, '')) LIKE '%.doc' \
+                   OR LOWER(COALESCE(mp.filename, '')) LIKE '%.docx' \
+                   OR LOWER(COALESCE(mp.filename, '')) LIKE '%.odt' \
+                   OR LOWER(COALESCE(mp.filename, '')) LIKE '%.rtf')"
+                    .into()
+            }
+            "sheet" | "spreadsheet" => {
+                "m.id IN (SELECT mp.message_id FROM message_parts mp \
+                WHERE LOWER(mp.mime_type) LIKE '%spreadsheetml%' \
+                   OR LOWER(mp.mime_type) IN ('application/vnd.ms-excel', 'text/csv', 'application/vnd.oasis.opendocument.spreadsheet') \
+                   OR LOWER(COALESCE(mp.filename, '')) LIKE '%.xls' \
+                   OR LOWER(COALESCE(mp.filename, '')) LIKE '%.xlsx' \
+                   OR LOWER(COALESCE(mp.filename, '')) LIKE '%.csv' \
+                   OR LOWER(COALESCE(mp.filename, '')) LIKE '%.ods')"
+                    .into()
+            }
+            "archive" | "zip" => "m.id IN (SELECT mp.message_id FROM message_parts mp \
+                WHERE LOWER(mp.mime_type) IN ('application/zip', 'application/x-tar', 'application/gzip', 'application/x-7z-compressed') \
+                   OR LOWER(COALESCE(mp.filename, '')) LIKE '%.zip' \
+                   OR LOWER(COALESCE(mp.filename, '')) LIKE '%.tar' \
+                   OR LOWER(COALESCE(mp.filename, '')) LIKE '%.gz' \
+                   OR LOWER(COALESCE(mp.filename, '')) LIKE '%.7z')"
+                .into(),
             _ => "0".into(),
         },
         // 03 §9's Attachments group. ⚠ A SUBQUERY, like `mailbox:` above and
@@ -793,6 +827,11 @@ mod tests {
     fn every_generated_statement_prepares_against_the_real_schema() {
         let c = rusqlite::Connection::open_in_memory().expect("memory db");
         c.execute_batch(FIXTURE_SCHEMA).expect("schema");
+        c.execute_batch(
+            "CREATE TABLE IF NOT EXISTS message_parts (
+               id INTEGER PRIMARY KEY, message_id INTEGER, mime_type TEXT, filename TEXT);",
+        )
+        .expect("message_parts schema");
 
         for q in [
             "quarterly",
@@ -804,6 +843,11 @@ mod tests {
             "before:100 after:1",
             "larger:10 smaller:20",
             "has:attachment",
+            "has:pdf",
+            "has:image",
+            "has:doc",
+            "has:sheet",
+            "has:archive",
             "-is:unread",
             "from:alex quarterly is:unread",
             "to:ada cc:bob",

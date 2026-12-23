@@ -52,6 +52,7 @@ mod compose;
 mod contacts;
 mod crypto;
 mod dav_sync;
+mod diagnostics;
 mod follow_up;
 mod imap_ops;
 mod importer;
@@ -2647,10 +2648,32 @@ async fn archive_messages(
     message_ids: Vec<i64>,
     mailbox_id: Option<i64>,
 ) -> Result<usize, String> {
-    run_message_batch(&state, message_ids, move |conn, id, now| {
+    let writer = state.writer.clone();
+    let ids_for_graph = message_ids.clone();
+    let targets = writer
+        .write(move |conn| {
+            Ok(ms_graph::graph_remote_targets_for_messages(
+                conn,
+                &ids_for_graph,
+            ))
+        })
+        .await
+        .unwrap_or_default();
+    let changed = run_message_batch(&state, message_ids, move |conn, id, now| {
         imap_ops::archive_message(conn, id, mailbox_id, now).map_err(|e| e.to_string())
     })
-    .await
+    .await?;
+    if changed > 0 && !targets.is_empty() {
+        let now = unix_now();
+        tauri::async_runtime::spawn_blocking(move || {
+            for (account_id, remote_id) in targets {
+                let _ = ms_graph::move_graph_message_blocking(
+                    &writer, account_id, &remote_id, "archive", now,
+                );
+            }
+        });
+    }
+    Ok(changed)
 }
 
 static LAUNCH_ACTION: OnceLock<std::sync::Mutex<Option<String>>> = OnceLock::new();
@@ -2914,6 +2937,35 @@ async fn save_oauth_provider_config(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn get_connection_doctor(
+    state: tauri::State<'_, StoreHandles>,
+) -> Result<diagnostics::ConnectionDoctorReportDto, String> {
+    let now = unix_now();
+    let token = tokio_util::sync::CancellationToken::new();
+    state
+        .reader
+        .read(&token, move |conn| {
+            Ok(diagnostics::collect_connection_doctor(conn, now))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn retry_failed_operations(state: tauri::State<'_, StoreHandles>) -> Result<usize, String> {
+    let now = unix_now();
+    let reset = state
+        .writer
+        .write(move |conn| Ok(diagnostics::retry_failed_operations(conn, now)))
+        .await
+        .map_err(|e| e.to_string())??;
+    if reset > 0 {
+        submit::wake();
+    }
+    Ok(reset)
 }
 
 #[tauri::command]
@@ -3557,10 +3609,49 @@ async fn delete_messages(
     message_ids: Vec<i64>,
     mailbox_id: Option<i64>,
 ) -> Result<usize, String> {
-    run_message_batch(&state, message_ids, move |conn, id, now| {
+    let writer = state.writer.clone();
+    let ids_for_graph = message_ids.clone();
+    let (targets, already_in_trash) = writer
+        .write(move |conn| {
+            let t = ms_graph::graph_remote_targets_for_messages(conn, &ids_for_graph);
+            let in_trash = mailbox_id
+                .and_then(|mid| {
+                    conn.query_row("SELECT role FROM mailboxes WHERE id = ?1", [mid], |r| {
+                        r.get::<_, Option<String>>(0)
+                    })
+                    .ok()
+                    .flatten()
+                })
+                .is_some_and(|r| r == "trash");
+            Ok((t, in_trash))
+        })
+        .await
+        .unwrap_or_default();
+    let changed = run_message_batch(&state, message_ids, move |conn, id, now| {
         imap_ops::delete_message(conn, id, mailbox_id, now).map_err(|e| e.to_string())
     })
-    .await
+    .await?;
+    if changed > 0 && !targets.is_empty() {
+        let now = unix_now();
+        tauri::async_runtime::spawn_blocking(move || {
+            for (account_id, remote_id) in targets {
+                if already_in_trash {
+                    let _ = ms_graph::delete_graph_message_blocking(
+                        &writer, account_id, &remote_id, now,
+                    );
+                } else {
+                    let _ = ms_graph::move_graph_message_blocking(
+                        &writer,
+                        account_id,
+                        &remote_id,
+                        "deleteditems",
+                        now,
+                    );
+                }
+            }
+        });
+    }
+    Ok(changed)
 }
 
 #[tauri::command]
@@ -3570,11 +3661,34 @@ async fn move_messages(
     mailbox_id: Option<i64>,
     dest_mailbox_id: i64,
 ) -> Result<usize, String> {
-    run_message_batch(&state, message_ids, move |conn, id, now| {
+    let writer = state.writer.clone();
+    let ids_for_graph = message_ids.clone();
+    let (targets, dest_folder) = writer
+        .write(move |conn| {
+            let t = ms_graph::graph_remote_targets_for_messages(conn, &ids_for_graph);
+            let d = ms_graph::graph_dest_folder_id(conn, dest_mailbox_id);
+            Ok((t, d))
+        })
+        .await
+        .unwrap_or_default();
+    let changed = run_message_batch(&state, message_ids, move |conn, id, now| {
         imap_ops::move_message_to(conn, id, mailbox_id, dest_mailbox_id, now)
             .map_err(|e| e.to_string())
     })
-    .await
+    .await?;
+    if changed > 0 && !targets.is_empty() {
+        if let Some(dest) = dest_folder {
+            let now = unix_now();
+            tauri::async_runtime::spawn_blocking(move || {
+                for (account_id, remote_id) in targets {
+                    let _ = ms_graph::move_graph_message_blocking(
+                        &writer, account_id, &remote_id, &dest, now,
+                    );
+                }
+            });
+        }
+    }
+    Ok(changed)
 }
 
 #[tauri::command]
@@ -3884,18 +3998,83 @@ async fn save_event(
     input: calendar::EventInput,
 ) -> Result<i64, String> {
     let now = unix_now();
-    state
-        .writer
+    let writer = state.writer.clone();
+    let is_edit = input.id.is_some();
+    let (id, graph_patch): (
+        i64,
+        Option<(i64, String, ms_graph::GraphCreateEventRequest)>,
+    ) = writer
         .write(move |conn| {
             let id = match calendar::save_event(conn, input, now) {
                 Ok(id) => id,
                 Err(e) => return Ok(Err(e)),
             };
             let _ = dav_sync::push_event_writeback(conn, id);
-            Ok(Ok(id))
+            let mut gp = None;
+            if is_edit {
+                struct GraphEventMeta {
+                    acct_id: Option<i64>,
+                    uid: String,
+                    summary: String,
+                    description: String,
+                    location: String,
+                    dtstart: i64,
+                    dtend: i64,
+                    all_day: bool,
+                }
+                let row = conn
+                    .query_row(
+                        "SELECT c.account_id, e.uid, e.summary, COALESCE(e.description, ''),
+                                COALESCE(e.location, ''), e.dtstart_utc, e.dtend_utc, e.is_all_day
+                         FROM events e
+                         JOIN calendars c ON c.id = e.calendar_id
+                         WHERE e.id = ?1",
+                        [id],
+                        |r| {
+                            Ok(GraphEventMeta {
+                                acct_id: r.get(0)?,
+                                uid: r.get(1)?,
+                                summary: r.get(2)?,
+                                description: r.get(3)?,
+                                location: r.get(4)?,
+                                dtstart: r.get(5)?,
+                                dtend: r.get(6)?,
+                                all_day: r.get::<_, i64>(7)? != 0,
+                            })
+                        },
+                    )
+                    .ok();
+                if let Some(m) = row {
+                    if let (Some(aid), Some(gid)) = (m.acct_id, m.uid.strip_prefix("msgraph:")) {
+                        if !gid.is_empty() {
+                            gp = Some((
+                                aid,
+                                gid.to_owned(),
+                                ms_graph::GraphCreateEventRequest {
+                                    account_id: aid,
+                                    summary: m.summary,
+                                    description: m.description,
+                                    location: m.location,
+                                    dtstart_utc: m.dtstart,
+                                    dtend_utc: m.dtend,
+                                    is_all_day: m.all_day,
+                                },
+                            ));
+                        }
+                    }
+                }
+            }
+            Ok(Ok((id, gp)))
         })
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())??;
+    if let Some((aid, gid, req)) = graph_patch {
+        let patch_now = unix_now();
+        tauri::async_runtime::spawn_blocking(move || {
+            let _ = ms_graph::update_graph_event_blocking(&writer, aid, &gid, &req, patch_now);
+        });
+    }
+    Ok(id)
 }
 
 #[tauri::command]
@@ -4812,6 +4991,20 @@ async fn preview_attachment(
         })
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn discover_dav_collections(
+    base_url: String,
+    kind: String,
+    username: String,
+    password: String,
+) -> Result<Vec<dav_sync::DavDiscoveredCollectionDto>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        dav_sync::discover_dav_collections(&base_url, &kind, &username, &password)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -6736,6 +6929,7 @@ fn main() {
             merge_contacts,
             preview_attachment,
             list_dav_sources,
+            discover_dav_collections,
             save_dav_source,
             delete_dav_source,
             sync_dav_source_now,
@@ -6769,6 +6963,8 @@ fn main() {
             list_subscriptions,
             archive_subscription_sender,
             auto_archive_subscription_sender,
+            get_connection_doctor,
+            retry_failed_operations,
             open_amalgative_uri,
             amalgative_get_config,
             amalgative_save_config,

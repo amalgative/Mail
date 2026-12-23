@@ -1543,6 +1543,30 @@ export async function previewAttachment(
   return (await invoke("preview_attachment", { messageId, partId })) as AttachmentPreviewDto;
 }
 
+export type DavDiscoveredCollectionDto = {
+  kind: string;
+  name: string;
+  url: string;
+  colour: string | null;
+  readOnly: boolean;
+};
+
+export async function discoverDavCollections(
+  baseUrl: string,
+  kind: "caldav" | "carddav" | "both",
+  username: string,
+  password: string,
+): Promise<DavDiscoveredCollectionDto[]> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("discover_dav_collections", {
+    baseUrl,
+    kind,
+    username,
+    password,
+  })) as DavDiscoveredCollectionDto[];
+}
+
 export async function listDavSources(): Promise<readonly DavSourceDto[]> {
   const invoke = invoker();
   if (!invoke) return [];
@@ -1768,6 +1792,38 @@ export type SubscriptionSenderDto = {
   unsubscribeMailto: string | null;
   oneClick: boolean;
 };
+
+export type ConnectionDoctorItemDto = {
+  kind: string;
+  label: string;
+  detail: string;
+  status: string;
+  lastSyncAt: number | null;
+  pendingOps: number;
+};
+
+export type ConnectionDoctorReportDto = {
+  checkedAt: number;
+  totalPendingOps: number;
+  totalFailedOps: number;
+  items: ConnectionDoctorItemDto[];
+};
+
+export async function getConnectionDoctor(): Promise<ConnectionDoctorReportDto | null> {
+  const invoke = invoker();
+  if (!invoke) return null;
+  try {
+    return (await invoke("get_connection_doctor")) as ConnectionDoctorReportDto;
+  } catch {
+    return null;
+  }
+}
+
+export async function retryFailedOperations(): Promise<number> {
+  const invoke = invoker();
+  if (!invoke) return 0;
+  return Number(await invoke("retry_failed_operations"));
+}
 
 export async function listSubscriptions(): Promise<SubscriptionSenderDto[]> {
   const invoke = invoker();

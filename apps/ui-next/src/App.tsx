@@ -40,6 +40,7 @@ import { Settings, type SettingsTab } from "./components/Settings";
 import { Onboarding } from "./components/Onboarding";
 import { CommandPalette, type PaletteItem } from "./components/CommandPalette";
 import { ShortcutsModal } from "./components/ShortcutsModal";
+import { ConnectionDoctorModal } from "./components/ConnectionDoctorModal";
 import type { SetupState } from "./ipc/SetupState";
 import { callHost } from "./lib/host";
 import type { SearchSuggestionGroup } from "./ipc/SearchSuggestionGroup";
@@ -101,6 +102,7 @@ export function App() {
   const [helpOpen, setHelpOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [doctorOpen, setDoctorOpen] = useState(false);
   const [pendingImportIcsPath, setPendingImportIcsPath] = useState<string | null>(null);
   const [rawSourceOpen, setRawSourceOpen] = useState<{
     messageId: number;
@@ -193,6 +195,27 @@ export function App() {
   const [reconsentBusy, setReconsentBusy] = useState(false);
   const [reconsentResult, setReconsentResult] = useState<string | undefined>(undefined);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [mailUndoToast, setMailUndoToast] = useState<{
+    label: string;
+    messageIds: number[];
+    sourceMailboxId: number;
+  } | null>(null);
+  const mailUndoTimerRef = useRef<number | null>(null);
+
+  const showMailUndo = useCallback(
+    (label: string, messageIds: readonly number[], sourceMailboxId: number | null) => {
+      if (sourceMailboxId === null || messageIds.length === 0) return;
+      if (mailUndoTimerRef.current !== null) {
+        window.clearTimeout(mailUndoTimerRef.current);
+      }
+      setMailUndoToast({ label, messageIds: [...messageIds], sourceMailboxId });
+      mailUndoTimerRef.current = window.setTimeout(() => {
+        setMailUndoToast(null);
+        mailUndoTimerRef.current = null;
+      }, 8000);
+    },
+    [],
+  );
   const [savedAttachment, setSavedAttachment] = useState<{
     messageId: number;
     partId: number;
@@ -365,6 +388,44 @@ export function App() {
   useEffect(() => {
     void reloadStore(true);
   }, [reloadStore]);
+
+  const onUndoMailAction = useCallback(async () => {
+    const toast = mailUndoToast;
+    if (!toast) return;
+    if (mailUndoTimerRef.current !== null) {
+      window.clearTimeout(mailUndoTimerRef.current);
+      mailUndoTimerRef.current = null;
+    }
+    setMailUndoToast(null);
+    setActionError(null);
+    const res = await moveMessages(toast.messageIds, null, toast.sourceMailboxId);
+    if (!res.ok && res.error) {
+      setActionError(res.error);
+      return;
+    }
+    await reloadStore(false);
+  }, [mailUndoToast, reloadStore]);
+
+  useEffect(() => {
+    if (!mailUndoToast) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z") {
+        const el = e.target as HTMLElement | null;
+        if (
+          el &&
+          (el.tagName === "INPUT" ||
+            el.tagName === "TEXTAREA" ||
+            el.isContentEditable)
+        ) {
+          return;
+        }
+        e.preventDefault();
+        void onUndoMailAction();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [mailUndoToast, onUndoMailAction]);
 
   useEffect(() => {
     if (source !== "store" || hasAiEnabledPref()) return;
@@ -1595,28 +1656,40 @@ export function App() {
   const onArchiveSelected = useCallback(() => {
     if (source !== "store" || selection.size === 0) return;
     const ids = [...selection];
+    const srcMb = activeMailboxId;
     setActionError(null);
-    void archiveMessages(ids, activeMailboxId).then(async (res) => {
+    void archiveMessages(ids, srcMb).then(async (res) => {
       if (!res.ok) {
         if (res.error) setActionError(res.error);
         return;
       }
-      await refreshAfterAction(activeMailboxId !== null ? ids : undefined);
+      showMailUndo(
+        `Archived ${ids.length} message${ids.length === 1 ? "" : "s"}`,
+        ids,
+        srcMb,
+      );
+      await refreshAfterAction(srcMb !== null ? ids : undefined);
     });
-  }, [source, selection, activeMailboxId, refreshAfterAction]);
+  }, [source, selection, activeMailboxId, refreshAfterAction, showMailUndo]);
 
   const onDeleteSelected = useCallback(() => {
     if (source !== "store" || selection.size === 0) return;
     const ids = [...selection];
+    const srcMb = activeMailboxId;
     setActionError(null);
-    void deleteMessages(ids, activeMailboxId).then(async (res) => {
+    void deleteMessages(ids, srcMb).then(async (res) => {
       if (!res.ok) {
         if (res.error) setActionError(res.error);
         return;
       }
+      showMailUndo(
+        `Moved ${ids.length} message${ids.length === 1 ? "" : "s"} to Trash`,
+        ids,
+        srcMb,
+      );
       await refreshAfterAction(ids);
     });
-  }, [source, selection, activeMailboxId, refreshAfterAction]);
+  }, [source, selection, activeMailboxId, refreshAfterAction, showMailUndo]);
 
   const onSnoozeSelected = useCallback(
     (untilUtc: number) => {
@@ -1707,16 +1780,24 @@ export function App() {
     (isJunk: boolean) => {
       if (source !== "store" || selection.size === 0) return;
       const ids = [...selection];
+      const srcMb = activeMailboxId;
       setActionError(null);
-      void markMessagesJunk(ids, activeMailboxId, isJunk).then(async (res) => {
+      void markMessagesJunk(ids, srcMb, isJunk).then(async (res) => {
         if (!res.ok) {
           if (res.error) setActionError(res.error);
           return;
         }
+        showMailUndo(
+          isJunk
+            ? `Marked ${ids.length} message${ids.length === 1 ? "" : "s"} as Junk`
+            : `Moved ${ids.length} message${ids.length === 1 ? "" : "s"} out of Junk`,
+          ids,
+          srcMb,
+        );
         await refreshAfterAction(ids);
       });
     },
-    [source, selection, activeMailboxId, refreshAfterAction],
+    [source, selection, activeMailboxId, refreshAfterAction, showMailUndo],
   );
 
   const onApplyRulesSelected = useCallback(() => {
@@ -2153,16 +2234,22 @@ export function App() {
   const onMoveMessages = useCallback(
     (ids: readonly number[], destMailboxId: number) => {
       if (source !== "store" || ids.length === 0) return;
+      const srcMb = activeMailboxId;
       setActionError(null);
-      void moveMessages(ids, activeMailboxId, destMailboxId).then(async (res) => {
+      void moveMessages(ids, srcMb, destMailboxId).then(async (res) => {
         if (!res.ok) {
           if (res.error) setActionError(res.error);
           return;
         }
-        await refreshAfterAction(activeMailboxId !== null ? ids : undefined);
+        showMailUndo(
+          `Moved ${ids.length} message${ids.length === 1 ? "" : "s"}`,
+          ids,
+          srcMb,
+        );
+        await refreshAfterAction(srcMb !== null ? ids : undefined);
       });
     },
-    [source, activeMailboxId, refreshAfterAction],
+    [source, activeMailboxId, refreshAfterAction, showMailUndo],
   );
 
   const onCreateMailbox = useCallback(
@@ -2478,6 +2565,7 @@ export function App() {
     supportDev: () => void openExternalUrl("https://ko-fi.com/amalgative"),
     openShortcuts: () => setShortcutsOpen(true),
     openCommandPalette: () => setPaletteOpen(true),
+    openConnectionDoctor: () => setDoctorOpen(true),
     editCommand: (cmd) => {
       if (cmd === "copy") {
         const selText = window.getSelection()?.toString() ?? "";
@@ -3848,6 +3936,33 @@ export function App() {
         </div>
       )}
 
+      {mailUndoToast && (
+        <div className="mail-undo-toast" role="status" aria-live="polite">
+          <span>{mailUndoToast.label}</span>
+          <button
+            type="button"
+            className="mail-undo-btn"
+            onClick={() => void onUndoMailAction()}
+          >
+            Undo (Ctrl+Z)
+          </button>
+          <button
+            type="button"
+            className="mail-undo-dismiss"
+            aria-label="Dismiss undo notice"
+            onClick={() => {
+              if (mailUndoTimerRef.current !== null) {
+                window.clearTimeout(mailUndoTimerRef.current);
+                mailUndoTimerRef.current = null;
+              }
+              setMailUndoToast(null);
+            }}
+          >
+            ×
+          </button>
+        </div>
+      )}
+
       <div className="statusbar">
         <span>
           {/* ⚠ Pluralised. HANDOFF has carried "1 messages" as a known defect
@@ -3885,6 +4000,20 @@ export function App() {
             happen. Nobody asked for a self-test, so the status bar says
             nothing about one. */}
         <span className="right">
+          {source === "store" && (
+            <>
+              <button
+                type="button"
+                className="status-doctor-pill"
+                title="Open Connection Doctor"
+                onClick={() => setDoctorOpen(true)}
+              >
+                <span className="status status-idle" aria-hidden="true" />
+                Connections
+              </button>
+              {" · "}
+            </>
+          )}
           {selfTest
             ? `self-test ${selfTest.total - selfTest.failed}/${selfTest.total}` +
               (selfTest.failed ? ` · ${selfTest.failed} REQUIRED FAILED` : "") + " · "
@@ -4195,6 +4324,9 @@ export function App() {
       )}
       {shortcutsOpen && (
         <ShortcutsModal modifier={modifier} onClose={() => setShortcutsOpen(false)} />
+      )}
+      {doctorOpen && (
+        <ConnectionDoctorModal onClose={() => setDoctorOpen(false)} />
       )}
       {rawSourceOpen && (
         <div

@@ -51,6 +51,7 @@ export interface MenuActions {
   readonly supportDev?: () => void;
   readonly openShortcuts?: () => void;
   readonly openCommandPalette?: () => void;
+  readonly openConnectionDoctor?: () => void;
   readonly openCompose: () => void;
   readonly editCommand: (cmd: "undo" | "redo" | "cut" | "copy" | "paste") => void;
   readonly syncNow?: () => void;
@@ -342,6 +343,12 @@ export function buildMenus(s: MenuState, a: MenuActions): Menu[] {
       items: [
         { kind: "item", label: "Minimise", accel: `${mod}+M`, run: () => a.windowCommand("minimise") },
         { kind: "item", label: "Zoom", run: () => a.windowCommand("maximise") },
+        ...(a.openConnectionDoctor
+          ? [
+              { kind: "separator" as const },
+              { kind: "item" as const, label: "Connection Doctor…", run: a.openConnectionDoctor },
+            ]
+          : []),
       ],
     },
     {

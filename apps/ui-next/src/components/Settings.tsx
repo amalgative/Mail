@@ -91,7 +91,9 @@ import {
   loadCryptoStatus,
   saveDavSource,
   saveOAuthProviderConfig,
+  discoverDavCollections,
   syncDavSourceNow,
+  type DavDiscoveredCollectionDto,
   type CryptoStatusDto,
   type DavSourceDto,
   type AiSettingsDraft,
@@ -290,6 +292,7 @@ export function Settings({
   const [davPass, setDavPass] = useState("");
   const [davStatus, setDavStatus] = useState("");
   const [davBusy, setDavBusy] = useState(false);
+  const [davDiscovered, setDavDiscovered] = useState<readonly DavDiscoveredCollectionDto[]>([]);
   const [updateApplyStatus, setUpdateApplyStatus] = useState("");
   const [updateBusy, setUpdateBusy] = useState(false);
   const [autoCheckUpdates, setAutoCheckUpdates] = useState<boolean>(() => getAutoCheckUpdatesPref());
@@ -2260,7 +2263,70 @@ export function Settings({
                   />
                   <span>Enable automatic two-way background sync</span>
                 </label>
+                {davDiscovered.length > 0 && (
+                  <div className="dav-discovered-list" role="list" aria-label="Discovered collections">
+                    {davDiscovered.map((col) => (
+                      <div key={`${col.kind}-${col.url}`} className="dav-discovered-row" role="listitem">
+                        <div>
+                          <strong>{col.name}</strong>{" "}
+                          <span className="shint">
+                            ({col.kind === "carddav" ? "CardDAV" : "CalDAV"}
+                            {col.readOnly ? ", read-only" : ""})
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={davBusy}
+                          onClick={() => {
+                            setDavBusy(true);
+                            setDavStatus("");
+                            void saveDavSource({
+                              id: null,
+                              kind: col.kind === "carddav" ? "carddav" : "caldav",
+                              name: col.name,
+                              url: col.url,
+                              username: davUser.trim(),
+                              password: davPass ? davPass : null,
+                              intervalSecs: davInterval,
+                              enabled: davEnabled,
+                            })
+                              .then(async (saved) => {
+                                setDavStatus(`Subscribed to ${saved.name}.`);
+                                setDavDiscovered((xs) => xs.filter((x) => x.url !== col.url));
+                                const fresh = await listDavSources();
+                                setDavSources(fresh);
+                              })
+                              .catch((e) => setDavStatus(String(e)))
+                              .finally(() => setDavBusy(false));
+                          }}
+                        >
+                          Subscribe
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 <div className="settings-form-actions">
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={davBusy || !davUrl.trim()}
+                    onClick={() => {
+                      setDavBusy(true);
+                      setDavStatus("");
+                      setDavDiscovered([]);
+                      void discoverDavCollections(davUrl.trim(), "both", davUser.trim(), davPass)
+                        .then((cols) => {
+                          setDavDiscovered(cols);
+                          setDavStatus(`Discovered ${cols.length} collection${cols.length === 1 ? "" : "s"}.`);
+                        })
+                        .catch((e) => setDavStatus(`Discovery failed: ${String(e)}`))
+                        .finally(() => setDavBusy(false));
+                    }}
+                  >
+                    Discover
+                  </button>
                   <button
                     type="button"
                     className="btn primary"

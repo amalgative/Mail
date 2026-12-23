@@ -108,6 +108,36 @@ export function SearchField({ query, onChange, scope, onScope, suggest, onSaveSe
     setBuilderOpen(false);
   };
 
+  const daysAgoIso = (days: number) => {
+    const d = new Date(Date.now() - days * 86400 * 1000);
+    return d.toISOString().slice(0, 10);
+  };
+
+  const quickChips: readonly { label: string; field: Field; value: string }[] = [
+    { label: "Unread", field: "is", value: "unread" },
+    { label: "Flagged", field: "is", value: "flagged" },
+    { label: "Attachment", field: "has", value: "attachment" },
+    { label: "PDF", field: "has", value: "pdf" },
+    { label: "Image", field: "has", value: "image" },
+    { label: "Last 7d", field: "after", value: daysAgoIso(7) },
+    { label: "Last 30d", field: "after", value: daysAgoIso(30) },
+  ];
+
+  const toggleChip = (field: Field, value: string) => {
+    const exists = query.tokens.some((t) => t.field === field && t.value === value);
+    if (exists) {
+      onChange({
+        ...query,
+        tokens: query.tokens.filter((t) => !(t.field === field && t.value === value)),
+      });
+    } else {
+      onChange({
+        ...query,
+        tokens: [...query.tokens, { field, value }],
+      });
+    }
+  };
+
   const clearBuilder = () => {
     setBFrom("");
     setBSubject("");
@@ -296,6 +326,23 @@ export function SearchField({ query, onChange, scope, onScope, suggest, onSaveSe
               />
             </label>
           </div>
+          <div className="search-quick-chips" role="group" aria-label="Quick filters">
+            {quickChips.map((chip) => {
+              const activeChip = query.tokens.some(
+                (t) => t.field === chip.field && t.value === chip.value,
+              );
+              return (
+                <button
+                  key={`${chip.field}:${chip.value}`}
+                  type="button"
+                  className={`search-chip${activeChip ? " is-active" : ""}`}
+                  onClick={() => toggleChip(chip.field, chip.value)}
+                >
+                  {chip.label}
+                </button>
+              );
+            })}
+          </div>
           <div className="sb-actions">
             <button type="button" className="btn" onClick={clearBuilder}>
               Clear
@@ -320,6 +367,26 @@ export function SearchField({ query, onChange, scope, onScope, suggest, onSaveSe
       )}
       {open && (
         <div id="search-suggestions" role="listbox" aria-label="Search suggestions">
+          <div className="search-quick-chips" aria-hidden="true">
+            {quickChips.map((chip) => {
+              const activeChip = query.tokens.some(
+                (t) => t.field === chip.field && t.value === chip.value,
+              );
+              return (
+                <button
+                  key={`${chip.field}:${chip.value}`}
+                  type="button"
+                  className={`search-chip${activeChip ? " is-active" : ""}`}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    toggleChip(chip.field, chip.value);
+                  }}
+                >
+                  {chip.label}
+                </button>
+              );
+            })}
+          </div>
           {groups.map((g) => {
             const before = groups
               .slice(0, groups.indexOf(g))
