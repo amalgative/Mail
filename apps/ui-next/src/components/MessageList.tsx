@@ -26,6 +26,7 @@ export type ContextMessageAction =
   | "blockSender"
   | "createRule"
   | "muteThread"
+  | "copyLink"
   | "delete";
 
 interface Props {
@@ -59,6 +60,7 @@ interface Props {
   readonly msgTagsMap?: Readonly<Record<string, readonly string[]>>;
   readonly onToggleTag?: (messageId: number, tagId: string) => void;
   readonly showAvatars?: boolean;
+  readonly showDateGroups?: boolean;
   readonly contactLookup?: ReadonlyMap<string, { id: number; displayName: string; isVip: boolean }>;
   readonly onOpenPopout?: (messageId: number) => void;
   readonly onBulkAction?: (
@@ -95,6 +97,24 @@ const SORTS: Record<SortKey, (a: Message, b: Message) => number> = {
   from: (a, b) => compareText(a.from.name, b.from.name),
   subject: (a, b) => compareText(a.subject, b.subject),
 };
+
+function dateGroupLabel(tsSec: number, nowMs: number): string {
+  const msgDate = new Date(tsSec * 1000);
+  const nowDate = new Date(nowMs);
+  const startToday = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
+  const startMsg = new Date(msgDate.getFullYear(), msgDate.getMonth(), msgDate.getDate()).getTime();
+  const diffDays = Math.round((startToday - startMsg) / 86_400_000);
+  if (diffDays <= 0) return "Today";
+  if (diffDays === 1) return "Yesterday";
+  if (diffDays < 7) return "This Week";
+  if (
+    msgDate.getFullYear() === nowDate.getFullYear() &&
+    msgDate.getMonth() === nowDate.getMonth()
+  ) {
+    return "This Month";
+  }
+  return "Older";
+}
 
 export function MessageList(p: Props) {
   // NFR-2's second budget: "a hard ceiling of 8 ms for list rendering work".
@@ -422,9 +442,25 @@ export function MessageList(p: Props) {
           </div>
         )
       ) : (
-        rows.map((m, i) => (
-          <Row key={m.id} m={m} index={i} now={now} p={p} onContextMenu={onRowContextMenu} />
-        ))
+        (() => {
+          const useDateHeaders = p.sort === "date" && p.showDateGroups !== false;
+          let lastGroup = "";
+          return rows.map((m, i) => {
+            const grp = useDateHeaders ? dateGroupLabel(m.ts, now) : "";
+            const showHdr = useDateHeaders && grp !== lastGroup;
+            if (showHdr) lastGroup = grp;
+            return (
+              <div key={m.id}>
+                {showHdr && (
+                  <div className="ml-date-hdr" role="separator" aria-label={grp}>
+                    {grp}
+                  </div>
+                )}
+                <Row m={m} index={i} now={now} p={p} onContextMenu={onRowContextMenu} />
+              </div>
+            );
+          });
+        })()
       )}
 
       {ctxMenu && p.onContextAction && (
@@ -457,6 +493,19 @@ export function MessageList(p: Props) {
             </button>
           ))}
           <div className="msep" />
+          <button
+            type="button"
+            role="menuitem"
+            className="mi ctx-item"
+            onClick={() => {
+              p.onContextAction!("copyLink");
+              setCtxMenu(null);
+            }}
+          >
+            <span className="mcheck" />
+            <span>Copy Message Link</span>
+            <span className="maccel" />
+          </button>
           <button
             type="button"
             role="menuitem"

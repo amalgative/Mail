@@ -7,7 +7,9 @@ import {
   formatHoldDuration,
   getAccentPref,
   getBackdropPref,
+  getComposeDefaultsPref,
   getCryptoPrefs,
+  getDateGroupsPref,
   getDensityPref,
   getEmailTemplatesPref,
   getLocalePref,
@@ -27,7 +29,9 @@ import {
   setAccentPref,
   setAutoCheckUpdatesPref,
   setAutoDownloadUpdatesPref,
+  setComposeDefaultsPref,
   setCryptoPrefs,
+  setDateGroupsPref,
   setShowAvatarsPref,
   setSkippedUpdateVersionPref,
   type CryptoPrefs,
@@ -83,9 +87,12 @@ import {
   deleteDavSource,
   changeLocalVaultPassphrase,
   getLocalVaultStatus,
+  getMicrosoftGraphAutoReplies,
   getOAuthProviderConfig,
   lockLocalVault,
+  setMicrosoftGraphAutoReplies,
   unlockLocalVault,
+  type GraphAutoRepliesDto,
   type VaultStatusDto,
   listDavSources,
   loadCryptoStatus,
@@ -131,6 +138,7 @@ interface Props {
   readonly onSetAiEnabled: (on: boolean) => void;
   readonly onSettingsRestored?: () => void;
   readonly onShowAvatarsChange?: (on: boolean) => void;
+  readonly onDateGroupsChange?: (on: boolean) => void;
   readonly onAmalgativeConnectionChanged?: (connected: boolean) => void;
 }
 
@@ -189,6 +197,7 @@ export function Settings({
   onSetAiEnabled,
   onSettingsRestored,
   onShowAvatarsChange,
+  onDateGroupsChange,
   onAmalgativeConnectionChanged,
 }: Props) {
   const [oauthCfg, setOauthCfg] = useState<OAuthProviderConfigDto | null>(null);
@@ -301,6 +310,21 @@ export function Settings({
   );
   const [skippedVersion, setSkippedVersion] = useState<string>(() => getSkippedUpdateVersionPref());
   const [showAvatars, setShowAvatars] = useState<boolean>(() => getShowAvatarsPref());
+  const [showDateGroups, setShowDateGroups] = useState<boolean>(() => getDateGroupsPref());
+  const [composeDef, setComposeDef] = useState(() => getComposeDefaultsPref());
+  const [oofAcctId, setOofAcctId] = useState<number>(() =>
+    accounts && accounts.length > 0 ? Number(accounts[0]!.id) : 0,
+  );
+  const [oofCfg, setOofCfg] = useState<GraphAutoRepliesDto>({
+    status: "disabled",
+    externalAudience: "all",
+    scheduledStartIso: null,
+    scheduledEndIso: null,
+    internalReplyMessage: "",
+    externalReplyMessage: "",
+  });
+  const [oofBusy, setOofBusy] = useState(false);
+  const [oofStatus, setOofStatus] = useState("");
   const [blockInput, setBlockInput] = useState("");
   const [templates, setTemplates] = useState<readonly EmailTemplate[]>(() =>
     getEmailTemplatesPref(),
@@ -773,6 +797,19 @@ export function Settings({
                   />
                   <span>Show sender avatars in message list</span>
                 </label>
+                <label className="prefs-check">
+                  <input
+                    type="checkbox"
+                    checked={showDateGroups}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setShowDateGroups(next);
+                      setDateGroupsPref(next);
+                      onDateGroupsChange?.(next);
+                    }}
+                  />
+                  <span>Group message list by date (Today, Yesterday, This Week…)</span>
+                </label>
               </div>
 
               <label className="prefs-label" htmlFor="pref-mark-read">
@@ -1088,6 +1125,158 @@ export function Settings({
                   {oauthStatus && <span className="shint">{oauthStatus}</span>}
                 </div>
               </div>
+
+              {accounts && accounts.length > 0 && (
+                <>
+                  <h3 className="prefs-subhead">Out of Office / Automatic Replies (Microsoft 365 / Exchange)</h3>
+                  <div className="prefs-form oof-box">
+                    <label className="prefs-label" htmlFor="oof-acct">Account:</label>
+                    <div className="prefs-control am-inline">
+                      <select
+                        id="oof-acct"
+                        value={oofAcctId || Number(accounts[0]!.id)}
+                        onChange={(e) => setOofAcctId(Number(e.target.value))}
+                      >
+                        {accounts.map((a) => (
+                          <option key={String(a.id)} value={Number(a.id)}>
+                            {a.displayName} ({a.email})
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={oofBusy}
+                        onClick={() => {
+                          const targetId = oofAcctId || Number(accounts[0]!.id);
+                          setOofBusy(true);
+                          setOofStatus("");
+                          void getMicrosoftGraphAutoReplies(targetId)
+                            .then((res) => {
+                              setOofCfg(res);
+                              setOofStatus(`Loaded (${res.status})`);
+                            })
+                            .catch((err) => setOofStatus(`Error: ${String(err)}`))
+                            .finally(() => setOofBusy(false));
+                        }}
+                      >
+                        {oofBusy ? "Loading…" : "Load from Exchange"}
+                      </button>
+                    </div>
+
+                    <label className="prefs-label" htmlFor="oof-status">Status:</label>
+                    <div className="prefs-control">
+                      <select
+                        id="oof-status"
+                        value={oofCfg.status}
+                        onChange={(e) => setOofCfg({ ...oofCfg, status: e.target.value })}
+                      >
+                        <option value="disabled">Disabled</option>
+                        <option value="alwaysEnabled">Always On</option>
+                        <option value="scheduled">Scheduled Window</option>
+                      </select>
+                    </div>
+
+                    {oofCfg.status === "scheduled" && (
+                      <>
+                        <label className="prefs-label" htmlFor="oof-start">Start (UTC):</label>
+                        <div className="prefs-control">
+                          <input
+                            id="oof-start"
+                            type="datetime-local"
+                            value={(oofCfg.scheduledStartIso ?? "").slice(0, 16)}
+                            onChange={(e) =>
+                              setOofCfg({
+                                ...oofCfg,
+                                scheduledStartIso: e.target.value ? `${e.target.value}:00` : null,
+                              })
+                            }
+                          />
+                        </div>
+                        <label className="prefs-label" htmlFor="oof-end">End (UTC):</label>
+                        <div className="prefs-control">
+                          <input
+                            id="oof-end"
+                            type="datetime-local"
+                            value={(oofCfg.scheduledEndIso ?? "").slice(0, 16)}
+                            onChange={(e) =>
+                              setOofCfg({
+                                ...oofCfg,
+                                scheduledEndIso: e.target.value ? `${e.target.value}:00` : null,
+                              })
+                            }
+                          />
+                        </div>
+                      </>
+                    )}
+
+                    <label className="prefs-label" htmlFor="oof-aud">External audience:</label>
+                    <div className="prefs-control">
+                      <select
+                        id="oof-aud"
+                        value={oofCfg.externalAudience}
+                        onChange={(e) =>
+                          setOofCfg({ ...oofCfg, externalAudience: e.target.value })
+                        }
+                      >
+                        <option value="none">Internal only (none)</option>
+                        <option value="contactsOnly">Contacts only</option>
+                        <option value="all">Everyone</option>
+                      </select>
+                    </div>
+
+                    <label className="prefs-label" htmlFor="oof-int">Internal reply:</label>
+                    <div className="prefs-control">
+                      <textarea
+                        id="oof-int"
+                        rows={2}
+                        placeholder="I am currently out of the office…"
+                        value={oofCfg.internalReplyMessage}
+                        onChange={(e) =>
+                          setOofCfg({ ...oofCfg, internalReplyMessage: e.target.value })
+                        }
+                      />
+                    </div>
+
+                    <label className="prefs-label" htmlFor="oof-ext">External reply:</label>
+                    <div className="prefs-control">
+                      <textarea
+                        id="oof-ext"
+                        rows={2}
+                        placeholder="Thank you for your email. I will return on…"
+                        value={oofCfg.externalReplyMessage}
+                        onChange={(e) =>
+                          setOofCfg({ ...oofCfg, externalReplyMessage: e.target.value })
+                        }
+                      />
+                    </div>
+
+                    <span className="prefs-label" />
+                    <div className="prefs-control am-inline">
+                      <button
+                        type="button"
+                        className="btn primary"
+                        disabled={oofBusy}
+                        onClick={() => {
+                          const targetId = oofAcctId || Number(accounts[0]!.id);
+                          setOofBusy(true);
+                          setOofStatus("");
+                          void setMicrosoftGraphAutoReplies(targetId, oofCfg)
+                            .then((saved) => {
+                              setOofCfg(saved);
+                              setOofStatus("Automatic replies updated in Exchange.");
+                            })
+                            .catch((err) => setOofStatus(`Error: ${String(err)}`))
+                            .finally(() => setOofBusy(false));
+                        }}
+                      >
+                        Save Automatic Replies
+                      </button>
+                      {oofStatus && <span className="shint">{oofStatus}</span>}
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
           )}
 
@@ -1500,6 +1689,75 @@ export function Settings({
                   </div>
                 ))
               )}
+              <h3 className="prefs-subhead">Default Font &amp; Auto-Cc / Auto-Bcc</h3>
+              <div className="prefs-form">
+                <label className="prefs-label" htmlFor="pref-comp-font">Default font:</label>
+                <div className="prefs-control">
+                  <select
+                    id="pref-comp-font"
+                    value={composeDef.fontFamily}
+                    onChange={(e) => {
+                      const next = { ...composeDef, fontFamily: e.target.value };
+                      setComposeDef(next);
+                      setComposeDefaultsPref(next);
+                    }}
+                  >
+                    <option value="">System Sans-Serif (Default)</option>
+                    <option value="Georgia, serif">Georgia (Serif)</option>
+                    <option value="'Helvetica Neue', Arial, sans-serif">Helvetica / Arial</option>
+                    <option value="ui-monospace, SFMono-Regular, Menlo, monospace">Monospace</option>
+                  </select>
+                </div>
+
+                <label className="prefs-label" htmlFor="pref-comp-size">Font size:</label>
+                <div className="prefs-control">
+                  <select
+                    id="pref-comp-size"
+                    value={composeDef.fontSizePx}
+                    onChange={(e) => {
+                      const next = { ...composeDef, fontSizePx: Number(e.target.value) };
+                      setComposeDef(next);
+                      setComposeDefaultsPref(next);
+                    }}
+                  >
+                    {[12, 13, 14, 15, 16, 18].map((px) => (
+                      <option key={px} value={px}>
+                        {px}px{px === 14 ? " (Default)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <label className="prefs-label" htmlFor="pref-auto-cc">Always Cc:</label>
+                <div className="prefs-control">
+                  <input
+                    id="pref-auto-cc"
+                    type="text"
+                    placeholder="colleague@company.com, team@company.com"
+                    value={composeDef.autoCc}
+                    onChange={(e) => {
+                      const next = { ...composeDef, autoCc: e.target.value };
+                      setComposeDef(next);
+                      setComposeDefaultsPref(next);
+                    }}
+                  />
+                </div>
+
+                <label className="prefs-label" htmlFor="pref-auto-bcc">Always Bcc:</label>
+                <div className="prefs-control">
+                  <input
+                    id="pref-auto-bcc"
+                    type="text"
+                    placeholder="archive@company.com"
+                    value={composeDef.autoBcc}
+                    onChange={(e) => {
+                      const next = { ...composeDef, autoBcc: e.target.value };
+                      setComposeDef(next);
+                      setComposeDefaultsPref(next);
+                    }}
+                  />
+                </div>
+              </div>
             </>
           )}
 

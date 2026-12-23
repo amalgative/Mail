@@ -5974,3 +5974,47 @@
   color: #22a736;
   white-space: nowrap;
 }
+
+/* --- v0.2.25: Message List Date Headers, Calendar Drag-to-Create Ghost & OOF --- */
+.ml-date-hdr {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  padding: 4px 14px;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-tertiary);
+  background: color-mix(in srgb, var(--bg-list) 92%, var(--bg-chrome));
+  border-bottom: 1px solid var(--separator);
+  backdrop-filter: blur(6px);
+}
+
+.cal-drag-create-ghost {
+  position: absolute;
+  left: 3px;
+  right: 3px;
+  z-index: 15;
+  pointer-events: none;
+  border-radius: 6px;
+  border: 1.5px dashed var(--fill-selected);
+  background: color-mix(in srgb, var(--fill-selected) 22%, transparent);
+  color: var(--text-primary);
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 3px 7px;
+  box-sizing: border-box;
+}
+
+.oof-box textarea {
+  width: 100%;
+  resize: vertical;
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--separator);
+  background: var(--bg-content);
+  color: var(--text-primary);
+}

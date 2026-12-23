@@ -2264,3 +2264,44 @@ export async function searchCalendarEvents(
     return [];
   }
 }
+
+export interface GraphAutoRepliesDto {
+  readonly status: "disabled" | "alwaysEnabled" | "scheduled" | string;
+  readonly externalAudience: "none" | "contactsOnly" | "all" | string;
+  readonly scheduledStartIso: string | null;
+  readonly scheduledEndIso: string | null;
+  readonly internalReplyMessage: string;
+  readonly externalReplyMessage: string;
+}
+
+export async function getMicrosoftGraphAutoReplies(
+  accountId: number,
+): Promise<GraphAutoRepliesDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("get_microsoft_graph_auto_replies", {
+    accountId,
+  })) as GraphAutoRepliesDto;
+}
+
+export async function setMicrosoftGraphAutoReplies(
+  accountId: number,
+  config: GraphAutoRepliesDto,
+): Promise<GraphAutoRepliesDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("set_microsoft_graph_auto_replies", {
+    accountId,
+    config,
+  })) as GraphAutoRepliesDto;
+}
+
+export async function setWindowTitle(title: string): Promise<void> {
+  const invoke = invoker();
+  if (!invoke) return;
+  try {
+    await invoke("set_window_title", { title });
+  } catch {
+    // ignore in non-tauri / headless contexts
+  }
+}

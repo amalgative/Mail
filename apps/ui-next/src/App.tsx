@@ -4,9 +4,9 @@ import { MESSAGES } from "./lib/messages";
 import type { MessageBody } from "./ipc/MessageBody";
 import type { ImipInvite } from "./ipc/ImipInvite";
 import type { LinkClick } from "./ipc/LinkClick";
-import { allowRemoteFrom, amalgativeConfigSyncPull, amalgativeConfigSyncPush, amalgativeGetConfig, amalgativeListMentions, applyAppimageUpdate, archiveMessages, archiveSubscriptionSender, autoArchiveSubscriptionSender, cancelSubmission, checkForUpdates, composeAndQueue, createMailbox, deleteMailbox, deleteMessages, discardSubmission, dismissFollowUp, emptyMailbox, exportMailboxMbox, exportMessageEml, fetchMessageRawSource, getLocalVaultStatus, listFollowUps, listSavedDrafts, listSnoozed, listSubscriptions, loadAccountStatus, loadAiSettings, loadBody, loadContacts, loadMailboxes, loadMessageImip, loadMessages, loadOccurrences, loadOutbox, loadSmartMailboxes, loadThreadMessages, loadUnifiedMessages, markAllRead, markMessagesJunk, moveMessages, notifyDesktop, oneClickUnsubscribe, openAttachment, openExternalUrl, openMessageWindow, parseNaturalEventText, previewAttachment, readEmlFilePreview, reconsentAccount, removeSavedDraft, removeSmartMailbox, renameMailbox, reportReady, rescheduleSubmission, resolveAmalgativeMailLink, respondToImip, restartIntoUpdate, retrySubmission, runRulesOnMailbox, runRulesOnMessages, saveAttachment, saveContactEntry, saveSmartMailbox, searchCalendarEvents, searchMessages, sendSubmissionNow, setFollowUp, setMessageFlagColour, setMessagesFlags, snoozeFollowUp, snoozeMessages, syncNow, takeLaunchAction, unlockLocalVault, unsnoozeMessages, type AttachmentPreviewDto, type CalendarSearchHit, type FollowUpItemDto, type Loaded, type SubscriptionSenderDto, type UnifiedKind, type UpdateInstallResultDto } from "./lib/store";
+import { allowRemoteFrom, amalgativeConfigSyncPull, amalgativeConfigSyncPush, amalgativeGetConfig, amalgativeListMentions, applyAppimageUpdate, archiveMessages, archiveSubscriptionSender, autoArchiveSubscriptionSender, cancelSubmission, checkForUpdates, composeAndQueue, createMailbox, deleteMailbox, deleteMessages, discardSubmission, dismissFollowUp, emptyMailbox, exportMailboxMbox, exportMessageEml, fetchMessageRawSource, getLocalVaultStatus, listFollowUps, listSavedDrafts, listSnoozed, listSubscriptions, loadAccountStatus, loadAiSettings, loadBody, loadContacts, loadMailboxes, loadMessageImip, loadMessages, loadOccurrences, loadOutbox, loadSmartMailboxes, loadThreadMessages, loadUnifiedMessages, markAllRead, markMessagesJunk, moveMessages, notifyDesktop, oneClickUnsubscribe, openAttachment, openExternalUrl, openMessageWindow, parseNaturalEventText, previewAttachment, readEmlFilePreview, reconsentAccount, removeSavedDraft, removeSmartMailbox, renameMailbox, reportReady, rescheduleSubmission, resolveAmalgativeMailLink, respondToImip, restartIntoUpdate, retrySubmission, runRulesOnMailbox, runRulesOnMessages, saveAttachment, saveContactEntry, saveSmartMailbox, searchCalendarEvents, searchMessages, sendSubmissionNow, setFollowUp, setMessageFlagColour, setMessagesFlags, setWindowTitle, snoozeFollowUp, snoozeMessages, syncNow, takeLaunchAction, unlockLocalVault, unsnoozeMessages, type AttachmentPreviewDto, type CalendarSearchHit, type FollowUpItemDto, type Loaded, type SubscriptionSenderDto, type UnifiedKind, type UpdateInstallResultDto } from "./lib/store";
 import type { UpdateCheckResultDto } from "./ipc/UpdateCheckResultDto";
-import { exportAppPrefsSnapshot, formatHoldDuration, getAiEnabledPref, getAutoCheckUpdatesPref, getAutoDownloadUpdatesPref, getMailTags, getMarkReadDelayMs, getMessageTagsMap, getMinimizeOnClosePref, getMutedThreads, getNotificationsPref, getShowAvatarsPref, getSkippedUpdateVersionPref, getUndoHoldSecs, hasAiEnabledPref, importAppPrefsSnapshot, removeTagFromAllMessages, saveMailTags, setAiEnabledPref, setSkippedUpdateVersionPref, toggleMessageTag, toggleThreadMuted, type AppPrefsSnapshot, type MailTag } from "./lib/prefs";
+import { exportAppPrefsSnapshot, formatHoldDuration, getAiEnabledPref, getAutoCheckUpdatesPref, getAutoDownloadUpdatesPref, getDateGroupsPref, getMailTags, getMarkReadDelayMs, getMessageTagsMap, getMinimizeOnClosePref, getMutedThreads, getNotificationsPref, getShowAvatarsPref, getSkippedUpdateVersionPref, getUndoHoldSecs, hasAiEnabledPref, importAppPrefsSnapshot, removeTagFromAllMessages, saveMailTags, setAiEnabledPref, setSkippedUpdateVersionPref, toggleMessageTag, toggleThreadMuted, type AppPrefsSnapshot, type MailTag } from "./lib/prefs";
 import type { ComposeSeed } from "./ipc/ComposeSeed";
 import type { OutboxEntry } from "./ipc/OutboxEntry";
 import type { SnoozedItem } from "./ipc/SnoozedItem";
@@ -571,6 +571,7 @@ export function App() {
   const [msgTagsMap, setMsgTagsMap] = useState<Record<string, string[]>>(() => getMessageTagsMap());
   const [activeTagId, setActiveTagId] = useState<string | null>(null);
   const [showAvatars, setShowAvatars] = useState<boolean>(() => getShowAvatarsPref());
+  const [showDateGroups, setShowDateGroups] = useState<boolean>(() => getDateGroupsPref());
   const [updateBanner, setUpdateBanner] = useState<UpdateCheckResultDto | null>(null);
   const [updateStaged, setUpdateStaged] = useState<UpdateInstallResultDto | null>(null);
   const [updateBannerBusy, setUpdateBannerBusy] = useState(false);
@@ -2599,6 +2600,11 @@ export function App() {
           const msg = findMessage(id);
           onToggleMuteThread(msg?.parent ?? id);
         }
+      } else if (action === "copyLink") {
+        const id = viewingId ?? selectedId;
+        if (id !== undefined) {
+          void navigator.clipboard?.writeText(`amalgative-mail://open?messageId=${id}`);
+        }
       } else if (action === "delete") onDeleteSelected();
     },
     [
@@ -3073,6 +3079,22 @@ export function App() {
     },
     [source],
   );
+
+  const totalInboxUnread = useMemo(() => {
+    if (boxes && boxes.length > 0) {
+      return boxes
+        .filter((b) => (b.role ?? "").toLowerCase() === "inbox")
+        .reduce((acc, b) => acc + Math.max(0, b.unread), 0);
+    }
+    return messages.filter((m) => m.unread).length;
+  }, [boxes, messages]);
+
+  useEffect(() => {
+    const title =
+      totalInboxUnread > 0 ? `Amalgative Mail (${totalInboxUnread})` : "Amalgative Mail";
+    document.title = title;
+    void setWindowTitle(title);
+  }, [totalInboxUnread]);
 
   return (
     <div
@@ -3908,6 +3930,7 @@ export function App() {
           msgTagsMap={msgTagsMap}
           onToggleTag={onToggleTag}
           showAvatars={showAvatars}
+          showDateGroups={showDateGroups}
           contactLookup={contactLookup}
           {...(source === "store" ? { onOpenPopout } : {})}
           {...(searchUsedIndex !== undefined ? { searchUsedIndex } : {})}
@@ -4351,6 +4374,7 @@ export function App() {
             void reloadStore(false);
           }}
           onShowAvatarsChange={setShowAvatars}
+          onDateGroupsChange={setShowDateGroups}
           onAmalgativeConnectionChanged={(connected) => {
             setAmalgativeConnected(connected);
             void refreshAmalgativeState();

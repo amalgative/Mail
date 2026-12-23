@@ -324,6 +324,16 @@ export function CalendarView({
     origEndUtc: number;
     previewEndUtc: number;
   } | null>(null);
+  const [dragCreate, setDragCreate] = useState<{
+    day: Date;
+    dayKey: string;
+    startY: number;
+    anchorMins: number;
+    currentMins: number;
+    moved: boolean;
+  } | null>(null);
+  const dragCreateRef = useRef(dragCreate);
+  dragCreateRef.current = dragCreate;
 
   const win = useMemo(() => computeWindow(anchor, span), [anchor, span]);
 
@@ -517,6 +527,66 @@ export function CalendarView({
     },
     [anchor, defaultWritableCalId],
   );
+
+  useEffect(() => {
+    if (!dragCreate) return;
+    const onMove = (e: PointerEvent) => {
+      setDragCreate((cur) => {
+        if (!cur) return cur;
+        const deltaPx = e.clientY - cur.startY;
+        const moved = cur.moved || Math.abs(deltaPx) >= 8;
+        const deltaSteps = Math.round((deltaPx / HOUR_PX) * 4);
+        const nextMins = Math.max(0, Math.min(24 * 60, cur.anchorMins + deltaSteps * 15));
+        return { ...cur, currentMins: nextMins, moved };
+      });
+    };
+    const onUp = () => {
+      const cur = dragCreateRef.current;
+      setDragCreate(null);
+      if (!cur) return;
+      const base = startOfDay(cur.day);
+      let startMins = Math.min(cur.anchorMins, cur.currentMins);
+      let endMins = Math.max(cur.anchorMins, cur.currentMins);
+      if (!cur.moved || endMins - startMins < 15) {
+        startMins = Math.floor(cur.anchorMins / 60) * 60;
+        endMins = Math.min(24 * 60, startMins + 60);
+      }
+      const startSec = Math.floor(base.getTime() / 1000) + startMins * 60;
+      const endSec = Math.floor(base.getTime() / 1000) + endMins * 60;
+      setNlText("");
+      setNlPreview(null);
+      setEventModalState("normal");
+      setEventDraft({
+        id: null,
+        calendarId: defaultWritableCalId,
+        summary: "",
+        location: "",
+        description: "",
+        startLocal: toLocalInputValue(startSec),
+        endLocal: toLocalInputValue(endSec),
+        isAllDay: false,
+        rrule: "",
+        alarmOffsetSecs: 900,
+        readOnly: false,
+        attendees: [],
+        sendInvites: true,
+        isRecurringSeries: false,
+        isOverride: false,
+        origStartUtc: startSec,
+        tzid: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+      });
+      setInviteInput("");
+      setInviteSuggestions([]);
+      setSeriesScope("all");
+      setConfirmRecurringDelete(false);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+  }, [Boolean(dragCreate), defaultWritableCalId]);
 
   const openOccurrence = useCallback(
     (occ: EventOccurrence) => {
@@ -1525,13 +1595,28 @@ export function CalendarView({
                       className={`cal-day-canvas-col${isToday ? " today-col" : ""}`}
                     >
                       {Array.from({ length: HOUR_COUNT }, (_, i) => i + HOUR_START).map((hr) => {
-                        const slotKey = `h-${d.getFullYear()}-${d.getMonth()}-${d.getDate()}-${hr}`;
+                        const dayKey = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+                        const slotKey = `h-${dayKey}-${hr}`;
                         return (
                           <div
                             key={hr}
                             className={`cal-hour-bg-slot${dragOverKey === slotKey ? " cal-drop-target" : ""}`}
                             style={{ height: `${String(HOUR_PX)}px` }}
-                            onClick={() => openNewEvent(d, hr)}
+                            onPointerDown={(e) => {
+                              if (e.button !== 0 || dragOccRef.current) return;
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              const frac = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+                              const subMins = Math.floor(frac * 4) * 15;
+                              const anchorMins = hr * 60 + subMins;
+                              setDragCreate({
+                                day: d,
+                                dayKey,
+                                startY: e.clientY,
+                                anchorMins,
+                                currentMins: Math.min(24 * 60, anchorMins + 60),
+                                moved: false,
+                              });
+                            }}
                             onDragOver={(e) => {
                               if (!dragOccRef.current) return;
                               e.preventDefault();
@@ -1553,6 +1638,26 @@ export function CalendarView({
                           />
                         );
                       })}
+                      {dragCreate &&
+                        dragCreate.moved &&
+                        dragCreate.dayKey === `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}` && (() => {
+                          const sM = Math.min(dragCreate.anchorMins, dragCreate.currentMins);
+                          const eM = Math.max(sM + 15, Math.max(dragCreate.anchorMins, dragCreate.currentMins));
+                          const topPx = ((sM - HOUR_START * 60) / 60) * HOUR_PX;
+                          const heightPx = Math.max(18, ((eM - sM) / 60) * HOUR_PX);
+                          const baseMs = startOfDay(d).getTime();
+                          return (
+                            <div
+                              className="cal-drag-create-ghost"
+                              style={{ top: `${String(topPx)}px`, height: `${String(heightPx)}px` }}
+                            >
+                              <span>
+                                {formatTimeShort(Math.floor(baseMs / 1000) + sM * 60)} –{" "}
+                                {formatTimeShort(Math.floor(baseMs / 1000) + eM * 60)}
+                              </span>
+                            </div>
+                          );
+                        })()}
                       {showNow && (
                         <div
                           className="cal-now-line"
@@ -2157,6 +2262,28 @@ export function CalendarView({
               {!eventDraft.readOnly && (
                 <button type="button" className="btn primary" onClick={() => void commitEventDraft()}>
                   Save
+                </button>
+              )}
+              {eventDraft.id !== null && (
+                <button
+                  type="button"
+                  className="btn"
+                  title="Clone this event into a new draft"
+                  onClick={() => {
+                    setEventDraft({
+                      ...eventDraft,
+                      id: null,
+                      calendarId: eventDraft.readOnly ? defaultWritableCalId : eventDraft.calendarId,
+                      summary: eventDraft.summary ? `${eventDraft.summary} (Copy)` : "New Event",
+                      readOnly: false,
+                      isRecurringSeries: false,
+                      isOverride: false,
+                    });
+                    setSeriesScope("all");
+                    setConfirmRecurringDelete(false);
+                  }}
+                >
+                  Duplicate
                 </button>
               )}
               {!eventDraft.readOnly && eventDraft.id !== null && (

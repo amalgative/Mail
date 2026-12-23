@@ -932,3 +932,61 @@ export function applyAppearancePrefs(): void {
     document.documentElement.style.setProperty("--list-width", `${listW}px`);
   }
 }
+
+const DATE_GROUPS_KEY = "lm-mail:date-groups:v1";
+
+export function getDateGroupsPref(): boolean {
+  try {
+    const raw = localStorage.getItem(DATE_GROUPS_KEY);
+    if (raw === "false") return false;
+  } catch {
+    // ignore
+  }
+  return true;
+}
+
+export function setDateGroupsPref(enabled: boolean): void {
+  try {
+    localStorage.setItem(DATE_GROUPS_KEY, enabled ? "true" : "false");
+  } catch {
+    // ignore
+  }
+}
+
+export interface ComposeDefaultsPref {
+  readonly fontFamily: string;
+  readonly fontSizePx: number;
+  readonly autoCc: string;
+  readonly autoBcc: string;
+}
+
+const COMPOSE_DEFAULTS_KEY = "lm-mail:compose-defaults:v1";
+
+export function getComposeDefaultsPref(): ComposeDefaultsPref {
+  try {
+    const raw = localStorage.getItem(COMPOSE_DEFAULTS_KEY);
+    if (raw) {
+      const p = JSON.parse(raw) as Partial<ComposeDefaultsPref>;
+      return {
+        fontFamily: typeof p.fontFamily === "string" ? p.fontFamily : "",
+        fontSizePx:
+          typeof p.fontSizePx === "number" && p.fontSizePx >= 11 && p.fontSizePx <= 22
+            ? p.fontSizePx
+            : 14,
+        autoCc: typeof p.autoCc === "string" ? p.autoCc : "",
+        autoBcc: typeof p.autoBcc === "string" ? p.autoBcc : "",
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return { fontFamily: "", fontSizePx: 14, autoCc: "", autoBcc: "" };
+}
+
+export function setComposeDefaultsPref(next: ComposeDefaultsPref): void {
+  try {
+    localStorage.setItem(COMPOSE_DEFAULTS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+}

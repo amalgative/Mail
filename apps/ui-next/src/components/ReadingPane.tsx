@@ -117,6 +117,7 @@ export function ReadingPane({
 }: Props) {
   const [zoom, setZoom] = useState<number>(() => getReaderZoomPref());
   const [exportNote, setExportNote] = useState<string>("");
+  const [copiedLink, setCopiedLink] = useState(false);
   const [snoozeOpen, setSnoozeOpen] = useState(false);
   const [snoozeCustom, setSnoozeCustom] = useState("");
   const [followUpOpen, setFollowUpOpen] = useState(false);
@@ -182,6 +183,7 @@ export function ReadingPane({
 
   useEffect(() => {
     setTrustPopOpen(false);
+    setCopiedLink(false);
     setFindOpen(false);
     setFindQuery("");
     setFindCount(0);
@@ -839,6 +841,22 @@ export function ReadingPane({
               <Icon name="calendar" size={12} /> Event
             </button>
           )}
+          <button
+            type="button"
+            className="rp-act-btn"
+            title="Copy deep-link (amalgative-mail://open)"
+            onClick={() => {
+              const id = body ? Number(body.messageId) : m.id;
+              void navigator.clipboard
+                ?.writeText(`amalgative-mail://open?messageId=${id}`)
+                .then(() => {
+                  setCopiedLink(true);
+                  window.setTimeout(() => setCopiedLink(false), 1800);
+                });
+            }}
+          >
+            <Icon name="link" size={12} /> {copiedLink ? "Copied" : "Copy Link"}
+          </button>
           {storeBacked && body && !body.error && (
             <button
               type="button"

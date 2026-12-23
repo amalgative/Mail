@@ -34,6 +34,30 @@ pub struct GraphSyncResultDto {
     pub detail: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
+#[serde(rename_all = "camelCase")]
+pub struct GraphAutoRepliesDto {
+    /// `"disabled" | "alwaysEnabled" | "scheduled"`
+    pub status: String,
+    /// `"none" | "contactsOnly" | "all"`
+    pub external_audience: String,
+    pub scheduled_start_iso: Option<String>,
+    pub scheduled_end_iso: Option<String>,
+    pub internal_reply_message: String,
+    pub external_reply_message: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct GraphDraftPayload {
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    pub bcc: Vec<String>,
+    pub subject: String,
+    pub body: String,
+    pub is_html: bool,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GraphSendMailRequest {
@@ -1462,6 +1486,395 @@ pub fn delete_graph_mail_folder_blocking(
     Ok(())
 }
 
+/// Parse Microsoft Graph `automaticRepliesSetting` JSON into our IPC DTO.
+pub fn parse_graph_auto_replies(val: &Value) -> GraphAutoRepliesDto {
+    let root = val.get("automaticRepliesSetting").unwrap_or(val);
+    let status = root
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("disabled")
+        .to_owned();
+    let external_audience = root
+        .get("externalAudience")
+        .and_then(Value::as_str)
+        .unwrap_or("all")
+        .to_owned();
+    let scheduled_start_iso = root
+        .get("scheduledStartDateTime")
+        .and_then(|d| d.get("dateTime"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let scheduled_end_iso = root
+        .get("scheduledEndDateTime")
+        .and_then(|d| d.get("dateTime"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let internal_reply_message = root
+        .get("internalReplyMessage")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let external_reply_message = root
+        .get("externalReplyMessage")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    GraphAutoRepliesDto {
+        status,
+        external_audience,
+        scheduled_start_iso,
+        scheduled_end_iso,
+        internal_reply_message,
+        external_reply_message,
+    }
+}
+
+/// Build the `PATCH /v1.0/me/mailboxSettings` JSON body for Automatic Replies.
+pub fn build_graph_auto_replies_payload(cfg: &GraphAutoRepliesDto) -> Value {
+    let status = match cfg.status.as_str() {
+        "alwaysEnabled" | "scheduled" => cfg.status.as_str(),
+        _ => "disabled",
+    };
+    let audience = match cfg.external_audience.as_str() {
+        "none" | "contactsOnly" | "all" => cfg.external_audience.as_str(),
+        _ => "all",
+    };
+    let mut setting = serde_json::Map::new();
+    setting.insert("status".into(), json!(status));
+    setting.insert("externalAudience".into(), json!(audience));
+    setting.insert(
+        "internalReplyMessage".into(),
+        json!(cfg.internal_reply_message),
+    );
+    setting.insert(
+        "externalReplyMessage".into(),
+        json!(cfg.external_reply_message),
+    );
+    if status == "scheduled" {
+        if let Some(s) = cfg
+            .scheduled_start_iso
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            setting.insert(
+                "scheduledStartDateTime".into(),
+                json!({ "dateTime": s, "timeZone": "UTC" }),
+            );
+        }
+        if let Some(e) = cfg
+            .scheduled_end_iso
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            setting.insert(
+                "scheduledEndDateTime".into(),
+                json!({ "dateTime": e, "timeZone": "UTC" }),
+            );
+        }
+    }
+    json!({ "automaticRepliesSetting": Value::Object(setting) })
+}
+
+pub fn get_graph_auto_replies_blocking(
+    writer: &lm_store::Writer,
+    account_id: i64,
+    now_utc: i64,
+) -> Result<GraphAutoRepliesDto, String> {
+    let (_email, access_token) = load_graph_access_token(writer, account_id, now_utc)?;
+    let http = build_graph_http()?;
+    let auth = format!("Bearer {access_token}");
+    let resp = http
+        .get_json(
+            &format!("{GRAPH_BASE}/me/mailboxSettings/automaticRepliesSetting"),
+            &[("Authorization", auth.as_str())],
+        )
+        .map_err(|e| format!("Microsoft Graph automatic replies fetch failed: {e}"))?;
+    if resp.status >= 400 {
+        return Err(format!(
+            "Microsoft Graph automatic replies error (HTTP {}): {}",
+            resp.status,
+            resp.body.chars().take(240).collect::<String>()
+        ));
+    }
+    let parsed: Value = serde_json::from_str(&resp.body)
+        .map_err(|e| format!("invalid Graph automaticRepliesSetting JSON: {e}"))?;
+    Ok(parse_graph_auto_replies(&parsed))
+}
+
+pub fn set_graph_auto_replies_blocking(
+    writer: &lm_store::Writer,
+    account_id: i64,
+    cfg: &GraphAutoRepliesDto,
+    now_utc: i64,
+) -> Result<GraphAutoRepliesDto, String> {
+    let (_email, access_token) = load_graph_access_token(writer, account_id, now_utc)?;
+    let http = build_graph_http()?;
+    let auth = format!("Bearer {access_token}");
+    let payload = build_graph_auto_replies_payload(cfg).to_string();
+    let resp = http
+        .patch_json(
+            &format!("{GRAPH_BASE}/me/mailboxSettings"),
+            &[("Authorization", auth.as_str())],
+            &payload,
+        )
+        .map_err(|e| format!("Microsoft Graph automatic replies update failed: {e}"))?;
+    if resp.status >= 400 {
+        return Err(format!(
+            "Microsoft Graph automatic replies update error (HTTP {}): {}",
+            resp.status,
+            resp.body.chars().take(240).collect::<String>()
+        ));
+    }
+    let parsed: Value = serde_json::from_str(&resp.body).unwrap_or_else(|_| json!({}));
+    if parsed.get("automaticRepliesSetting").is_some() {
+        Ok(parse_graph_auto_replies(&parsed))
+    } else {
+        Ok(cfg.clone())
+    }
+}
+
+/// Build the JSON payload for `POST/PATCH /v1.0/me/messages` (Exchange Online Drafts).
+pub fn build_graph_draft_payload(draft: &GraphDraftPayload) -> Value {
+    let map_recips = |list: &[String]| -> Vec<Value> {
+        list.iter()
+            .map(|s| crate::compose::extract_bare_email(s))
+            .filter(|s| s.contains('@'))
+            .map(|addr| json!({ "emailAddress": { "address": addr } }))
+            .collect()
+    };
+    json!({
+        "subject": draft.subject,
+        "body": {
+            "contentType": if draft.is_html { "HTML" } else { "Text" },
+            "content": draft.body,
+        },
+        "toRecipients": map_recips(&draft.to),
+        "ccRecipients": map_recips(&draft.cc),
+        "bccRecipients": map_recips(&draft.bcc),
+    })
+}
+
+fn graph_draft_kv_key(local_draft_id: i64) -> String {
+    format!("graph_draft:{local_draft_id}")
+}
+
+/// Sync a local Compose draft to Exchange Online `Drafts` (`POST` on first save, `PATCH` on updates).
+pub fn sync_graph_draft_blocking(
+    writer: &lm_store::Writer,
+    account_id: i64,
+    local_draft_id: i64,
+    draft: &GraphDraftPayload,
+    now_utc: i64,
+) -> Result<String, String> {
+    let (_email, access_token) = load_graph_access_token(writer, account_id, now_utc)?;
+    let key = graph_draft_kv_key(local_draft_id);
+    let key_read = key.clone();
+    let existing: Option<String> = writer
+        .write_blocking(move |conn| {
+            Ok(conn
+                .query_row("SELECT value FROM app_kv WHERE key = ?1", [key_read], |r| {
+                    r.get::<_, String>(0)
+                })
+                .optional()
+                .ok()
+                .flatten())
+        })
+        .map_err(|e| e.to_string())?;
+    let existing_gid = existing.as_deref().and_then(|v| {
+        let (acct_s, gid) = v.split_once(':')?;
+        if acct_s.parse::<i64>().ok() == Some(account_id) && !gid.is_empty() {
+            Some(gid.to_owned())
+        } else {
+            None
+        }
+    });
+    let http = build_graph_http()?;
+    let auth = format!("Bearer {access_token}");
+    let payload = build_graph_draft_payload(draft).to_string();
+
+    if let Some(gid) = existing_gid {
+        let resp = http
+            .patch_json(
+                &format!("{GRAPH_BASE}/me/messages/{gid}"),
+                &[("Authorization", auth.as_str())],
+                &payload,
+            )
+            .map_err(|e| format!("Microsoft Graph update draft failed: {e}"))?;
+        if resp.status < 400 {
+            return Ok(gid);
+        }
+        if resp.status != 404 {
+            return Err(format!(
+                "Microsoft Graph update draft error (HTTP {}): {}",
+                resp.status,
+                resp.body.chars().take(240).collect::<String>()
+            ));
+        }
+    }
+
+    let resp = http
+        .post_json(
+            &format!("{GRAPH_BASE}/me/messages"),
+            &[("Authorization", auth.as_str())],
+            &payload,
+        )
+        .map_err(|e| format!("Microsoft Graph create draft failed: {e}"))?;
+    if resp.status >= 400 {
+        return Err(format!(
+            "Microsoft Graph create draft error (HTTP {}): {}",
+            resp.status,
+            resp.body.chars().take(240).collect::<String>()
+        ));
+    }
+    let parsed: Value = serde_json::from_str(&resp.body)
+        .map_err(|e| format!("invalid Graph create draft JSON: {e}"))?;
+    let gid = parsed
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Graph create draft response missing id".to_string())?
+        .to_owned();
+    let val = format!("{account_id}:{gid}");
+    let _ = writer.write_blocking(move |conn| {
+        let _ = conn.execute(
+            "INSERT INTO app_kv (key, value, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            params![key, val, now_utc],
+        );
+        Ok(())
+    });
+    Ok(gid)
+}
+
+/// Delete a remote Exchange Online draft linked to `local_draft_id`, if any.
+pub fn delete_graph_draft_blocking(
+    writer: &lm_store::Writer,
+    local_draft_id: i64,
+    now_utc: i64,
+) -> Result<(), String> {
+    let key = graph_draft_kv_key(local_draft_id);
+    let existing: Option<String> = writer
+        .write_blocking(move |conn| {
+            let val: Option<String> = conn
+                .query_row("SELECT value FROM app_kv WHERE key = ?1", [&key], |r| {
+                    r.get(0)
+                })
+                .optional()
+                .ok()
+                .flatten();
+            let _ = conn.execute("DELETE FROM app_kv WHERE key = ?1", [&key]);
+            Ok(val)
+        })
+        .map_err(|e| e.to_string())?;
+    let Some(val) = existing else {
+        return Ok(());
+    };
+    let Some((acct_s, gid)) = val.split_once(':') else {
+        return Ok(());
+    };
+    let Ok(account_id) = acct_s.parse::<i64>() else {
+        return Ok(());
+    };
+    if gid.is_empty() {
+        return Ok(());
+    }
+    delete_graph_message_blocking(writer, account_id, gid, now_utc)
+}
+
+/// Map an iCalendar PARTSTAT (`ACCEPTED` | `TENTATIVE` | `DECLINED`) to the Graph RSVP action path.
+pub fn graph_rsvp_endpoint(partstat: &str) -> Option<&'static str> {
+    match partstat.trim().to_ascii_uppercase().as_str() {
+        "ACCEPTED" | "ACCEPT" => Some("accept"),
+        "TENTATIVE" | "TENTATIVELYACCEPT" => Some("tentativelyAccept"),
+        "DECLINED" | "DECLINE" => Some("decline"),
+        _ => None,
+    }
+}
+
+/// Find `(account_id, graph_event_id)` for a synced Microsoft Graph calendar event matching
+/// an event saved or referenced by an iMIP email invite.
+pub fn graph_event_meta_for_message(conn: &Connection, message_id: i64) -> Option<(i64, String)> {
+    let (account_id, subject): (i64, String) = conn
+        .query_row(
+            "SELECT m.account_id, COALESCE(m.subject, '')
+             FROM messages m
+             WHERE m.id = ?1",
+            [message_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok()?;
+    if !is_graph_account(conn, account_id) {
+        return None;
+    }
+    let clean_subj = subject
+        .trim()
+        .trim_start_matches("Invitation:")
+        .trim_start_matches("Updated invitation:")
+        .trim();
+    if clean_subj.is_empty() {
+        return None;
+    }
+    let uid: String = conn
+        .query_row(
+            "SELECT e.uid
+             FROM events e
+             JOIN calendars c ON c.id = e.calendar_id
+             WHERE c.account_id = ?1
+               AND e.uid LIKE 'msgraph:%'
+               AND lower(COALESCE(e.summary, '')) = lower(?2)
+             ORDER BY e.dtstart_utc DESC
+             LIMIT 1",
+            params![account_id, clean_subj],
+            |r| r.get(0),
+        )
+        .ok()?;
+    let gid = uid.strip_prefix("msgraph:")?.trim();
+    if gid.is_empty() {
+        None
+    } else {
+        Some((account_id, gid.to_owned()))
+    }
+}
+
+/// Send a native Microsoft Graph calendar RSVP (`POST /v1.0/me/events/{id}/{accept|tentativelyAccept|decline}`).
+pub fn respond_graph_event_blocking(
+    writer: &lm_store::Writer,
+    account_id: i64,
+    graph_event_id: &str,
+    partstat: &str,
+    now_utc: i64,
+) -> Result<(), String> {
+    let Some(action) = graph_rsvp_endpoint(partstat) else {
+        return Err(format!("unsupported RSVP status: {partstat}"));
+    };
+    let (_email, access_token) = load_graph_access_token(writer, account_id, now_utc)?;
+    let http = build_graph_http()?;
+    let auth = format!("Bearer {access_token}");
+    let payload = json!({ "sendResponse": true }).to_string();
+    let resp = http
+        .post_json(
+            &format!("{GRAPH_BASE}/me/events/{graph_event_id}/{action}"),
+            &[("Authorization", auth.as_str())],
+            &payload,
+        )
+        .map_err(|e| format!("Microsoft Graph calendar RSVP failed: {e}"))?;
+    if resp.status >= 400 {
+        return Err(format!(
+            "Microsoft Graph calendar RSVP error (HTTP {}): {}",
+            resp.status,
+            resp.body.chars().take(240).collect::<String>()
+        ));
+    }
+    Ok(())
+}
+
 /// Resolve a local destination mailbox ID to a Graph folder ID or well-known folder name.
 pub fn graph_dest_folder_id(conn: &Connection, dest_mailbox_id: i64) -> Option<String> {
     let (path, role): (String, Option<String>) = conn
@@ -2496,5 +2909,44 @@ mod tests {
             Some((acct, "fld-77".into()))
         );
         assert_eq!(graph_mailbox_meta(conn, l_id), None);
+    }
+
+    #[test]
+    fn builds_and_parses_graph_auto_replies_draft_and_rsvp() {
+        let cfg = GraphAutoRepliesDto {
+            status: "scheduled".into(),
+            external_audience: "contactsOnly".into(),
+            scheduled_start_iso: Some("2026-12-24T00:00:00".into()),
+            scheduled_end_iso: Some("2026-12-28T00:00:00".into()),
+            internal_reply_message: "Out on holiday".into(),
+            external_reply_message: "Away until Dec 28".into(),
+        };
+        let payload = build_graph_auto_replies_payload(&cfg);
+        let parsed = parse_graph_auto_replies(&payload);
+        assert_eq!(parsed, cfg);
+
+        let draft = build_graph_draft_payload(&GraphDraftPayload {
+            to: vec!["Alice <alice@example.com>".into()],
+            cc: vec!["bob@example.com".into()],
+            bcc: vec![],
+            subject: "Draft plan".into(),
+            body: "<p>Hello</p>".into(),
+            is_html: true,
+        });
+        assert_eq!(draft["subject"], "Draft plan");
+        assert_eq!(draft["body"]["contentType"], "HTML");
+        assert_eq!(
+            draft["toRecipients"][0]["emailAddress"]["address"],
+            "alice@example.com"
+        );
+        assert_eq!(
+            draft["ccRecipients"][0]["emailAddress"]["address"],
+            "bob@example.com"
+        );
+
+        assert_eq!(graph_rsvp_endpoint("ACCEPTED"), Some("accept"));
+        assert_eq!(graph_rsvp_endpoint("TENTATIVE"), Some("tentativelyAccept"));
+        assert_eq!(graph_rsvp_endpoint("DECLINED"), Some("decline"));
+        assert_eq!(graph_rsvp_endpoint("UNKNOWN"), None);
     }
 }

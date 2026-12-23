@@ -7,6 +7,7 @@ import {
   formatHoldDuration,
   getAccountAliases,
   getAiEnabledPref,
+  getComposeDefaultsPref,
   getCryptoPrefs,
   getEmailTemplatesPref,
   getNamedSignatures,
@@ -415,12 +416,19 @@ function applyTheme(mode: ComposeTheme) {
 export function Compose() {
   const [recipients, setRecipients] = useState<readonly Recipient[]>([]);
   const [raw, setRaw] = useState("");
-  const [cc, setCc] = useState<readonly Recipient[]>([]);
+  const [composeDefaults] = useState(() => getComposeDefaultsPref());
+  const [cc, setCc] = useState<readonly Recipient[]>(() => {
+    const def = getComposeDefaultsPref().autoCc.trim();
+    return def ? splitAddresses(def.split(/[,;]/)) : [];
+  });
   const [rawCc, setRawCc] = useState("");
-  const [bcc, setBcc] = useState<readonly Recipient[]>([]);
+  const [bcc, setBcc] = useState<readonly Recipient[]>(() => {
+    const def = getComposeDefaultsPref().autoBcc.trim();
+    return def ? splitAddresses(def.split(/[,;]/)) : [];
+  });
   const [rawBcc, setRawBcc] = useState("");
-  const [showCc, setShowCc] = useState(false);
-  const [showBcc, setShowBcc] = useState(false);
+  const [showCc, setShowCc] = useState(() => getComposeDefaultsPref().autoCc.trim().length > 0);
+  const [showBcc, setShowBcc] = useState(() => getComposeDefaultsPref().autoBcc.trim().length > 0);
   const [showReplyTo, setShowReplyTo] = useState(false);
   const [replyTo, setReplyTo] = useState("");
   const [showPriority, setShowPriority] = useState(false);
@@ -793,12 +801,19 @@ export function Compose() {
     setSelectedAccountId(pref);
     setRecipients(splitAddresses(seed.to));
     setRaw("");
-    setCc(splitAddresses(seed.cc));
+    const autoCcRaw = composeDefaults.autoCc.trim()
+      ? composeDefaults.autoCc.split(/[,;]/)
+      : [];
+    const autoBccList = composeDefaults.autoBcc.trim()
+      ? splitAddresses(composeDefaults.autoBcc.split(/[,;]/))
+      : [];
+    const mergedCc = splitAddresses([...seed.cc, ...autoCcRaw]);
+    setCc(mergedCc);
     setRawCc("");
-    setBcc([]);
+    setBcc(autoBccList);
     setRawBcc("");
-    setShowCc(seed.cc.length > 0);
-    setShowBcc(false);
+    setShowCc(mergedCc.length > 0);
+    setShowBcc(autoBccList.length > 0);
     setSeedMessageId(messageId);
     setSubject(seed.subject);
     setInReplyTo(seed.inReplyTo);
@@ -2726,6 +2741,10 @@ export function Compose() {
       <div id="compose-body" ref={bodyRef} contentEditable role="textbox"
            aria-multiline="true" aria-label="Message body"
            spellCheck={spellcheckOn}
+           style={{
+             ...(composeDefaults.fontFamily ? { fontFamily: composeDefaults.fontFamily } : {}),
+             fontSize: `${String(composeDefaults.fontSizePx)}px`,
+           }}
            onInput={markDirty}
            onPaste={(e) => {
              const items = e.clipboardData?.items;

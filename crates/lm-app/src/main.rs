@@ -2296,7 +2296,19 @@ async fn save_draft(
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
 
-    let (saved_id, notify_mb) = state
+    let graph_draft = ms_graph::GraphDraftPayload {
+        to: to.clone(),
+        cc: cc.clone(),
+        bcc: bcc.clone(),
+        subject: subject.clone(),
+        body: if rich_text {
+            body_html.clone().unwrap_or_else(|| body_plain.clone())
+        } else {
+            body_plain.clone()
+        },
+        is_html: rich_text && body_html.is_some(),
+    };
+    let (saved_id, notify_mb, sync_graph) = state
         .writer
         .write(move |conn| {
             use rusqlite::OptionalExtension;
@@ -2306,7 +2318,7 @@ async fn save_draft(
                 })
                 .optional()?;
             if exists.is_none() {
-                return Ok(Err::<(i64, Option<i64>), String>(format!(
+                return Ok(Err::<(i64, Option<i64>, bool), String>(format!(
                     "account {account_id} does not exist"
                 )));
             }
@@ -2326,8 +2338,9 @@ async fn save_draft(
             };
             let _ = &bcc;
             let id = lm_store::drafts::upsert(conn, &rec, now)?;
+            let is_graph = ms_graph::is_graph_account(conn, account_id);
             let mut mb_to_notify = None;
-            if sync_remote {
+            if sync_remote && !is_graph {
                 let draft = compose::ComposeDraft {
                     from,
                     to,
@@ -2348,13 +2361,25 @@ async fn save_draft(
                     mb_to_notify = Some(mb_id);
                 }
             }
-            Ok(Ok((id, mb_to_notify)))
+            Ok(Ok((id, mb_to_notify, sync_remote && is_graph)))
         })
         .await
         .map_err(|e| e.to_string())??;
 
     if let Some(mb_id) = notify_mb {
         sync_engine::notify_outbound(account_id, mb_id);
+    }
+    if sync_graph {
+        let writer = state.writer.clone();
+        tokio::task::spawn_blocking(move || {
+            let _ = ms_graph::sync_graph_draft_blocking(
+                &writer,
+                account_id,
+                saved_id,
+                &graph_draft,
+                now,
+            );
+        });
     }
     Ok(saved_id)
 }
@@ -2364,11 +2389,17 @@ async fn delete_draft(
     state: tauri::State<'_, StoreHandles>,
     draft_id: i64,
 ) -> Result<bool, String> {
-    state
+    let deleted = state
         .writer
         .write(move |conn| lm_store::drafts::delete(conn, draft_id))
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    let writer = state.writer.clone();
+    let now = unix_now();
+    tokio::task::spawn_blocking(move || {
+        let _ = ms_graph::delete_graph_draft_blocking(&writer, draft_id, now);
+    });
+    Ok(deleted)
 }
 
 #[tauri::command]
@@ -4198,19 +4229,68 @@ async fn respond_imip(
 ) -> Result<calendar::ImipRsvpResult, String> {
     let now = unix_now();
     let blobs = state.blobs.clone();
-    let out = state
+    let partstat_graph = partstat.clone();
+    let (out, graph_target) = state
         .writer
         .write(move |conn| {
-            Ok(calendar::respond_imip(
-                conn, &blobs, message_id, &partstat, now,
-            ))
+            let graph_target = ms_graph::graph_event_meta_for_message(conn, message_id);
+            match calendar::respond_imip(conn, &blobs, message_id, &partstat, now) {
+                Ok(res) => Ok(Ok((res, graph_target))),
+                Err(e) => Ok(Err(e)),
+            }
         })
         .await
         .map_err(|e| e.to_string())??;
     if out.queued_op_id.is_some() {
         submit::wake();
     }
+    if let Some((acct_id, gid)) = graph_target {
+        let writer = state.writer.clone();
+        tokio::task::spawn_blocking(move || {
+            let _ = ms_graph::respond_graph_event_blocking(
+                &writer,
+                acct_id,
+                &gid,
+                &partstat_graph,
+                now,
+            );
+        });
+    }
     Ok(out)
+}
+
+#[tauri::command]
+async fn get_microsoft_graph_auto_replies(
+    state: tauri::State<'_, StoreHandles>,
+    account_id: i64,
+) -> Result<ms_graph::GraphAutoRepliesDto, String> {
+    let writer = state.writer.clone();
+    let now = unix_now();
+    tokio::task::spawn_blocking(move || {
+        ms_graph::get_graph_auto_replies_blocking(&writer, account_id, now)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn set_microsoft_graph_auto_replies(
+    state: tauri::State<'_, StoreHandles>,
+    account_id: i64,
+    config: ms_graph::GraphAutoRepliesDto,
+) -> Result<ms_graph::GraphAutoRepliesDto, String> {
+    let writer = state.writer.clone();
+    let now = unix_now();
+    tokio::task::spawn_blocking(move || {
+        ms_graph::set_graph_auto_replies_blocking(&writer, account_id, &config, now)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn set_window_title(window: tauri::WebviewWindow, title: String) -> Result<(), String> {
+    window.set_title(&title).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -7024,6 +7104,9 @@ fn main() {
             delete_mailbox,
             find_in_message,
             search_calendar_events,
+            get_microsoft_graph_auto_replies,
+            set_microsoft_graph_auto_replies,
+            set_window_title,
             sync_caldav_source,
             sync_carddav_source,
             export_message_eml,
