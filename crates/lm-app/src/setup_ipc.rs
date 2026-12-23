@@ -337,6 +337,18 @@ pub(crate) fn parse_submission(
     }))
 }
 
+fn normalise_google_app_password(host: &str, password: lm_secrets::Secret) -> lm_secrets::Secret {
+    if lm_oauth::providers::for_imap_host(host) == Some(lm_oauth::providers::Kind::Google) {
+        if let Ok(s) = std::str::from_utf8(password.expose()) {
+            let stripped: String = s.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+            if stripped.len() != s.len() {
+                return lm_secrets::Secret::new(stripped.into_bytes());
+            }
+        }
+    }
+    password
+}
+
 /// The blocking half. Runs on a `spawn_blocking` thread — see the module docs
 /// for the three separate reasons it must not be a runtime worker.
 ///
@@ -348,6 +360,7 @@ pub fn create_blocking(
     password: lm_secrets::Secret,
     now: i64,
 ) -> SetupOutcome {
+    let password = normalise_google_app_password(&req.host, password);
     // ⚠⚠ PARSED AND REFUSED BEFORE ANYTHING ELSE HAPPENS. Not defaulted — see
     // the field's docs and `lm_sync::account`'s module docs, which both say the
     // same thing: a security value that silently becomes something else is
@@ -767,5 +780,20 @@ mod tests {
         assert_eq!(s.method, "manual");
         assert!(s.host.is_empty());
         assert_eq!(s.port, 993);
+    }
+
+    #[test]
+    fn google_app_password_strips_ascii_whitespace() {
+        let g = normalise_google_app_password(
+            "imap.gmail.com",
+            lm_secrets::Secret::new(b"abcd efgh ijkl mnop".to_vec()),
+        );
+        assert_eq!(g.expose(), b"abcdefghijklmnop");
+
+        let other = normalise_google_app_password(
+            "imap.mail.me.com",
+            lm_secrets::Secret::new(b"keep spaces here".to_vec()),
+        );
+        assert_eq!(other.expose(), b"keep spaces here");
     }
 }

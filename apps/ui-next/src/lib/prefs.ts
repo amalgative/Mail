@@ -295,7 +295,7 @@ export function getPaneWidthsPref(): { sidebarW: number; listW: number } {
   let listW = DEFAULT_LIST_W;
   try {
     const sw = Number(localStorage.getItem(SIDEBAR_W_KEY));
-    if (Number.isFinite(sw) && sw >= 160 && sw <= 380) sidebarW = Math.round(sw);
+    if (Number.isFinite(sw) && sw >= 160 && sw <= 480) sidebarW = Math.round(sw);
     const lw = Number(localStorage.getItem(LIST_W_KEY));
     if (Number.isFinite(lw) && lw >= 220 && lw <= 540) listW = Math.round(lw);
   } catch {
@@ -305,7 +305,7 @@ export function getPaneWidthsPref(): { sidebarW: number; listW: number } {
 }
 
 export function setSidebarWidthPref(px: number): number {
-  const clamped = Math.max(160, Math.min(380, Math.round(px)));
+  const clamped = Math.max(160, Math.min(480, Math.round(px)));
   try {
     localStorage.setItem(SIDEBAR_W_KEY, String(clamped));
   } catch {
@@ -1081,4 +1081,26 @@ export function togglePinnedFolderPref(id: number): number[] {
   const next = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id];
   setPinnedFoldersPref(next);
   return next;
+}
+
+const COLLAPSED_SECTIONS_KEY = "lm-mail:collapsed-sections";
+
+export function getCollapsedSectionsPref(): string[] {
+  try {
+    const raw = localStorage.getItem(COLLAPSED_SECTIONS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((v): v is string => typeof v === "string");
+  } catch {
+    return [];
+  }
+}
+
+export function setCollapsedSectionsPref(keys: readonly string[]): void {
+  try {
+    localStorage.setItem(COLLAPSED_SECTIONS_KEY, JSON.stringify([...new Set(keys)]));
+  } catch {
+    // ignore
+  }
 }

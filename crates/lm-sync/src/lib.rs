@@ -402,7 +402,11 @@ fn prepare(
     mailbox_id: i64,
 ) -> Result<(Vec<u8>, Delivery), SkipReason> {
     let uid = summary.uid.ok_or(SkipReason::NoUid)?;
-    let raw = body.whole.clone().ok_or(SkipReason::NoWholeBody)?;
+    let raw = match &body.whole {
+        Some(w) => w.clone(),
+        None if !body.sections.is_empty() => synthesize_partial_rfc822(&body.sections),
+        None => return Err(SkipReason::NoWholeBody),
+    };
     let date_received = summary
         .internal_date
         .as_deref()
@@ -428,4 +432,118 @@ fn prepare(
             flag_colours: 0,
         },
     ))
+}
+
+/// Reconstruct a minimal valid RFC 822 message from selective-fetch sections
+/// (`HEADER` + text parts), stripping the original `Content-Type` /
+/// `Content-Transfer-Encoding` headers (and their folded continuations) so
+/// `lm_mime` does not search for a missing multipart boundary.
+fn synthesize_partial_rfc822(sections: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut header_raw: Vec<u8> = Vec::new();
+    let mut body_bytes: Vec<u8> = Vec::new();
+    for (spec, bytes) in sections {
+        if spec.eq_ignore_ascii_case("HEADER") {
+            header_raw.extend_from_slice(bytes);
+        } else {
+            if !body_bytes.is_empty() {
+                body_bytes.extend_from_slice(b"\r\n\r\n");
+            }
+            body_bytes.extend_from_slice(bytes);
+        }
+    }
+
+    let mut out = Vec::with_capacity(header_raw.len() + body_bytes.len() + 128);
+    if !header_raw.is_empty() {
+        let mut skip_cont = false;
+        for line in header_raw.split_inclusive(|&b| b == b'\n') {
+            let trimmed = line
+                .strip_suffix(b"\r\n")
+                .or_else(|| line.strip_suffix(b"\n"))
+                .unwrap_or(line);
+            if trimmed.is_empty() {
+                // End of original headers — we emit our own Content-Type + separator.
+                break;
+            }
+            if trimmed.starts_with(b" ") || trimmed.starts_with(b"\t") {
+                if !skip_cont {
+                    out.extend_from_slice(line);
+                }
+                continue;
+            }
+            let lower = String::from_utf8_lossy(trimmed).to_ascii_lowercase();
+            if lower.starts_with("content-type:") || lower.starts_with("content-transfer-encoding:")
+            {
+                skip_cont = true;
+                continue;
+            }
+            skip_cont = false;
+            out.extend_from_slice(line);
+        }
+        if !out.is_empty() && !out.ends_with(b"\n") {
+            out.extend_from_slice(b"\r\n");
+        }
+    }
+
+    let sample_len = body_bytes.len().min(2048);
+    let sample = String::from_utf8_lossy(&body_bytes[..sample_len]).to_ascii_lowercase();
+    let is_html = sample.contains("<html")
+        || sample.contains("<body")
+        || sample.contains("<div")
+        || sample.contains("<p>");
+    if is_html {
+        out.extend_from_slice(b"Content-Type: text/html; charset=utf-8\r\n");
+    } else {
+        out.extend_from_slice(b"Content-Type: text/plain; charset=utf-8\r\n");
+    }
+    out.extend_from_slice(b"\r\n");
+    out.extend_from_slice(&body_bytes);
+    out
+}
+
+#[cfg(test)]
+mod partial_tests {
+    use super::*;
+
+    #[test]
+    fn partial_sections_synthesize_ingestible_rfc822_and_empty_sections_still_skip() {
+        let summary = MessageSummary {
+            seq: 1,
+            uid: Some(42),
+            flags: vec!["\\Seen".into()],
+            internal_date: Some(b"19-Aug-2026 18:16:10 +0000".to_vec()),
+            ..Default::default()
+        };
+
+        // Empty whole + empty sections must still return NoWholeBody.
+        let empty = FetchedBody {
+            uid: Some(42),
+            whole: None,
+            sections: Vec::new(),
+        };
+        assert_eq!(
+            prepare(&summary, &empty, 1, 1).unwrap_err(),
+            SkipReason::NoWholeBody
+        );
+
+        // Partial HEADER + text part synthesizes a clean RFC822 message without
+        // the original multipart Content-Type / folded boundary.
+        let partial = FetchedBody {
+            uid: Some(42),
+            whole: None,
+            sections: vec![
+                (
+                    "HEADER".into(),
+                    b"From: a@example.test\r\nSubject: Big\r\nContent-Type: multipart/mixed;\r\n boundary=\"abc\"\r\nContent-Transfer-Encoding: base64\r\n\r\n".to_vec(),
+                ),
+                ("1".into(), b"<p>Hello partial</p>".to_vec()),
+            ],
+        };
+        let (raw, _) = prepare(&summary, &partial, 1, 1).expect("should synthesize");
+        let text = String::from_utf8_lossy(&raw);
+        assert!(text.contains("Subject: Big"));
+        assert!(!text.contains("multipart/mixed"));
+        assert!(!text.contains("boundary=\"abc\""));
+        assert!(text.contains("Content-Type: text/html; charset=utf-8"));
+        assert!(text.contains("<p>Hello partial</p>"));
+    }
 }

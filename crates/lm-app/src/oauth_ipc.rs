@@ -155,6 +155,13 @@ fn build_client_id(kind: Kind) -> Option<String> {
         .map(str::to_string)
 }
 
+fn build_google_client_secret() -> Option<String> {
+    option_env!("LM_MAIL_OAUTH_CLIENT_SECRET_GOOGLE")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 pub fn get_oauth_config(conn: &Connection) -> OAuthProviderConfigDto {
     let saved_g = kv_get(conn, KV_GOOGLE_CLIENT_ID);
     let saved_m = kv_get(conn, KV_MICROSOFT_CLIENT_ID);
@@ -202,7 +209,8 @@ pub fn get_oauth_config(conn: &Connection) -> OAuthProviderConfigDto {
             "LM_MAIL_OAUTH_CLIENT_SECRET_GOOGLE",
             "AMALGATIVE_OAUTH_CLIENT_SECRET_GOOGLE",
         ])
-        .is_some();
+        .is_some()
+        || build_google_client_secret().is_some();
 
     OAuthProviderConfigDto {
         google_client_id,
@@ -297,12 +305,14 @@ pub fn resolve_provider(conn: Option<&Connection>, kind: Kind) -> Option<lm_oaut
 
     match kind {
         Kind::Google => {
-            let secret = google_secret_from_keyring().or_else(|| {
-                env_non_empty(&[
-                    "LM_MAIL_OAUTH_CLIENT_SECRET_GOOGLE",
-                    "AMALGATIVE_OAUTH_CLIENT_SECRET_GOOGLE",
-                ])
-            });
+            let secret = google_secret_from_keyring()
+                .or_else(|| {
+                    env_non_empty(&[
+                        "LM_MAIL_OAUTH_CLIENT_SECRET_GOOGLE",
+                        "AMALGATIVE_OAUTH_CLIENT_SECRET_GOOGLE",
+                    ])
+                })
+                .or_else(build_google_client_secret);
             Some(kind.provider_with_options(id, secret, None, false))
         }
         Kind::Microsoft => {

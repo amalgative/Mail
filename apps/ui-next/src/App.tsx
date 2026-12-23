@@ -4,9 +4,9 @@ import { MESSAGES } from "./lib/messages";
 import type { MessageBody } from "./ipc/MessageBody";
 import type { ImipInvite } from "./ipc/ImipInvite";
 import type { LinkClick } from "./ipc/LinkClick";
-import { allowRemoteFrom, amalgativeConfigSyncPull, amalgativeConfigSyncPush, amalgativeGetConfig, amalgativeListMentions, applyAppimageUpdate, archiveMessages, archiveSubscriptionSender, autoArchiveSubscriptionSender, cancelSubmission, checkForUpdates, composeAndQueue, createMailbox, deleteMailbox, deleteMessages, discardSubmission, dismissFollowUp, emptyMailbox, exportMailboxMbox, exportMessageEml, fetchMessageRawSource, getLocalVaultStatus, getMessageEmlAttachment, listFollowUps, listSavedDrafts, listSnoozed, listSubscriptions, loadAccountStatus, loadAiSettings, loadBody, loadContacts, loadMailboxes, loadMessageImip, loadMessages, loadOccurrences, loadOutbox, loadSmartMailboxes, loadThreadMessages, loadUnifiedMessages, markAllRead, markMessagesJunk, moveMessages, notifyDesktop, oneClickUnsubscribe, openAttachment, openExternalUrl, openMessageWindow, parseNaturalEventText, previewAttachment, readEmlFilePreview, reconsentAccount, removeSavedDraft, removeSmartMailbox, renameMailbox, reportReady, rescheduleSubmission, resolveAmalgativeMailLink, respondToImip, restartIntoUpdate, retrySubmission, runRulesOnMailbox, runRulesOnMessages, saveAttachment, saveContactEntry, saveSmartMailbox, searchCalendarEvents, searchMessages, sendSubmissionNow, setFollowUp, setMessageFlagColour, setMessagesFlags, setWindowTitle, snoozeFollowUp, snoozeMessages, syncNow, takeLaunchAction, unlockLocalVault, unsnoozeMessages, type AttachmentPreviewDto, type CalendarSearchHit, type FollowUpItemDto, type Loaded, type SubscriptionSenderDto, type UnifiedKind, type UpdateInstallResultDto } from "./lib/store";
+import { allowRemoteFrom, amalgativeConfigSyncPull, amalgativeConfigSyncPush, amalgativeGetConfig, amalgativeListMentions, applyAppimageUpdate, archiveMessages, archiveSubscriptionSender, autoArchiveSubscriptionSender, cancelSubmission, checkForUpdates, composeAndQueue, createMailbox, deleteMailbox, deleteMessages, discardSubmission, dismissFollowUp, emptyMailbox, exportMailboxMbox, exportMessageEml, fetchMessageRawSource, getLocalVaultStatus, getMessageEmlAttachment, listFollowUps, listSavedDrafts, listSnoozed, listSubscriptions, loadAccountStatus, loadAiSettings, loadBody, loadContacts, loadMailboxes, loadMessageImip, loadMessages, loadOccurrences, loadOutbox, loadSmartMailboxes, loadThreadMessages, loadUnifiedMessages, markAllRead, markMessagesJunk, moveMessages, notifyDesktop, oneClickUnsubscribe, openAttachment, openExternalUrl, openMessageWindow, parseNaturalEventText, previewAttachment, readEmlFilePreview, reconsentAccount, removeSavedDraft, removeSmartMailbox, renameMailbox, reportReady, rescheduleSubmission, resolveAmalgativeMailLink, respondToImip, restartIntoUpdate, retrySubmission, runRulesOnMailbox, runRulesOnMessages, saveAttachment, saveContactEntry, saveSmartMailbox, searchCalendarEvents, searchMessages, sendSubmissionNow, setFollowUp, setMessageFlagColour, setMessagesFlags, setWindowTitle, snoozeFollowUp, snoozeMessages, syncMailboxNow, syncNow, takeLaunchAction, unlockLocalVault, unsnoozeMessages, type AttachmentPreviewDto, type CalendarSearchHit, type FollowUpItemDto, type Loaded, type SubscriptionSenderDto, type UnifiedKind, type UpdateInstallResultDto } from "./lib/store";
 import type { UpdateCheckResultDto } from "./ipc/UpdateCheckResultDto";
-import { exportAppPrefsSnapshot, formatHoldDuration, getAiEnabledPref, getAutoCheckUpdatesPref, getAutoDownloadUpdatesPref, getDateGroupsPref, getMailTags, getMarkReadDelayMs, getMessageTagsMap, getMinimizeOnClosePref, getMutedThreads, getNotificationsPref, getPinnedFoldersPref, getQuietHoursPref, getShowAvatarsPref, getSkippedUpdateVersionPref, getUndoHoldSecs, hasAiEnabledPref, importAppPrefsSnapshot, isNotificationsQuietNow, removeTagFromAllMessages, saveMailTags, setAiEnabledPref, setQuietHoursPref, setSkippedUpdateVersionPref, toggleMessageTag, togglePinnedFolderPref, toggleThreadMuted, type AppPrefsSnapshot, type MailTag, type QuietHoursPref } from "./lib/prefs";
+import { exportAppPrefsSnapshot, formatHoldDuration, getAiEnabledPref, getAutoCheckUpdatesPref, getAutoDownloadUpdatesPref, getCollapsedSectionsPref, getDateGroupsPref, getMailTags, getMarkReadDelayMs, getMessageTagsMap, getMinimizeOnClosePref, getMutedThreads, getNotificationsPref, getPinnedFoldersPref, getQuietHoursPref, getShowAvatarsPref, getSkippedUpdateVersionPref, getUndoHoldSecs, hasAiEnabledPref, importAppPrefsSnapshot, isNotificationsQuietNow, removeTagFromAllMessages, saveMailTags, setAiEnabledPref, setCollapsedSectionsPref, setQuietHoursPref, setSkippedUpdateVersionPref, toggleMessageTag, togglePinnedFolderPref, toggleThreadMuted, type AppPrefsSnapshot, type MailTag, type QuietHoursPref } from "./lib/prefs";
 import type { ComposeSeed } from "./ipc/ComposeSeed";
 import type { OutboxEntry } from "./ipc/OutboxEntry";
 import type { SnoozedItem } from "./ipc/SnoozedItem";
@@ -75,6 +75,9 @@ export function App() {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [collapsedSections, setCollapsedSections] = useState<ReadonlySet<string>>(
     new Set(["Personal", "Work"]),
+  );
+  const [storeCollapsedSections, setStoreCollapsedSections] = useState<ReadonlySet<string>>(
+    () => new Set(getCollapsedSectionsPref()),
   );
   const [layout, setLayout] = useState<LayoutMode>("classic");
   const [sidebar, setSidebar] = useState(true);
@@ -180,6 +183,8 @@ export function App() {
   }, [source, settingsOpen]);
   const [loaded, setLoaded] = useState<Loaded | undefined>(undefined);
   const [boxes, setBoxes] = useState<readonly StoreBox[] | undefined>(undefined);
+  const boxesRef = useRef<readonly StoreBox[] | undefined>(undefined);
+  boxesRef.current = boxes;
   // 03 §223's status dot, and the error detail it opens.
   const [statuses, setStatuses] = useState<readonly AccountStatus[] | undefined>(undefined);
   // 03 §9 point 5. ⚠ `undefined` until asked, like `boxes`: an empty array
@@ -318,6 +323,12 @@ export function App() {
     id: 1,
     label: "INBOX",
   });
+  const mailboxRef = useRef(mailbox);
+  mailboxRef.current = mailbox;
+  const unifiedViewRef = useRef<UnifiedKind | null>(unifiedView);
+  unifiedViewRef.current = unifiedView;
+  const lastMbSyncRef = useRef<Map<number, number>>(new Map());
+  const loadedRef = useRef<Loaded | null>(null);
   const [syncRefreshTick, setSyncRefreshTick] = useState(0);
 
   // ⚠ The self-test effect below OWNS the decision for a self-test run and
@@ -334,6 +345,7 @@ export function App() {
     const sm = await loadSmartMailboxes();
     if (sm) setSmart(sm);
     const mbs = await loadMailboxes();
+    let targetMailboxId = mailboxRef.current.id;
     if (mbs && mbs.length > 0) {
       setBoxes(
         mbs.map((m) => ({
@@ -344,10 +356,14 @@ export function App() {
           accountName: m.accountName,
         })),
       );
-      // ⚠ Open on the INBOX if there is one, rather than on whatever sorted
-      // first. 04 §2.2's `role` is the server's own SPECIAL-USE answer.
-      const inbox = mbs.find((m) => m.role === "inbox") ?? mbs[0]!;
-      setMailbox({ id: Number(inbox.id), label: inbox.name });
+      const keepExisting = !isInitial
+        ? mbs.find((m) => Number(m.id) === mailboxRef.current.id)
+        : undefined;
+      const target = keepExisting ?? mbs.find((m) => m.role === "inbox") ?? mbs[0]!;
+      targetMailboxId = Number(target.id);
+      if (!keepExisting) {
+        setMailbox({ id: targetMailboxId, label: target.name });
+      }
     } else if (mbs) {
       setBoxes([]);
     }
@@ -355,14 +371,15 @@ export function App() {
     // The core cannot see this: it hands the webview a request and gets one
     // back, with JS load, parse, mount and render invisible in between.
     const t0 = performance.now();
-    const page = await loadMessages(
-      mbs && mbs.length > 0
-        ? Number((mbs.find((m) => m.role === "inbox") ?? mbs[0]!).id)
-        : 1,
-      "dateReceived",
-      0,
-      200,
-    );
+    const activeUnified = !isInitial ? unifiedViewRef.current : null;
+    const page = activeUnified
+      ? await loadUnifiedMessages(activeUnified, "dateReceived", 0, 200)
+      : await loadMessages(
+          mbs && mbs.length > 0 ? targetMailboxId : 1,
+          "dateReceived",
+          0,
+          200,
+        );
     const queryMs = performance.now() - t0;
     if (!page) {
       // No Tauri: the browser preview has no store to read, so the fixture
@@ -372,6 +389,7 @@ export function App() {
       return;
     }
     setLoaded(page);
+    loadedRef.current = page;
     setSource("store");
     if (isInitial) {
       // ⚠⚠ NFR-1'S STOPWATCH IS STOPPED HERE, and this is the only place that
@@ -868,14 +886,18 @@ export function App() {
           next.set(String(e.payload.accountId), e.payload);
           return next;
         });
-        if (e.payload.phase.kind === "finished" && e.payload.phase.stored > 0) {
-          void reloadStore(false);
-          if (shouldNotifyDesktop(false)) {
-            const n = e.payload.phase.stored;
-            void notifyDesktop(
-              "Amalgative Mail",
-              n === 1 ? "You have 1 new message." : `You have ${String(n)} new messages.`,
-            );
+        if (e.payload.phase.kind === "finished") {
+          if (e.payload.phase.stored > 0) {
+            void reloadStore(false);
+            if (shouldNotifyDesktop(false)) {
+              const n = e.payload.phase.stored;
+              void notifyDesktop(
+                "Amalgative Mail",
+                n === 1 ? "You have 1 new message." : `You have ${String(n)} new messages.`,
+              );
+            }
+          } else if (!boxesRef.current || boxesRef.current.length === 0) {
+            void reloadStore(false);
           }
         }
       })
@@ -1189,8 +1211,21 @@ export function App() {
     // saved search, and a row left highlighted would claim otherwise.
     setOpenSmart(undefined);
     void loadMessages(id, "dateReceived", 0, 200).then((p) => {
-      if (p) setLoaded(p);
+      if (p) {
+        setLoaded(p);
+        loadedRef.current = p;
+        if (p.total === 0) {
+          lastMbSyncRef.current.set(id, Date.now());
+          void syncMailboxNow(id);
+        }
+      }
     });
+    const nowMs = Date.now();
+    const lastSync = lastMbSyncRef.current.get(id) ?? 0;
+    if (nowMs - lastSync >= 30_000) {
+      lastMbSyncRef.current.set(id, nowMs);
+      void syncMailboxNow(id);
+    }
   }, []);
 
   const onSelectUnified = useCallback((kind: UnifiedKind) => {
@@ -3716,6 +3751,8 @@ export function App() {
           // a contradiction the new item introduced rather than exposed.
           // ⚠ Empty string, not `undefined` — the prop is required, and no
           // mailbox can be named "", so it matches nothing by construction.
+          selectedId={source === "store" ? mailbox.id : undefined}
+          onOpenConnectionDoctor={() => setDoctorOpen(true)}
           selected={
             source === "store"
               ? openSmart !== undefined || unifiedView !== null || scheduledOpen || snoozedOpen || followUpsOpen || subscriptionsOpen || draftsOpen || mentionsOpen || !queryIsEmpty(query)
@@ -3787,9 +3824,19 @@ export function App() {
           onDeleteTag={onDeleteTag}
           onDropMessagesOnTag={onDropMessagesOnTag}
           expanded={expanded}
-          collapsed={collapsedSections}
+          collapsed={source === "store" ? storeCollapsedSections : collapsedSections}
           onToggleDisclosure={(l) => setExpanded((s) => toggle(s, l))}
-          onToggleSection={(a) => setCollapsedSections((s) => toggle(s, a))}
+          onToggleSection={(a) => {
+            if (source === "store") {
+              setStoreCollapsedSections((s) => {
+                const next = toggle(s, a);
+                setCollapsedSectionsPref([...next]);
+                return next;
+              });
+            } else {
+              setCollapsedSections((s) => toggle(s, a));
+            }
+          }}
           progress={progress}
           {...(source === "store" && boxes
             ? {

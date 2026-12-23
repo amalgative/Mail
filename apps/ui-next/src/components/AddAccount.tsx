@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { callHost } from "../lib/host";
 import {
   getOAuthProviderConfig,
+  openExternalUrl,
   saveOAuthProviderConfig,
   type OAuthProviderConfigDto,
 } from "../lib/store";
@@ -92,6 +93,7 @@ export function AddAccount({ onAdded, idPrefix = "ob" }: Props) {
   const [mTenantId, setMTenantId] = useState("common");
   const [mGraphEnabled, setMGraphEnabled] = useState(true);
   const [oauthSaveNote, setOauthSaveNote] = useState("");
+  const gJsonInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -102,11 +104,47 @@ export function AddAccount({ onAdded, idPrefix = "ob" }: Props) {
       setMClientId(cfg.microsoftClientId);
       setMTenantId(cfg.microsoftTenantId || "common");
       setMGraphEnabled(cfg.microsoftGraphEnabled);
+      if (cfg.googleConfiguredVia !== "none") {
+        setGoogleAuthMode("oauth");
+      }
     });
     return () => {
       live = false;
     };
   }, []);
+
+  const importGoogleClientSecretJson = async (file: File) => {
+    setOauthSaveNote("");
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as {
+        installed?: { client_id?: unknown; client_secret?: unknown };
+        web?: { client_id?: unknown; client_secret?: unknown };
+      };
+      const block = parsed.installed ?? parsed.web;
+      const cid = typeof block?.client_id === "string" ? block.client_id.trim() : "";
+      const csec = typeof block?.client_secret === "string" ? block.client_secret.trim() : "";
+      if (!cid) {
+        setOauthSaveNote("Invalid JSON: missing installed.client_id or web.client_id.");
+        return;
+      }
+      setGClientId(cid);
+      const saved = await saveOAuthProviderConfig({
+        googleClientId: cid,
+        googleClientSecret: csec || null,
+        microsoftClientId: mClientId.trim(),
+        microsoftTenantId: mTenantId.trim() || "common",
+        microsoftGraphEnabled: mGraphEnabled,
+      });
+      setOauthCfg(saved);
+      setGClientSecret("");
+      setGoogleAuthMode("oauth");
+      setOauthDrawerOpen(false);
+      setOauthSaveNote("Imported Google OAuth credentials — ready to sign in.");
+    } catch (e) {
+      setOauthSaveNote(`Failed to import JSON: ${String(e)}`);
+    }
+  };
 
   const isGoogle =
     preset === "google" || (preset === "auto" && suggestion?.provider === "Google");
@@ -323,6 +361,7 @@ export function AddAccount({ onAdded, idPrefix = "ob" }: Props) {
           : manual
             ? username
             : (suggestion?.username ?? username);
+    const effectivePassword = isGoogle ? password.replace(/\s+/g, "") : password;
     const res = await callHost<SetupOutcome>("create_account", {
       request: {
         email,
@@ -334,7 +373,7 @@ export function AddAccount({ onAdded, idPrefix = "ob" }: Props) {
         security: effectiveSecurity(),
         ...smtp,
       },
-      password,
+      password: effectivePassword,
     });
     setBusy(false);
     setPassword("");
@@ -474,6 +513,26 @@ export function AddAccount({ onAdded, idPrefix = "ob" }: Props) {
             <div className="ob-oauth-drawer">
               {isGoogle ? (
                 <>
+                  <div className="ob-oauth-actions">
+                    <input
+                      ref={gJsonInputRef}
+                      type="file"
+                      accept=".json,application/json"
+                      style={{ display: "none" }}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) void importGoogleClientSecretJson(f);
+                        e.target.value = "";
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => gJsonInputRef.current?.click()}
+                    >
+                      Import client_secret.json…
+                    </button>
+                  </div>
                   <label htmlFor={`${idPrefix}-g-cid`}>Google Desktop OAuth Client ID</label>
                   <input
                     id={`${idPrefix}-g-cid`}
@@ -551,19 +610,29 @@ export function AddAccount({ onAdded, idPrefix = "ob" }: Props) {
       {!oauth && isGoogle && (
         <p className="onboarding-note">
           Enable <strong>2-Step Verification</strong> on your Google Account, then create a 16-character{" "}
-          <strong>App Password</strong> at{" "}
-          <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noreferrer">
-            myaccount.google.com/apppasswords
-          </a>
-          . No OAuth app registration required.
+          <strong>App Password</strong> (spaces are removed automatically).{" "}
+          <button
+            type="button"
+            className="linklike"
+            onClick={() => void openExternalUrl("https://myaccount.google.com/apppasswords")}
+          >
+            Open Google App Passwords ↗
+          </button>
+          {" · "}No OAuth app registration required.
         </p>
       )}
 
       {!oauth && isICloud && (
         <p className="onboarding-note">
           iCloud needs an <strong>app-specific password</strong>, not your Apple
-          Account password. Create one at appleid.apple.com; it requires
-          two-factor authentication to be on.
+          Account password. It requires two-factor authentication to be on.{" "}
+          <button
+            type="button"
+            className="linklike"
+            onClick={() => void openExternalUrl("https://account.apple.com")}
+          >
+            Open Apple Account ↗
+          </button>
         </p>
       )}
 

@@ -1140,7 +1140,7 @@ export function Settings({
               </p>
               <div className="prefs-form">
                 <label className="prefs-label" htmlFor="set-g-cid">Google Client ID:</label>
-                <div className="prefs-control">
+                <div className="prefs-control am-inline">
                   <input
                     id="set-g-cid"
                     type="text"
@@ -1148,6 +1148,50 @@ export function Settings({
                     placeholder="123456-abc.apps.googleusercontent.com"
                     onChange={(e) => setOauthGId(e.target.value)}
                   />
+                  <input
+                    id="set-g-json"
+                    type="file"
+                    accept=".json,application/json"
+                    style={{ display: "none" }}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = "";
+                      if (!f) return;
+                      setOauthStatus("");
+                      void f.text().then((text) => {
+                        const parsed = JSON.parse(text) as {
+                          installed?: { client_id?: unknown; client_secret?: unknown };
+                          web?: { client_id?: unknown; client_secret?: unknown };
+                        };
+                        const block = parsed.installed ?? parsed.web;
+                        const cid = typeof block?.client_id === "string" ? block.client_id.trim() : "";
+                        const csec = typeof block?.client_secret === "string" ? block.client_secret.trim() : "";
+                        if (!cid) {
+                          setOauthStatus("Invalid JSON: missing installed.client_id or web.client_id.");
+                          return;
+                        }
+                        setOauthGId(cid);
+                        return saveOAuthProviderConfig({
+                          googleClientId: cid,
+                          googleClientSecret: csec || null,
+                          microsoftClientId: oauthMId.trim(),
+                          microsoftTenantId: oauthMTenant.trim() || "common",
+                          microsoftGraphEnabled: oauthMGraph,
+                        }).then((saved) => {
+                          setOauthCfg(saved);
+                          setOauthGSecret("");
+                          setOauthStatus("Imported client_secret.json and saved.");
+                        });
+                      }).catch((err) => setOauthStatus(`Import failed: ${String(err)}`));
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => document.getElementById("set-g-json")?.click()}
+                  >
+                    Import client_secret.json…
+                  </button>
                 </div>
                 <label className="prefs-label" htmlFor="set-g-sec">Google Client Secret:</label>
                 <div className="prefs-control">

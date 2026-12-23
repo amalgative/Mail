@@ -45,12 +45,12 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Limits {
-            max_line: 64 * 1024,
+            max_line: 1024 * 1024,
             max_literal: 32 * 1024 * 1024,
             max_response: 64 * 1024 * 1024,
             max_depth: 64,
             max_tokens: 64 * 1024,
-            max_untagged: 4096,
+            max_untagged: 16_384,
         }
     }
 }

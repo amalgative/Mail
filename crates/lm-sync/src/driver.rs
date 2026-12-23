@@ -436,10 +436,24 @@ impl ImapConnection {
         // ⚠ `ENABLE QRESYNC` implies CONDSTORE (RFC 7162 §3.2.3), so this is an
         // `else`, not a second command.
         if session.capabilities().has("ENABLE") {
-            if session.capabilities().has("QRESYNC") {
-                session.enable(&["QRESYNC"]).map_err(DriverError::Imap)?;
+            let ext = if session.capabilities().has("QRESYNC") {
+                Some("QRESYNC")
             } else if session.capabilities().has("CONDSTORE") {
-                session.enable(&["CONDSTORE"]).map_err(DriverError::Imap)?;
+                Some("CONDSTORE")
+            } else {
+                None
+            };
+            if let Some(name) = ext {
+                match session.enable(&[name]) {
+                    Ok(_) => {}
+                    Err(e @ (lm_imap::Error::No { .. } | lm_imap::Error::Bad { .. })) => {
+                        eprintln!(
+                            "lm-sync: {} declined ENABLE {name} ({e}); continuing",
+                            account.email
+                        );
+                    }
+                    Err(e) => return Err(DriverError::Imap(e)),
+                }
             }
         }
 
@@ -1108,6 +1122,100 @@ pub fn apply_pass(
     })
 }
 
+/// Apply one chunk of messages inside a single transaction without advancing
+/// `uid_next` yet (so an interrupted first sync can retry safely).
+#[allow(clippy::too_many_arguments)]
+pub fn apply_chunk_pass(
+    conn: &rusqlite::Connection,
+    blobs: &lm_blob::Blobs,
+    account_id: i64,
+    mbid: i64,
+    summaries: Vec<lm_imap::MessageSummary>,
+    bodies: Vec<lm_imap::FetchedBody>,
+    select: &lm_imap::SelectResult,
+    dedupe: crate::reset::Dedupe,
+    now: i64,
+) -> Result<crate::Applied, crate::SyncError> {
+    if summaries.is_empty() {
+        return Ok(crate::Applied::default());
+    }
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(crate::SyncError::Sqlite)?;
+    let pass = SyncPass {
+        select: select.clone(),
+        summaries,
+        bodies,
+        flag_changes: Vec::new(),
+        vanished: lm_imap::UidSet::default(),
+        reconcile: lm_imap::Reconcile {
+            flag_source: lm_imap::FlagSource::FirstSync,
+            vanished_source: lm_imap::VanishedSource::FirstSync,
+        },
+        next_state: MailboxState {
+            uidvalidity: select.uidvalidity,
+            uidnext: 0,
+            highest_modseq: select.highest_modseq,
+            known: lm_imap::UidSet::default(),
+        },
+    };
+    let applied = crate::apply(&tx, blobs, account_id, mbid, &pass, now, dedupe)?;
+    tx.commit().map_err(crate::SyncError::Sqlite)?;
+    Ok(applied)
+}
+
+/// Finalise a completed mailbox sync: apply flag/vanished deltas, update
+/// `last_uid_scan_at` when a `UidScan` ran, and advance `uid_next`/`uidvalidity`.
+#[allow(clippy::too_many_arguments)]
+pub fn finish_mailbox_pass(
+    conn: &rusqlite::Connection,
+    plan: &MailboxPlan,
+    res: &lm_imap::ChunkedSyncResult,
+    applied: crate::Applied,
+    dropped: crate::reset::Dropped,
+    status: PassStatus,
+    now: i64,
+) -> Result<PassOutcome, crate::SyncError> {
+    let mbid = plan.mailbox_id;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(crate::SyncError::Sqlite)?;
+    let mut reconciled = crate::reconcile::Reconciled::default();
+    if !res.select.reset {
+        reconciled = crate::reconcile::apply_flags(&tx, mbid, &res.flag_changes)?;
+        let vanished = crate::reconcile::apply_vanished(&tx, mbid, &res.vanished)?;
+        reconciled.unfiled += vanished.unfiled;
+        reconciled.vanished_unknown += vanished.vanished_unknown;
+    }
+    if res.reconcile.vanished_source == lm_imap::VanishedSource::UidScan {
+        tx.execute(
+            "UPDATE mailboxes SET last_uid_scan_at = ?1 WHERE id = ?2",
+            rusqlite::params![now, mbid],
+        )
+        .map_err(crate::SyncError::Sqlite)?;
+    }
+    save_state(&tx, mbid, &res.next_state)?;
+    tx.commit().map_err(crate::SyncError::Sqlite)?;
+    Ok(PassOutcome {
+        mailbox: plan.path.clone(),
+        mailbox_id: mbid,
+        applied,
+        reconciled,
+        dropped,
+        reconcile: res.reconcile,
+        status,
+        next_state: res.next_state.clone(),
+    })
+}
+
+/// Callback invoked by [`PassConnection::sync_mailbox_chunked`] for each
+/// fetched chunk of messages.
+pub type ChunkCallback<'a> = &'a mut dyn FnMut(
+    Vec<lm_imap::MessageSummary>,
+    Vec<lm_imap::FetchedBody>,
+    &lm_imap::SelectResult,
+) -> Result<(), DriverError>;
+
 /// The connection surface **one pass actually uses** — and deliberately no more.
 ///
 /// ⚠⚠ THIS TRAIT IS A CONTROL, NOT AN ABSTRACTION. [`run_pass_on`] is generic
@@ -1163,6 +1271,31 @@ pub trait PassConnection {
         limits: lm_imap::FetchLimits,
         deletions: lm_imap::DeletionCheck,
     ) -> Result<SyncPass, DriverError>;
+    #[allow(clippy::too_many_arguments)]
+    fn sync_mailbox_chunked(
+        &mut self,
+        mailbox: &str,
+        prior: Option<&MailboxState>,
+        limits: lm_imap::FetchLimits,
+        deletions: lm_imap::DeletionCheck,
+        _now: i64,
+        _window_days: u32,
+        _max_initial: usize,
+        _chunk_size: usize,
+        _cancelled: &dyn Fn() -> bool,
+        on_chunk: ChunkCallback<'_>,
+    ) -> Result<lm_imap::ChunkedSyncResult, DriverError> {
+        let pass = self.sync_mailbox(mailbox, prior, limits, deletions)?;
+        on_chunk(pass.summaries, pass.bodies, &pass.select)?;
+        Ok(lm_imap::ChunkedSyncResult {
+            select: pass.select,
+            reconcile: pass.reconcile,
+            flag_changes: pass.flag_changes,
+            vanished: pass.vanished,
+            next_state: pass.next_state,
+            completed: true,
+        })
+    }
 }
 
 impl PassConnection for ImapConnection {
@@ -1180,6 +1313,48 @@ impl PassConnection for ImapConnection {
         deletions: lm_imap::DeletionCheck,
     ) -> Result<SyncPass, DriverError> {
         ImapConnection::sync_mailbox(self, mailbox, prior, limits, deletions)
+    }
+    fn sync_mailbox_chunked(
+        &mut self,
+        mailbox: &str,
+        prior: Option<&MailboxState>,
+        limits: lm_imap::FetchLimits,
+        deletions: lm_imap::DeletionCheck,
+        now: i64,
+        window_days: u32,
+        max_initial: usize,
+        chunk_size: usize,
+        cancelled: &dyn Fn() -> bool,
+        on_chunk: ChunkCallback<'_>,
+    ) -> Result<lm_imap::ChunkedSyncResult, DriverError> {
+        let mut cb_err: Option<DriverError> = None;
+        let res = {
+            let mut wrap = |summaries: Vec<lm_imap::MessageSummary>,
+                            bodies: Vec<lm_imap::FetchedBody>,
+                            sel: &lm_imap::SelectResult| {
+                if let Err(e) = on_chunk(summaries, bodies, sel) {
+                    cb_err = Some(e);
+                    return Err(lm_imap::Error::Malformed("chunk apply failed"));
+                }
+                Ok(())
+            };
+            self.session.sync_mailbox_chunked(
+                mailbox,
+                prior,
+                limits,
+                deletions,
+                now,
+                window_days,
+                max_initial,
+                chunk_size,
+                cancelled,
+                &mut wrap,
+            )
+        };
+        if let Some(e) = cb_err {
+            return Err(e);
+        }
+        res.map_err(DriverError::Imap)
     }
 }
 
@@ -1272,71 +1447,169 @@ pub fn run_pass_on<S: StoreAccess, C: PassConnection>(
     now: i64,
     cancelled: &dyn Fn() -> bool,
     only: Option<i64>,
+    on_chunk: &mut dyn FnMut(i64, usize),
 ) -> Result<AccountPass, DriverError> {
     let aid = account.id;
 
-    // ⚠⚠ DISCOVERY RUNS FIRST, AND IT IS WHAT MAKES EVERYTHING BELOW REACHABLE.
-    // `plan_mailbox` resolves a watched path to a row id and skips the mailbox
-    // when there is none — so before `crate::mailbox` existed, a real account
-    // connected, matched nothing, stored nothing and reported no error.
-    //
-    // ⚠ Every pass, not only the first. A folder created in another client
-    // should appear without restarting the app, and the cost is one `LIST` plus
-    // an upsert per mailbox. Discovering less often is a scheduling policy —
-    // if it becomes one, it belongs beside 02 §8's priorities and not here.
     let items = conn.list_mailboxes()?;
     let (found, rejected) = crate::mailbox::plan(&items, conn.utf8_accept());
-    // ⚠ One write for the whole list, not one per mailbox: inside the app this
-    // closure runs on the single writer thread, and a per-row round trip would
-    // put the queue's latency between every folder.
     let discovered = store
         .write(move |c| crate::mailbox::apply(c, aid, &found))
         .map_err(DriverError::Apply)?;
 
+    // Build the list of mailbox paths to sync.
+    let paths: Vec<String> = if let Some(want_id) = only {
+        // Explicit single-mailbox refresh: resolve directly from `mailboxes`
+        // even if the folder is not listed in `sync_policy.watched`.
+        let p = store
+            .read(move |c| {
+                match c.query_row(
+                    "SELECT path FROM mailboxes WHERE id = ?1 AND account_id = ?2",
+                    rusqlite::params![want_id, aid],
+                    |r| r.get::<_, String>(0),
+                ) {
+                    Ok(path) => Ok(Some(path)),
+                    Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+                    Err(e) => Err(crate::SyncError::Sqlite(e)),
+                }
+            })
+            .map_err(DriverError::Apply)?;
+        p.into_iter().collect()
+    } else {
+        let mut list: Vec<String> = account.policy.watched.clone();
+        let extra: Vec<String> = store
+            .read(move |c| {
+                let mut stmt = c
+                    .prepare(
+                        "SELECT path FROM mailboxes
+                          WHERE account_id = ?1 AND role IN ('sent', 'drafts')
+                          ORDER BY CASE role WHEN 'sent' THEN 0 ELSE 1 END, id",
+                    )
+                    .map_err(crate::SyncError::Sqlite)?;
+                let rows = stmt
+                    .query_map([aid], |r| r.get::<_, String>(0))
+                    .map_err(crate::SyncError::Sqlite)?;
+                let mut out = Vec::new();
+                for r in rows {
+                    out.push(r.map_err(crate::SyncError::Sqlite)?);
+                }
+                Ok(out)
+            })
+            .map_err(DriverError::Apply)?;
+        for ep in extra {
+            if !list
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&ep))
+            {
+                list.push(ep);
+            }
+        }
+        list
+    };
+
     let mut out = Vec::new();
 
-    for path in &account.policy.watched {
+    for path in &paths {
         if cancelled() {
             break;
         }
-        // ⚠ Named by skipping rather than by inventing a row — see `plan_mailbox`.
         let p = path.clone();
-        // ⚠⚠ FILTERED AFTER RESOLUTION, NOT BEFORE. 02 §8's job carries a
-        // mailbox ROW ID and `sync_policy.watched` holds PATHS, so the two can
-        // only be compared once `plan_mailbox` has resolved one to the other —
-        // and it already returns the id. Mapping id back to path in the caller
-        // would put a second, duplicate resolution in a different crate, free
-        // to disagree with this one.
-        // ⚠ `None` means the whole watched set: `WHOLE_ACCOUNT` is the absence
-        // of a scope, not a mailbox that happens to be numbered zero.
         let Some(plan) = store
             .read(move |c| plan_mailbox(c, aid, &p, now))
             .map_err(DriverError::Apply)?
         else {
             continue;
         };
-        // The job named ONE mailbox; this is not it.
         if only.is_some_and(|want| plan.mailbox_id != want) {
             continue;
         }
-        // ⚠⚠ THE NETWORK HAPPENS BETWEEN THE TWO STORE CALLS AND TOUCHES
-        // NEITHER. That gap is the point of the split: inside the app the
-        // writer thread is free for the whole of the fetch.
-        let pass = conn.sync_mailbox(path, plan.prior.as_ref(), limits, plan.deletions)?;
-        let b = blobs.clone();
-        out.push(
-            store
-                .write(move |c| apply_pass(c, &b, aid, &plan, &pass, now))
-                .map_err(DriverError::Apply)?,
-        );
+
+        let mbid = plan.mailbox_id;
+        let has_prior = plan.prior.is_some();
+        let is_inbox = path.eq_ignore_ascii_case("INBOX");
+        let max_initial = if is_inbox { 500 } else { 100 };
+        let window_days = account.policy.window_days;
+
+        let mut total_applied = crate::Applied::default();
+        let mut dropped = crate::reset::Dropped::default();
+        let mut status = if has_prior {
+            PassStatus::Incremental
+        } else {
+            PassStatus::FirstSync
+        };
+        let mut handled_reset_drop = false;
+
+        let res = conn.sync_mailbox_chunked(
+            path,
+            plan.prior.as_ref(),
+            limits,
+            plan.deletions,
+            now,
+            window_days,
+            max_initial,
+            25,
+            cancelled,
+            &mut |summaries, bodies, sel| {
+                let mut dedupe = crate::reset::Dedupe::Never;
+                let mut drop_before = false;
+                if sel.reset || !has_prior {
+                    dedupe = crate::reset::Dedupe::AfterReset;
+                    if sel.reset && has_prior && !handled_reset_drop {
+                        drop_before = true;
+                        handled_reset_drop = true;
+                    }
+                }
+                let b = blobs.clone();
+                let sel_c = sel.clone();
+                let (chunk_applied, chunk_dropped) = store
+                    .write(move |c| {
+                        let mut dr = crate::reset::Dropped::default();
+                        if drop_before {
+                            let local = local_row_count(c, mbid)?;
+                            if local > 0 {
+                                dr = crate::reset::drop_local_uids(c, mbid)?;
+                            }
+                        }
+                        let ap = apply_chunk_pass(
+                            c, &b, aid, mbid, summaries, bodies, &sel_c, dedupe, now,
+                        )?;
+                        Ok((ap, dr))
+                    })
+                    .map_err(DriverError::Apply)?;
+                if drop_before && chunk_dropped.remote_ids > 0 {
+                    dropped = chunk_dropped;
+                    status = PassStatus::ResetAndResynced {
+                        dropped_rows: dropped.remote_ids as i64,
+                    };
+                }
+                let chunk_count = chunk_applied.message_ids.len();
+                total_applied.message_ids.extend(chunk_applied.message_ids);
+                total_applied.skipped.extend(chunk_applied.skipped);
+                total_applied.threads_written += chunk_applied.threads_written;
+                total_applied.relinked.extend(chunk_applied.relinked);
+                if chunk_count > 0 {
+                    on_chunk(mbid, chunk_count);
+                }
+                Ok(())
+            },
+        )?;
+
+        if res.completed {
+            let plan_c = plan.clone();
+            out.push(
+                store
+                    .write(move |c| {
+                        finish_mailbox_pass(c, &plan_c, &res, total_applied, dropped, status, now)
+                    })
+                    .map_err(DriverError::Apply)?,
+            );
+        }
     }
 
     Ok(AccountPass {
         discovered,
         rejected,
         mailboxes: out,
-        // ⚠ The pass does not know how its connection was obtained, and should
-        // not: `None` here is overwritten by `run_pass_pooled`.
         origin: None,
     })
 }
@@ -1376,7 +1649,15 @@ pub fn run_pass<S: StoreAccess>(
     let mut conn = ImapConnection::open(policy, tls, account, &record, timeout, now)?;
     // ⚠ `None`: `run_pass` is the unpooled whole-account entry point.
     let outcome = run_pass_on(
-        &mut conn, account, store, blobs, limits, now, cancelled, None,
+        &mut conn,
+        account,
+        store,
+        blobs,
+        limits,
+        now,
+        cancelled,
+        None,
+        &mut |_, _| {},
     );
 
     // ⚠⚠ ONLY ON SUCCESS, WHICH IS WHAT THE OLD SHAPE DID TOO — by returning
@@ -1435,6 +1716,7 @@ pub fn run_pass_pooled<S: StoreAccess>(
     // protocol error fatal to the connection — so `false` keeps it out of the
     // pool exactly as a failed pass does.
     outbound: &mut dyn FnMut(&mut ImapConnection) -> bool,
+    on_chunk: &mut dyn FnMut(i64, usize),
 ) -> Result<AccountPass, DriverError> {
     let record = fetch_record(creds, account, store, now)?;
     let at = std::time::Instant::now();
@@ -1497,6 +1779,7 @@ pub fn run_pass_pooled<S: StoreAccess>(
         //   and the connection; which mailbox a job named is 02 §8's business
         //   and arrives from the engine.
         only,
+        on_chunk,
     );
 
     // ⚠⚠ THE ONE PLACE `Origin` BECOMES OBSERVABLE. It was computed and dropped
@@ -2185,6 +2468,7 @@ mod tests {
             0,
             &|| false,
             Some(1),
+            &mut |_, _| {},
         )
         .expect("pass");
         assert_eq!(pass.mailboxes.len(), 1, "the named mailbox was skipped");
@@ -2206,6 +2490,7 @@ mod tests {
             &|| false,
             // ⚠ A row id no watched mailbox has.
             Some(4242),
+            &mut |_, _| {},
         )
         .expect("pass");
         assert_eq!(
@@ -2243,6 +2528,7 @@ mod tests {
             0,
             &|| false,
             None,
+            &mut |_, _| {},
         )
         .expect("pass");
 
@@ -2278,6 +2564,7 @@ mod tests {
                 at,
                 &|| false,
                 None,
+                &mut |_, _| {},
             )
             .expect("pass");
         }
@@ -2311,6 +2598,7 @@ mod tests {
             0,
             &|| true,
             None,
+            &mut |_, _| {},
         )
         .expect("pass");
 
@@ -2342,6 +2630,7 @@ mod tests {
             0,
             &|| false,
             None,
+            &mut |_, _| {},
         )
         .expect("pass");
 

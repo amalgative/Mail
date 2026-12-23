@@ -6208,37 +6208,49 @@ async fn sync_now(state: tauri::State<'_, StoreHandles>) -> Result<usize, String
         .reader
         .read(&token, move |conn| {
             let mut stmt = conn
-                .prepare(
-                    "SELECT a.id,
-                            COALESCE(
-                              (SELECT m.id FROM mailboxes m
-                                WHERE m.account_id = a.id AND m.role = 'inbox'
-                                ORDER BY m.id LIMIT 1),
-                              (SELECT m.id FROM mailboxes m
-                                WHERE m.account_id = a.id
-                                ORDER BY m.id LIMIT 1)
-                            ) AS mb_id
-                       FROM accounts a
-                      WHERE a.enabled = 1 AND a.kind = 'imap'",
-                )
+                .prepare("SELECT id FROM accounts WHERE enabled = 1 AND kind = 'imap'")
                 .map_err(lm_store::StoreError::from)?;
             let rows = stmt
-                .query_map([], |r| {
-                    Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?))
-                })
+                .query_map([], |r| r.get::<_, i64>(0))
                 .map_err(lm_store::StoreError::from)?;
             let mut out = Vec::new();
             for row in rows {
-                let (acc_id, mb_opt) = row.map_err(lm_store::StoreError::from)?;
-                if let Some(mb_id) = mb_opt {
-                    out.push((acc_id, mb_id));
-                }
+                let acc_id = row.map_err(lm_store::StoreError::from)?;
+                out.push((acc_id, lm_sync::engine::WHOLE_ACCOUNT));
             }
             Ok(out)
         })
         .await
         .map_err(|e| e.to_string())?;
     Ok(sync_engine::trigger_sync_targets(&targets))
+}
+
+#[tauri::command]
+async fn sync_mailbox_now(
+    state: tauri::State<'_, StoreHandles>,
+    mailbox_id: i64,
+) -> Result<usize, String> {
+    let token = tokio_util::sync::CancellationToken::new();
+    let account_id = state
+        .reader
+        .read(&token, move |conn| {
+            match conn.query_row(
+                "SELECT account_id FROM mailboxes WHERE id = ?1",
+                [mailbox_id],
+                |r| r.get::<_, i64>(0),
+            ) {
+                Ok(aid) => Ok(Some(aid)),
+                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+                Err(e) => Err(lm_store::StoreError::from(e)),
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Some(aid) = account_id {
+        Ok(sync_engine::trigger_sync_targets(&[(aid, mailbox_id)]))
+    } else {
+        Ok(0)
+    }
 }
 
 #[tauri::command]
@@ -7151,6 +7163,7 @@ fn main() {
             install_desktop_integration,
             check_for_updates,
             sync_now,
+            sync_mailbox_now,
             mark_all_read,
             pick_local_path,
             notify_desktop,

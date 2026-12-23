@@ -113,6 +113,9 @@ export interface StoreBox {
 
 interface Props {
   readonly selected: string;
+  /** Exact store mailbox id when `boxes` is populated so accounts sharing a
+   *  folder name (e.g. two INBOXes or Drafts) never highlight simultaneously. */
+  readonly selectedId?: number;
   /** Store-backed mailboxes. Absent means render the fixture. */
   readonly boxes?: readonly StoreBox[];
   /** ⚠ Absent in the fixture path: the fixture's mailboxes have no store id,
@@ -131,6 +134,7 @@ interface Props {
    *  settings." ⚠ Absent means the dot is not clickable, which is honest —
    *  a control that looks live and does nothing is worse than an inert one. */
   readonly onOpenError?: (a: AccountStatus) => void;
+  readonly onOpenConnectionDoctor?: () => void;
   /** 02 §5's `sync:progress`, keyed by `String(AccountStatus.id)`.
    *
    *  ⚠ Keyed by ACCOUNT ID and not by display name, unlike `statuses`. Two
@@ -262,7 +266,7 @@ function AccountSection(a: {
   chevron?: { open: boolean };
   pushBroken?: { title: string; data?: string };
   localFault?: { title: string; data?: string };
-  backoff?: { step: number };
+  backoff?: { step: number; title?: string; onClick?: () => void };
   count?: React.ReactNode;
   sectionProps?: Record<string, unknown>;
   /** ⚠ EXPLICIT, not inferred from `dot`/`chevron`. The first draft derived it
@@ -338,15 +342,35 @@ function AccountSection(a: {
           {/* 02 §8's breaker, surfaced rather than hidden. ⚠ The STEP, not a
               duration: the ladder lives in `lm_sync::schedule` and a copy here
               would be a second place for it to be wrong. */}
-          {a.backoff && (
-            <span
-              className="acct-backoff"
-              data-account-backoff={String(a.backoff.step)}
-              title={`Repeated failures — waiting before the next attempt (step ${a.backoff.step + 1} of 02 §8's ladder)`}
-            >
-              Retrying
-            </span>
-          )}
+          {a.backoff &&
+            (a.backoff.onClick ? (
+              <button
+                type="button"
+                className="acct-backoff acct-backoff-btn"
+                data-account-backoff={String(a.backoff.step)}
+                title={
+                  a.backoff.title ??
+                  `Repeated failures — waiting before the next attempt (step ${a.backoff.step + 1} of 02 §8's ladder)`
+                }
+                onClick={(e) => {
+                  e.stopPropagation();
+                  a.backoff!.onClick!();
+                }}
+              >
+                Retrying
+              </button>
+            ) : (
+              <span
+                className="acct-backoff"
+                data-account-backoff={String(a.backoff.step)}
+                title={
+                  a.backoff.title ??
+                  `Repeated failures — waiting before the next attempt (step ${a.backoff.step + 1} of 02 §8's ladder)`
+                }
+              >
+                Retrying
+              </span>
+            ))}
         </div>
       )}
     </div>
@@ -394,19 +418,25 @@ export function Sidebar(p: Props) {
         title="Drag to resize · double-click to reset"
         onDoubleClick={() => setSidebarWidthPref(DEFAULT_SIDEBAR_W)}
         onPointerDown={(e) => {
+          e.preventDefault();
           const target = e.currentTarget;
-          target.setPointerCapture(e.pointerId);
           const startX = e.clientX;
           const startW = target.parentElement?.getBoundingClientRect().width ?? DEFAULT_SIDEBAR_W;
+          target.classList.add("dragging");
+          document.body.classList.add("is-resizing-col");
           const onMove = (ev: PointerEvent) => {
             setSidebarWidthPref(startW + (ev.clientX - startX));
           };
           const onUp = () => {
-            target.removeEventListener("pointermove", onMove);
-            target.removeEventListener("pointerup", onUp);
+            target.classList.remove("dragging");
+            document.body.classList.remove("is-resizing-col");
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+            window.removeEventListener("pointercancel", onUp);
           };
-          target.addEventListener("pointermove", onMove);
-          target.addEventListener("pointerup", onUp);
+          window.addEventListener("pointermove", onMove);
+          window.addEventListener("pointerup", onUp);
+          window.addEventListener("pointercancel", onUp);
         }}
       />
     );
@@ -423,6 +453,17 @@ export function Sidebar(p: Props) {
   }
 
   if (p.boxes) {
+    const isMailboxSelected = (b: StoreBox) =>
+      !p.unifiedView &&
+      !p.scheduledOpen &&
+      !p.snoozedOpen &&
+      !p.followUpsOpen &&
+      !p.subscriptionsOpen &&
+      !p.draftsOpen &&
+      !p.mentionsOpen &&
+      p.selectedSmart === undefined &&
+      !p.searchResults &&
+      (p.selectedId !== undefined ? p.selectedId === b.id : p.selected === b.name);
     const byAccount = new Map<string, StoreBox[]>();
     // ⚠⚠ SEEDED FROM `statuses` FIRST, AND THAT IS THE FIX FOR A REAL DEFECT.
     // This map used to be built from `boxes` ALONE, so an account with no
@@ -531,7 +572,7 @@ export function Sidebar(p: Props) {
               className="row kid"
               role="button"
               tabIndex={0}
-              aria-selected={!p.unifiedView && !p.scheduledOpen && !p.snoozedOpen && p.selected === ib.name}
+              aria-selected={isMailboxSelected(ib)}
               onClick={() => p.onSelect?.(ib.id, ib.name)}
             >
               <Icon name="inbox" />
@@ -746,7 +787,7 @@ export function Sidebar(p: Props) {
               role="button"
               tabIndex={0}
               title={`${b.accountName}: ${b.name}`}
-              aria-selected={p.selected === b.name}
+              aria-selected={isMailboxSelected(b)}
               onClick={() => p.onSelect?.(b.id, b.name)}
               onContextMenu={(e) => {
                 e.preventDefault();
@@ -1060,30 +1101,56 @@ export function Sidebar(p: Props) {
       // provider reported.
       const failDetail = pr?.phase.kind === "failed" ? pr.phase.detail : undefined;
       const acctId = st ? Number(st.id) : null;
+      const acctCollapseKey = st ? `acct:${st.id}` : `acct:${account}`;
+      const isCollapsed = p.collapsed.has(acctCollapseKey);
+      const acctUnread = list.reduce((sum, b) => sum + b.unread, 0);
       out.push(
         <AccountSection
           key={`sec-${account}`}
           label={account}
           isAccount
+          chevron={{ open: !isCollapsed }}
+          sectionProps={{
+            "data-sec": account,
+            role: "button",
+            tabIndex: 0,
+            "aria-expanded": !isCollapsed,
+            title: isCollapsed ? `Expand ${account} folders` : `Collapse ${account} folders`,
+            onClick: () => p.onToggleSection(acctCollapseKey),
+            onKeyDown: (e: React.KeyboardEvent) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                p.onToggleSection(acctCollapseKey);
+              }
+            },
+          }}
           {...(acctId !== null && p.onCreateMailbox
             ? {
                 count: (
-                  <button
-                    type="button"
-                    className="mb-add-btn"
-                    title={`New folder in ${account}`}
-                    aria-label={`New folder in ${account}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setAddingFolderAcct((prev) => (prev === acctId ? null : acctId));
-                      setNewFolderName("");
-                    }}
-                  >
-                    +
-                  </button>
+                  <>
+                    {isCollapsed && acctUnread > 0 && (
+                      <span className="sec-count">{acctUnread}</span>
+                    )}
+                    <button
+                      type="button"
+                      className="mb-add-btn"
+                      title={`New folder in ${account}`}
+                      aria-label={`New folder in ${account}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (isCollapsed) p.onToggleSection(acctCollapseKey);
+                        setAddingFolderAcct((prev) => (prev === acctId ? null : acctId));
+                        setNewFolderName("");
+                      }}
+                    >
+                      +
+                    </button>
+                  </>
                 ),
               }
-            : {})}
+            : isCollapsed && acctUnread > 0
+              ? { count: <span className="sec-count">{acctUnread}</span> }
+              : {})}
           {...(st ? { dot } : {})}
           {...(st
             ? {
@@ -1094,10 +1161,14 @@ export function Sidebar(p: Props) {
                       "aria-label": `${account}: sync error`,
                       title: `${STATUS_TITLE[st.state]} — click for details`,
                       "data-account-error": String(st.id),
-                      onClick: () => p.onOpenError?.(st),
+                      onClick: (e: React.MouseEvent) => {
+                        e.stopPropagation();
+                        p.onOpenError?.(st);
+                      },
                       onKeyDown: (e: React.KeyboardEvent) => {
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
+                          e.stopPropagation();
                           p.onOpenError?.(st);
                         }
                       },
@@ -1113,9 +1184,6 @@ export function Sidebar(p: Props) {
             ? {
                 pushBroken: {
                   data: String(st.id),
-                  // ⚠ Its own wording, because `pushDetail` is OURS (a dead
-                  // socket) and not the provider's; `AccountError.tsx` renders
-                  // the provider's `detail` as "Reported by the provider".
                   title: st.pushDetail
                     ? `Live updates unavailable — still checking on schedule. Last error: ${st.pushDetail}`
                     : "Live updates unavailable — still checking on schedule.",
@@ -1132,9 +1200,22 @@ export function Sidebar(p: Props) {
                 },
               }
             : {})}
-          {...(backoff !== undefined ? { backoff: { step: backoff } } : {})}
+          {...(backoff !== undefined
+            ? {
+                backoff: {
+                  step: backoff,
+                  title: failDetail
+                    ? `Sync paused after repeated errors — retrying automatically. Last error: ${failDetail}`
+                    : "Sync paused after repeated errors — retrying automatically. Click to view Connection Doctor.",
+                  ...(p.onOpenConnectionDoctor ? { onClick: p.onOpenConnectionDoctor } : {}),
+                },
+              }
+            : {})}
         />,
       );
+      if (isCollapsed) {
+        continue;
+      }
       if (acctId !== null && addingFolderAcct === acctId && p.onCreateMailbox) {
         out.push(
           <div key={`add-mb-${acctId}`} className="row row-naming">
@@ -1197,7 +1278,7 @@ export function Sidebar(p: Props) {
             className={`row${dropTargetId === b.id ? " drop-target" : ""}`}
             role="button"
             tabIndex={0}
-            aria-selected={!p.unifiedView && !p.scheduledOpen && !p.snoozedOpen && p.selected === b.name}
+            aria-selected={isMailboxSelected(b)}
             data-mailbox={b.id}
             onClick={() => p.onSelect?.(b.id, b.name)}
             onContextMenu={(e) => {
@@ -1398,7 +1479,9 @@ export function Sidebar(p: Props) {
     }
     return (
       <aside className="sidebar">
-        {out}
+        <div className="sidebar-scroll">
+          {out}
+        </div>
         {mbMenu && (
           <div
             className="dropdown ctx-menu"
@@ -1605,7 +1688,7 @@ export function Sidebar(p: Props) {
 
   return (
     <aside className="sidebar">
-      {out}
+      <div className="sidebar-scroll">{out}</div>
       <SidebarSplitter />
     </aside>
   );

@@ -81,8 +81,9 @@ pub use response::{
     Response, ResponseCode, SExp, Section, Status, Untagged,
 };
 pub use sync::{
-    DeletionCheck, FetchedBody, FlagSource, FlagUpdate, MailboxState, MessageSummary, Reconcile,
-    SelectResult, Session, SyncPass, UidSet, VanishedSource, ENVELOPE_CHUNK,
+    imap_date_since, ChunkedSyncResult, DeletionCheck, FetchedBody, FlagSource, FlagUpdate,
+    MailboxState, MessageSummary, Reconcile, SelectResult, Session, SyncPass, UidSet,
+    VanishedSource, ENVELOPE_CHUNK,
 };
 // ⚠ Slice 2b's write surface. `AppendUid`/`CopyUid` are `Option`al at every
 // sender that can produce one, because UIDPLUS is optional — see `CopyUid`.

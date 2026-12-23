@@ -60,6 +60,8 @@ pub fn collect_connection_doctor(
         .filter_map(Result::ok)
         .collect();
 
+    let sync_errors = crate::sync_engine::last_sync_errors();
+
     for (aid, display_name, email, enabled, state_json, updated_at) in acct_rows {
         let pending: i64 = conn
             .query_row(
@@ -84,6 +86,7 @@ pub fn collect_connection_doctor(
             .or_else(|| parsed.get("lastError"))
             .and_then(|v| v.as_str())
             .filter(|s| !s.trim().is_empty());
+        let live_sync_err = sync_errors.get(&aid);
 
         let is_graph = graph_on
             && lm_sync::setup::load_one(conn, aid).ok().is_some_and(|a| {
@@ -100,6 +103,8 @@ pub fn collect_connection_doctor(
             )
         } else if let Some(err) = last_err {
             ("error", format!("{email} · {err}"))
+        } else if let Some((_, err)) = live_sync_err {
+            ("warn", format!("{email} · Sync error: {err}"))
         } else if pending > 0 {
             ("warn", format!("{email} · {pending} pending operation(s)"))
         } else if is_graph {
@@ -113,7 +118,7 @@ pub fn collect_connection_doctor(
             label: display_name,
             detail,
             status: status.into(),
-            last_sync_at: Some(updated_at),
+            last_sync_at: Some(live_sync_err.map(|(ts, _)| *ts).unwrap_or(updated_at)),
             pending_ops: pending + failed,
         });
     }

@@ -310,30 +310,29 @@ impl PassRunner for Runner {
             account,
             &self.store,
             &self.blobs,
-            lm_imap::FetchLimits::default(),
+            lm_imap::FetchLimits {
+                whole_message_max: 8 * 1024 * 1024,
+                inline_part_max: 2 * 1024 * 1024,
+            },
             now,
-            Duration::from_secs(30),
+            Duration::from_secs(60),
             cancelled,
-            // ⚠⚠ `WHOLE_ACCOUNT` BECOMES `None`, and the mapping lives here
-            // because this is where 02 §8's key meets the driver's scope.
-            // `WHOLE_ACCOUNT` is the ABSENCE of a mailbox scope, not a mailbox
-            // numbered zero — passing 0 through would ask the driver to sync a
-            // row id that cannot exist, and `plan_mailbox` would skip every
-            // folder and report a pass that fetched nothing.
             if target.mailbox_id == lm_sync::engine::WHOLE_ACCOUNT {
                 None
             } else {
                 Some(target.mailbox_id)
             },
-            // ⚠⚠ 04 §8's WRITE QUEUE, DRAINED ON THIS PASS'S OWN CONNECTION.
-            // This is the caller `crate::imap_ops` existed without until now,
-            // and the producer `lm_sync::engine`'s header records as missing.
-            // ❗ On the pass's lease deliberately: a second connection would ask
-            // a pool that reserves a slot for interactive work for more
-            // concurrency, to redo a SELECT this pass had just done.
             &mut |conn| crate::imap_ops::drain_account(store, conn.session_mut(), account_id, now),
+            &mut |mb_id, stored| {
+                if stored > 0 {
+                    emit_chunk_stored(account_id, mb_id, stored);
+                }
+            },
         ) {
             Ok(pass) => {
+                if pass.discovered.created > 0 {
+                    notify_accounts_changed();
+                }
                 let stored = pass
                     .mailboxes
                     .iter()
@@ -712,41 +711,72 @@ impl From<lm_sync::engine::SyncProgress> for SyncProgress {
     }
 }
 
+/// Latest sync error per account id (`(epoch_secs, detail)`), cleared when
+/// a pass finishes successfully. Surfaces transient/backoff faults in Connection
+/// Doctor instead of falsely showing "Healthy".
+static LAST_SYNC_ERRORS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::BTreeMap<i64, (i64, String)>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::BTreeMap::new()));
+
+pub fn last_sync_errors() -> std::collections::BTreeMap<i64, (i64, String)> {
+    LAST_SYNC_ERRORS
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
+/// Emit an incremental `sync:progress` event as each chunk commits to SQLite
+/// so newly fetched messages show up immediately in the UI.
+fn emit_chunk_stored(account_id: i64, mailbox_id: i64, stored: usize) {
+    let app = {
+        let Ok(g) = EMITTER.lock() else {
+            return;
+        };
+        match g.as_ref() {
+            Some(Sink::Ready(app)) => app.clone(),
+            _ => return,
+        }
+    };
+    let payload = SyncProgress {
+        account_id,
+        mailbox_id,
+        phase: SyncPhase::Finished {
+            stored,
+            refused: false,
+        },
+        breaker: Breaker::Closed,
+        local: Breaker::Closed,
+    };
+    let _ = tauri::Emitter::emit(&app, PROGRESS_EVENT, payload);
+}
+
 /// The production [`lm_sync::engine::Progress`] — emits, or drops if there is
 /// nothing to emit through yet.
 pub struct AppProgress;
 
 impl lm_sync::engine::Progress for AppProgress {
     fn emit(&mut self, p: lm_sync::engine::SyncProgress) {
-        // ⚠⚠ **THE ONLY PLACE A FAILED PASS IS EVER WRITTEN DOWN.**
-        // `lm_sync::engine` contains ZERO `eprintln` — measured, not assumed —
-        // and that is deliberate: it is drivable by a test with no store, no
-        // server and no `lm-blob`, which an engine that logged would not be. So
-        // the I/O lives here, at the production edge, exactly like `now` does.
-        //
-        // ⚠ BEFORE the sink is consulted, so a failure during the launch window
-        // is still recorded. A dropped EVENT is recoverable — the UI re-reads —
-        // but a dropped LOG LINE is gone, and the launch window is when a
-        // credential problem is most likely to bite.
-        //
-        // ⚠ One line per failure, ASCII, and it is bounded now: both breakers
-        // throttle retries, which took `sleep-live`'s probe from 15 failures in
-        // 20 s to 3. Before that this would have been a hot loop writing a hot
-        // log.
         if let lm_sync::engine::Phase::Failed {
             detail,
             server_fault,
         } = &p.phase
         {
-            // ⚠ `server` vs `local` named in the line itself. The whole reason
-            // there are two breakers is that these are claims about different
-            // parties, and a log that flattened them would need the reader to
-            // know the fault taxonomy to use it.
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            if let Ok(mut g) = LAST_SYNC_ERRORS.lock() {
+                g.insert(p.account_id, (now, detail.clone()));
+            }
             eprintln!(
                 "lm-mail: sync failed for account {} ({}): {detail}",
                 p.account_id,
                 if *server_fault { "server" } else { "local" }
             );
+        } else if matches!(p.phase, lm_sync::engine::Phase::Finished { .. }) {
+            if let Ok(mut g) = LAST_SYNC_ERRORS.lock() {
+                g.remove(&p.account_id);
+            }
         }
         // ⚠ The handle is CLONED out of the lock rather than borrowed across
         // the emit. This runs on the engine thread, and holding a process-wide

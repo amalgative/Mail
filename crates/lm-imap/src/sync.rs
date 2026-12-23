@@ -1021,6 +1021,319 @@ impl<R: Read, W: Write> Session<R, W> {
         Ok(out)
     }
 
+    /// Fetch the UIDs of the newest `limit` messages by sequence number.
+    /// Safe on very large mailboxes because it only asks for at most `limit` items.
+    pub fn tail_uids(&mut self, exists: u32, limit: u32) -> Result<Vec<u32>> {
+        if exists == 0 || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let lo = exists.saturating_sub(limit.saturating_sub(1)).max(1);
+        let done = self
+            .client
+            .execute(Command::new(format!("FETCH {lo}:{exists} (UID)")))?
+            .into_ok()?;
+        let mut uids: Vec<u32> = done
+            .untagged
+            .iter()
+            .filter_map(|u| match u {
+                Untagged::Fetch(f) => f.uid(),
+                _ => None,
+            })
+            .collect();
+        uids.sort_unstable_by(|a, b| b.cmp(a));
+        uids.dedup();
+        Ok(uids)
+    }
+
+    /// Resolve recent UIDs for an initial sync using `SINCE <date>` (falling back
+    /// to sequence tail on servers where `SEARCH SINCE` fails or returns empty).
+    pub fn recent_uids_window(
+        &mut self,
+        select: &SelectResult,
+        now: i64,
+        window_days: u32,
+        max_initial: usize,
+    ) -> Result<Vec<u32>> {
+        if select.exists == 0 || max_initial == 0 {
+            return Ok(Vec::new());
+        }
+        if window_days > 0 {
+            let since = imap_date_since(now, window_days);
+            match self.search_uids(&format!("SINCE {since}"), None) {
+                Ok(mut uids) if !uids.is_empty() => {
+                    uids.sort_unstable_by(|a, b| b.cmp(a));
+                    uids.dedup();
+                    uids.truncate(max_initial);
+                    return Ok(uids);
+                }
+                Ok(_) | Err(Error::No { .. } | Error::Bad { .. } | Error::LineTooLong { .. }) => {
+                    return self.tail_uids(select.exists, max_initial.min(200) as u32);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        self.tail_uids(select.exists, max_initial.min(500) as u32)
+    }
+
+    /// Fetch bodies for a batch of summaries, grouping consecutive whole-message
+    /// fetches into mini-batches (≤ 10 messages and ≤ 2 MiB cumulative size) and
+    /// gracefully falling back to per-UID fetches or skipping individual oversized
+    /// or refused messages without dropping the connection.
+    pub fn fetch_bodies_batch(
+        &mut self,
+        summaries: &[MessageSummary],
+        limits: crate::FetchLimits,
+    ) -> Result<Vec<FetchedBody>> {
+        const MAX_BATCH_COUNT: usize = 10;
+        const MAX_BATCH_BYTES: u64 = 2 * 1024 * 1024;
+
+        let mut bodies: Vec<Option<FetchedBody>> = vec![None; summaries.len()];
+        let mut i = 0usize;
+        while i < summaries.len() {
+            let m = &summaries[i];
+            let Some(uid) = m.uid else {
+                bodies[i] = Some(FetchedBody {
+                    uid: None,
+                    whole: None,
+                    sections: Vec::new(),
+                });
+                i += 1;
+                continue;
+            };
+            let plan = crate::plan_fetch(m.structure.as_ref(), m.size, limits);
+            if !plan.whole_message {
+                bodies[i] = Some(match self.fetch_body(uid, &plan) {
+                    Ok(b) => b,
+                    Err(Error::No { .. } | Error::LiteralTooLong { .. }) => FetchedBody {
+                        uid: Some(uid),
+                        whole: None,
+                        sections: Vec::new(),
+                    },
+                    Err(e) => return Err(e),
+                });
+                i += 1;
+                continue;
+            }
+
+            // Collect a mini-batch of consecutive whole-message summaries.
+            let mut batch: Vec<(usize, u32, crate::FetchPlan)> = vec![(i, uid, plan)];
+            let mut batch_bytes: u64 = m.size.unwrap_or(0);
+            let mut j = i + 1;
+            while j < summaries.len() && batch.len() < MAX_BATCH_COUNT {
+                let next = &summaries[j];
+                let Some(nuid) = next.uid else { break };
+                let nplan = crate::plan_fetch(next.structure.as_ref(), next.size, limits);
+                if !nplan.whole_message {
+                    break;
+                }
+                let nsize = next.size.unwrap_or(0);
+                if batch_bytes.saturating_add(nsize) > MAX_BATCH_BYTES {
+                    break;
+                }
+                batch_bytes = batch_bytes.saturating_add(nsize);
+                batch.push((j, nuid, nplan));
+                j += 1;
+            }
+
+            if batch.len() == 1 {
+                let (idx, buid, bplan) = &batch[0];
+                bodies[*idx] = Some(match self.fetch_body(*buid, bplan) {
+                    Ok(b) => b,
+                    Err(Error::No { .. } | Error::LiteralTooLong { .. }) => FetchedBody {
+                        uid: Some(*buid),
+                        whole: None,
+                        sections: Vec::new(),
+                    },
+                    Err(e) => return Err(e),
+                });
+            } else {
+                let uid_list: Vec<u32> = batch.iter().map(|(_, u, _)| *u).collect();
+                let set = UidSet::from_uids(&uid_list).to_imap();
+                match self
+                    .client
+                    .execute(Command::new(format!("UID FETCH {set} (UID BODY.PEEK[])")))
+                    .and_then(|c| c.into_ok())
+                {
+                    Ok(done) => {
+                        let mut by_uid = std::collections::BTreeMap::new();
+                        for u in &done.untagged {
+                            let Untagged::Fetch(f) = u else { continue };
+                            let Some(fuid) = f.uid() else { continue };
+                            let mut fb = FetchedBody {
+                                uid: Some(fuid),
+                                whole: None,
+                                sections: Vec::new(),
+                            };
+                            for item in &f.items {
+                                if let FetchItem::Body { section, data } = item {
+                                    let Some(data) = data else { continue };
+                                    if section.spec.is_empty() {
+                                        fb.whole = Some(data.clone());
+                                    } else {
+                                        fb.sections.push((section.spec.clone(), data.clone()));
+                                    }
+                                }
+                            }
+                            by_uid.insert(fuid, fb);
+                        }
+                        for (idx, buid, _) in &batch {
+                            bodies[*idx] = Some(by_uid.remove(buid).unwrap_or(FetchedBody {
+                                uid: Some(*buid),
+                                whole: None,
+                                sections: Vec::new(),
+                            }));
+                        }
+                    }
+                    Err(Error::No { .. } | Error::LiteralTooLong { .. }) => {
+                        // Fall back to individual fetches so one bad/oversized message
+                        // does not prevent the rest of the batch from syncing.
+                        for (idx, buid, bplan) in &batch {
+                            bodies[*idx] = Some(match self.fetch_body(*buid, bplan) {
+                                Ok(b) => b,
+                                Err(Error::No { .. } | Error::LiteralTooLong { .. }) => {
+                                    FetchedBody {
+                                        uid: Some(*buid),
+                                        whole: None,
+                                        sections: Vec::new(),
+                                    }
+                                }
+                                Err(e) => return Err(e),
+                            });
+                        }
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            i = j;
+        }
+
+        Ok(bodies
+            .into_iter()
+            .enumerate()
+            .map(|(idx, b)| {
+                b.unwrap_or(FetchedBody {
+                    uid: summaries[idx].uid,
+                    whole: None,
+                    sections: Vec::new(),
+                })
+            })
+            .collect())
+    }
+
+    /// Chunked mailbox sync suitable for real-world Gmail and iCloud mailboxes.
+    /// Fetches envelopes + bodies in newest-first chunks of `chunk_size` and
+    /// delivers each chunk to `on_chunk` as it arrives.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sync_mailbox_chunked<F>(
+        &mut self,
+        mailbox: &str,
+        prior: Option<&MailboxState>,
+        limits: crate::FetchLimits,
+        deletions: DeletionCheck,
+        now: i64,
+        window_days: u32,
+        max_initial: usize,
+        chunk_size: usize,
+        cancelled: &dyn Fn() -> bool,
+        on_chunk: &mut F,
+    ) -> Result<ChunkedSyncResult>
+    where
+        F: FnMut(Vec<MessageSummary>, Vec<FetchedBody>, &SelectResult) -> Result<()>,
+    {
+        let select = self.select(mailbox, prior)?;
+
+        let uids = if select.reset {
+            self.recent_uids_window(&select, now, window_days, max_initial)?
+        } else {
+            let from = prior.map(|p| p.uidnext).unwrap_or(1);
+            let mut u = self.new_uids(from)?;
+            u.reverse();
+            u
+        };
+
+        let mut completed = true;
+        let step = chunk_size.max(1);
+        for chunk in uids.chunks(step) {
+            if cancelled() {
+                completed = false;
+                break;
+            }
+            let summaries = self.envelope_pass(chunk)?;
+            let bodies = self.fetch_bodies_batch(&summaries, limits)?;
+            on_chunk(summaries, bodies, &select)?;
+        }
+
+        if !completed {
+            let next_state = MailboxState {
+                uidvalidity: select.uidvalidity,
+                uidnext: prior.map(|p| p.uidnext).unwrap_or(0),
+                highest_modseq: prior.and_then(|p| p.highest_modseq),
+                known: prior.map(|p| p.known.clone()).unwrap_or_default(),
+            };
+            return Ok(ChunkedSyncResult {
+                select,
+                reconcile: Reconcile {
+                    flag_source: FlagSource::Unavailable,
+                    vanished_source: VanishedSource::Unavailable,
+                },
+                flag_changes: Vec::new(),
+                vanished: UidSet::default(),
+                next_state,
+                completed: false,
+            });
+        }
+
+        let mut reconcile = self.reconcile_for(&select, prior);
+        let mut vanished = select.vanished.clone();
+        if reconcile.vanished_source == VanishedSource::UidScanDeferred
+            && deletions == DeletionCheck::FullScan
+        {
+            let prior_ref = prior.expect("UidScanDeferred implies a prior state");
+            match self.vanished_by_scan(prior_ref, select.exists)? {
+                Some(set) => {
+                    vanished = set;
+                    reconcile.vanished_source = VanishedSource::UidScan;
+                }
+                None => reconcile.vanished_source = VanishedSource::Unavailable,
+            }
+        }
+        let mut flag_changes = match reconcile.flag_source {
+            FlagSource::Qresync => select.flag_updates.clone(),
+            FlagSource::Condstore => {
+                let since = prior.and_then(|p| p.highest_modseq).unwrap_or(1);
+                self.flag_changes_since(since)?
+            }
+            FlagSource::FirstSync | FlagSource::Unavailable => Vec::new(),
+        };
+        flag_changes.retain(|f| f.uid.is_some());
+
+        let mut known = prior.map(|p| p.known.clone()).unwrap_or_default();
+        if select.reset {
+            known = UidSet::from_uids(&uids);
+        } else {
+            let mut all: Vec<u32> = known.expand(100_000).unwrap_or_default();
+            all.extend(uids.iter().copied());
+            all.retain(|u| !vanished.contains(*u));
+            known = UidSet::from_uids(&all);
+        }
+
+        let next_state = MailboxState {
+            uidvalidity: select.uidvalidity,
+            uidnext: select.uidnext,
+            highest_modseq: select.highest_modseq,
+            known,
+        };
+
+        Ok(ChunkedSyncResult {
+            select,
+            reconcile,
+            flag_changes,
+            vanished,
+            next_state,
+            completed: true,
+        })
+    }
+
     /// Flag deltas since a modseq — 04 §2.3, the CONDSTORE path.
     pub fn flag_changes_since(&mut self, modseq: u64) -> Result<Vec<FlagUpdate>> {
         let done = self
@@ -1353,6 +1666,47 @@ fn interpret_select(done: &Completed) -> SelectResult {
 /// ⚠ Shared by the ESEARCH and plain paths so that a server which advertises
 /// the extension and then answers in the old form is read by the SAME code as
 /// one that never advertised it.
+/// Outcome of [`Session::sync_mailbox_chunked`] after chunks have been handed
+/// to the caller.
+#[derive(Debug, Clone)]
+pub struct ChunkedSyncResult {
+    pub select: SelectResult,
+    pub reconcile: Reconcile,
+    pub flag_changes: Vec<FlagUpdate>,
+    pub vanished: UidSet,
+    pub next_state: MailboxState,
+    /// `false` if `cancelled()` stopped the loop before every chunk finished.
+    pub completed: bool,
+}
+
+/// Convert `now_epoch - window_days * 86_400` into an RFC 3501 IMAP date
+/// string (`dd-Mon-yyyy`, e.g. `"24-Sep-2026"`).
+pub fn imap_date_since(now_epoch: i64, window_days: u32) -> String {
+    let target = now_epoch.saturating_sub((window_days as i64) * 86_400);
+    let days = target.div_euclid(86_400);
+    let (y, m, d) = civil_from_days(days);
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let mon = MONTHS[(m.clamp(1, 12) - 1) as usize];
+    format!("{d:02}-{mon}-{y:04}")
+}
+
+/// Howard Hinnant's civil-from-days conversion (proleptic Gregorian calendar).
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let y = if m <= 2 { y + 1 } else { y };
+    (y, m, d)
+}
+
 fn collect_search_uids(done: &Completed) -> Vec<u32> {
     done.untagged
         .iter()
@@ -2701,5 +3055,15 @@ mod tests {
             .filter(|&(i, c)| c == '"' && (i == 0 || evil.as_bytes()[i - 1] != b'\\'))
             .count();
         assert_eq!(unescaped, 2, "quoting did not contain the name: {evil}");
+    }
+
+    #[test]
+    fn imap_date_since_formats_rfc3501_dates() {
+        // 2026-12-23T00:00:00Z = 1_797_984_000 (check with known epoch: 2020-01-01T00:00:00Z = 1_577_836_800)
+        assert_eq!(imap_date_since(1_577_836_800, 0), "01-Jan-2020");
+        assert_eq!(imap_date_since(1_577_836_800, 1), "31-Dec-2019");
+        assert_eq!(imap_date_since(1_577_836_800, 90), "03-Oct-2019");
+        // Leap day: 2024-03-01T00:00:00Z = 1_709_251_200
+        assert_eq!(imap_date_since(1_709_251_200, 1), "29-Feb-2024");
     }
 }

@@ -1256,6 +1256,12 @@ export async function syncNow(): Promise<number> {
   return Number((await invoke("sync_now")) as number);
 }
 
+export async function syncMailboxNow(mailboxId: number): Promise<number> {
+  const invoke = invoker();
+  if (!invoke) return 0;
+  return Number((await invoke("sync_mailbox_now", { mailboxId })) as number);
+}
+
 export async function markAllRead(mailboxId: number): Promise<number> {
   const invoke = invoker();
   if (!invoke) return 0;

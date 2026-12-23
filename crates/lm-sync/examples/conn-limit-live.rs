@@ -171,6 +171,7 @@ fn main() {
         //   `true` = the wire is still trustworthy, which is the honest answer
         //   when nothing was written to it.
         &mut |_| true,
+        &mut |_, _| {},
     );
 
     // ⚠⚠ THE ROW THAT CLOSES THE PARSE GAP. `ConnectionLimit` is reachable only

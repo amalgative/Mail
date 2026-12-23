@@ -715,19 +715,25 @@ export function MessageList(p: Props) {
           title="Drag to resize · double-click to reset"
           onDoubleClick={() => setListWidthPref(DEFAULT_LIST_W)}
           onPointerDown={(e) => {
+            e.preventDefault();
             const target = e.currentTarget;
-            target.setPointerCapture(e.pointerId);
             const startX = e.clientX;
             const startW = target.parentElement?.getBoundingClientRect().width ?? DEFAULT_LIST_W;
+            target.classList.add("dragging");
+            document.body.classList.add("is-resizing-col");
             const onMove = (ev: PointerEvent) => {
               setListWidthPref(startW + (ev.clientX - startX));
             };
             const onUp = () => {
-              target.removeEventListener("pointermove", onMove);
-              target.removeEventListener("pointerup", onUp);
+              target.classList.remove("dragging");
+              document.body.classList.remove("is-resizing-col");
+              window.removeEventListener("pointermove", onMove);
+              window.removeEventListener("pointerup", onUp);
+              window.removeEventListener("pointercancel", onUp);
             };
-            target.addEventListener("pointermove", onMove);
-            target.addEventListener("pointerup", onUp);
+            window.addEventListener("pointermove", onMove);
+            window.addEventListener("pointerup", onUp);
+            window.addEventListener("pointercancel", onUp);
           }}
         />
       )}
