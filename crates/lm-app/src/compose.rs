@@ -30,8 +30,19 @@ const MONTHS: [&str; 12] = [
 /// function that reads `SystemTime::now()` inside cannot be tested against a
 /// known date.
 pub fn rfc5322_date(unix: i64) -> String {
-    let days = unix.div_euclid(86_400);
-    let secs = unix.rem_euclid(86_400);
+    rfc5322_date_with_offset(unix, 0)
+}
+
+/// Format a unix timestamp as RFC 5322 §3.3's `date-time` with a numeric local
+/// timezone offset (in seconds east of UTC, e.g. `-28800` for `-0800`).
+pub fn rfc5322_date_with_offset(unix: i64, offset_secs: i32) -> String {
+    let clamped = offset_secs.clamp(-43_200, 50_400);
+    let total_mins = (i64::from(clamped) / 60) as i32;
+    let rounded_secs = i64::from(total_mins) * 60;
+    let local_unix = unix + rounded_secs;
+
+    let days = local_unix.div_euclid(86_400);
+    let secs = local_unix.rem_euclid(86_400);
     let (h, m, s) = (secs / 3600, (secs % 3600) / 60, secs % 60);
 
     // Howard Hinnant's civil_from_days. ⚠ Written out rather than approximated:
@@ -51,7 +62,11 @@ pub fn rfc5322_date(unix: i64) -> String {
     // ⚠ 1970-01-01 was a Thursday, which is why DAYS starts there.
     let dow = DAYS[days.rem_euclid(7) as usize];
     let mon = MONTHS[(mth - 1) as usize];
-    format!("{dow}, {d:02} {mon} {year} {h:02}:{m:02}:{s:02} +0000")
+    let sign = if total_mins >= 0 { '+' } else { '-' };
+    let abs_mins = total_mins.abs();
+    let oh = abs_mins / 60;
+    let om = abs_mins % 60;
+    format!("{dow}, {d:02} {mon} {year} {h:02}:{m:02}:{s:02} {sign}{oh:02}{om:02}")
 }
 
 /// A `Message-ID`, which RFC 5322 says SHOULD be present and unique.
@@ -59,13 +74,26 @@ pub fn rfc5322_date(unix: i64) -> String {
 /// ⚠ The right-hand side is the sender's domain rather than a made-up one: a
 /// message-id whose domain does not exist is a common spam signal, and the
 /// address the user is sending from is the one domain we know is real.
+/// When given a 32-hex-char nonce, emit a standard UUIDv4-shaped ID matching
+/// mainstream desktop mail clients (Thunderbird / Apple Mail).
 pub fn message_id(from: &str, unix: i64, nonce: &str) -> String {
     let domain = from
         .rsplit('@')
         .next()
         .unwrap_or("localhost")
         .trim_end_matches('>');
-    format!("<{unix}.{nonce}@{domain}>")
+    if nonce.len() == 32 && nonce.bytes().all(|b| b.is_ascii_hexdigit()) {
+        format!(
+            "<{}-{}-4{}-8{}-{}@{domain}>",
+            &nonce[0..8],
+            &nonce[8..12],
+            &nonce[13..16],
+            &nonce[17..20],
+            &nonce[20..32]
+        )
+    } else {
+        format!("<{unix}.{nonce}@{domain}>")
+    }
 }
 
 pub const MAX_ATTACHMENTS_BYTES: usize = 25 * 1024 * 1024;
@@ -96,6 +124,8 @@ pub struct ComposeDraft {
     pub reply_to: Option<String>,
     pub priority: Option<String>,
     pub disposition_notification_to: Option<String>,
+    /// Optional local timezone offset in seconds east of UTC for the `Date:` header.
+    pub date_offset_secs: Option<i32>,
 }
 
 const B64_ALPHA: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -315,11 +345,14 @@ pub fn build_full_message(draft: &ComposeDraft, unix: i64, nonce: &str) -> Vec<u
         head.push_str(&format!("Cc: {cc_h}\r\n"));
     }
 
+    let date_hdr = draft
+        .date_offset_secs
+        .map(|o| rfc5322_date_with_offset(unix, o))
+        .unwrap_or_else(|| rfc5322_date(unix));
     head.push_str(&format!(
         "Subject: {subject_h}\r\n\
-         Date: {}\r\n\
+         Date: {date_hdr}\r\n\
          Message-ID: {}\r\n",
-        rfc5322_date(unix),
         message_id(&draft.from, unix, nonce),
     ));
 
@@ -368,7 +401,10 @@ pub fn build_full_message(draft: &ComposeDraft, unix: i64, nonce: &str) -> Vec<u
         head.push_str(&format!("References: {}\r\n", refs.join(" ")));
     }
 
-    head.push_str("MIME-Version: 1.0\r\n");
+    head.push_str(&format!(
+        "User-Agent: Amalgative Mail/{}\r\nMIME-Version: 1.0\r\n",
+        env!("CARGO_PKG_VERSION")
+    ));
 
     let html = draft.html_body.as_deref().filter(|h| !h.trim().is_empty());
 
@@ -423,12 +459,12 @@ pub fn build_full_message(draft: &ComposeDraft, unix: i64, nonce: &str) -> Vec<u
         |out: &mut Vec<u8>, html_opt: Option<&str>| match (html_opt, inline_atts.is_empty()) {
             (None, _) => append_text_part(out, "text/plain; charset=utf-8", &draft.body),
             (Some(h), true) => {
-                let alt = format!("----=_lm_alt_{unix}_{nonce}");
+                let alt = format!("------------alt{nonce}");
                 append_alternative_part(out, &draft.body, h, &alt);
             }
             (Some(h), false) => {
-                let rel = format!("----=_lm_rel_{unix}_{nonce}");
-                let alt = format!("----=_lm_alt_{unix}_{nonce}");
+                let rel = format!("------------rel{nonce}");
+                let alt = format!("------------alt{nonce}");
                 out.extend_from_slice(
                     format!("Content-Type: multipart/related; boundary=\"{rel}\"\r\n\r\n")
                         .as_bytes(),
@@ -446,7 +482,7 @@ pub fn build_full_message(draft: &ComposeDraft, unix: i64, nonce: &str) -> Vec<u
     if regular_atts.is_empty() {
         append_body_with_inline(&mut out, html);
     } else {
-        let mix = format!("----=_lm_mix_{unix}_{nonce}");
+        let mix = format!("------------mix{nonce}");
         out.extend_from_slice(
             format!("Content-Type: multipart/mixed; boundary=\"{mix}\"\r\n\r\n").as_bytes(),
         );
@@ -713,6 +749,7 @@ pub fn build_message(
             reply_to: None,
             priority: None,
             disposition_notification_to: None,
+            date_offset_secs: None,
         },
         unix,
         nonce,
@@ -1225,8 +1262,8 @@ mod tests {
             head.contains("=0D=0A"),
             "the CRLF must be encoded: {head:?}"
         );
-        // ⚠ And the head is exactly the eight headers this builder writes.
-        assert_eq!(head.lines().count(), 8, "unexpected header lines: {head:?}");
+        // ⚠ And the head is exactly the nine headers this builder writes.
+        assert_eq!(head.lines().count(), 9, "unexpected header lines: {head:?}");
     }
 
     #[test]
@@ -1855,5 +1892,55 @@ mod tests {
         assert!(walked
             .iter()
             .any(|p| p.content_id.as_deref() == Some("img-1@amalgative.local")));
+    }
+
+    #[test]
+    fn rfc5322_date_with_offset_formats_negative_and_positive_zones() {
+        // 2026-12-23 23:29:52 UTC -> 15:29:52 -0800
+        assert_eq!(
+            rfc5322_date_with_offset(1_798_068_592, -28_800),
+            "Wed, 23 Dec 2026 15:29:52 -0800"
+        );
+        // 1970-01-01 00:00:00 UTC -> 05:30:00 +0530
+        assert_eq!(
+            rfc5322_date_with_offset(0, 19_800),
+            "Thu, 01 Jan 1970 05:30:00 +0530"
+        );
+    }
+
+    #[test]
+    fn uuid_nonce_formats_canonical_uuid_message_id_and_user_agent() {
+        let nonce = "4878ca0425c739fa0123456789abcdef";
+        assert_eq!(
+            message_id("user@gmail.com", 1_798_068_592, nonce),
+            "<4878ca04-25c7-49fa-8123-456789abcdef@gmail.com>"
+        );
+        let raw = build_full_message(
+            &ComposeDraft {
+                from: "user@gmail.com".into(),
+                to: vec!["friend@me.com".into()],
+                subject: "Hello".into(),
+                body: "Hi there".into(),
+                date_offset_secs: Some(-28_800),
+                ..ComposeDraft::default()
+            },
+            1_798_068_592,
+            nonce,
+        );
+        let text = String::from_utf8_lossy(&raw);
+        let head = text.split("\r\n\r\n").next().expect("headers");
+        assert!(head.contains("User-Agent: Amalgative Mail/"), "{head}");
+        assert!(
+            head.contains("Date: Wed, 23 Dec 2026 15:29:52 -0800"),
+            "{head}"
+        );
+        assert!(
+            head.contains("Message-ID: <4878ca04-25c7-49fa-8123-456789abcdef@gmail.com>"),
+            "{head}"
+        );
+        assert!(
+            head.contains("Content-Type: text/plain; charset=utf-8"),
+            "{head}"
+        );
     }
 }

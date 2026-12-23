@@ -2078,6 +2078,7 @@ async fn compose_and_queue(
     crypto_key_id: Option<String>,
     request_read_receipt: Option<bool>,
     follow_up_days: Option<i64>,
+    tz_offset_secs: Option<i32>,
 ) -> Result<i64, String> {
     let clean = |list: Vec<String>| -> Vec<String> {
         list.into_iter()
@@ -2119,7 +2120,6 @@ async fn compose_and_queue(
     // ⚠ Content-derived, so the Message-ID of a double-clicked Send is the same
     // one — which is what makes the idempotency key below coalesce rather than
     // send twice with two different ids.
-    let nonce = lm_blob::hash(body.as_bytes());
     let prev_recipients: Vec<String> = to
         .iter()
         .chain(cc.iter())
@@ -2129,6 +2129,7 @@ async fn compose_and_queue(
     let subj_for_followup = subject.clone();
     let first_rcpt_for_followup = to.first().cloned().unwrap_or_default();
     let effective_date = send_at.filter(|&ts| ts > now).unwrap_or(now);
+    let nonce = lm_blob::hash(format!("{from}|{subject}|{body}|{effective_date}").as_bytes());
     let mut message = compose::build_full_message(
         &compose::ComposeDraft {
             from: from.trim().to_string(),
@@ -2147,9 +2148,10 @@ async fn compose_and_queue(
             } else {
                 None
             },
+            date_offset_secs: tz_offset_secs,
         },
         effective_date,
-        &nonce[..16],
+        &nonce[..32],
     );
     let do_sign = crypto_sign.unwrap_or(false);
     let do_encrypt = crypto_encrypt.unwrap_or(false);
@@ -2354,6 +2356,7 @@ async fn save_draft(
                     reply_to: None,
                     priority: None,
                     disposition_notification_to: None,
+                    date_offset_secs: None,
                 };
                 if let Some((_, mb_id)) =
                     compose::enqueue_draft_remote_sync(conn, id, account_id, &draft, now)?
@@ -6970,13 +6973,12 @@ fn main() {
         // from *submit*. Its first act on an empty queue is to read nothing and
         // sleep, so the matrix images pay one idle thread and print nothing.
         //
-        // ⚠ `[127.0.0.1]` as the EHLO name: an address literal is always valid,
-        // where a hostname this machine cannot prove is one some submission
-        // servers reject.
+        // Derive a non-loopback EHLO literal/hostname so receiving servers do
+        // not stamp `Received: from [127.0.0.1]`.
         submit::start_or_restart(
             h.reader.clone(),
             h.writer.clone(),
-            "[127.0.0.1]".to_string(),
+            submit::default_ehlo_name(),
         );
     }
 

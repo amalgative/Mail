@@ -930,6 +930,41 @@ where
 // The wire
 // ---------------------------------------------------------------------------
 
+/// Return a non-loopback `EHLO` client identifier (address literal matching the
+/// host's outbound interface, or a sanitized `.local` hostname fallback) so
+/// SMTP servers do not stamp `Received: from [127.0.0.1]`.
+pub fn default_ehlo_name() -> String {
+    if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
+        if sock.connect("8.8.8.8:80").is_ok() {
+            if let Ok(addr) = sock.local_addr() {
+                let ip = addr.ip();
+                if !ip.is_loopback() && !ip.is_unspecified() {
+                    return format!("[{ip}]");
+                }
+            }
+        }
+    }
+    let raw_host = std::env::var("HOSTNAME")
+        .ok()
+        .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
+        .unwrap_or_default();
+    let cleaned: String = raw_host
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '.')
+        .collect();
+    let cleaned = cleaned.trim_matches(['.', '-']);
+    if !cleaned.is_empty() && !cleaned.eq_ignore_ascii_case("localhost") {
+        if cleaned.contains('.') {
+            cleaned.to_string()
+        } else {
+            format!("{cleaned}.local")
+        }
+    } else {
+        "amalgative-mail.local".to_string()
+    }
+}
+
 /// What the dispatcher needs to reach a server, resolved once per pass.
 ///
 /// ⚠ `tls` is built once and shared. `lm_tls::client_config` loads the platform
@@ -2462,5 +2497,13 @@ mod tests {
         assert!(operations::mark_in_flight(conn, inflight.id).expect("claim"));
         assert!(!cancel_submission_to_draft(conn, inflight.id, NOW + 5).expect("refuse"));
         assert_eq!(lm_store::drafts::list(conn, 50).expect("drafts").len(), 1);
+    }
+
+    #[test]
+    fn default_ehlo_name_is_never_loopback() {
+        let ehlo = default_ehlo_name();
+        assert!(!ehlo.is_empty());
+        assert_ne!(ehlo, "[127.0.0.1]");
+        assert_ne!(ehlo, "localhost");
     }
 }

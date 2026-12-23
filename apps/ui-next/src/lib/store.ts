@@ -560,7 +560,11 @@ export async function composeAndQueue(
 ): Promise<number | undefined> {
   const invoke = invoker();
   if (!invoke) return undefined;
-  return (await invoke("compose_and_queue", args)) as number;
+  const tzOffsetSecs =
+    typeof args.tzOffsetSecs === "number"
+      ? args.tzOffsetSecs
+      : -(new Date().getTimezoneOffset() * 60);
+  return (await invoke("compose_and_queue", { ...args, tzOffsetSecs })) as number;
 }
 
 export async function emptyMailbox(mailboxId: number): Promise<number> {

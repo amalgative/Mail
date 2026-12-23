@@ -1197,6 +1197,10 @@ export function Compose() {
         setStatus("Add at least one recipient");
         return;
       }
+      const hasRichFormatting = (html: string): boolean =>
+        /<(b|strong|i|em|u|s|strike|a|ul|ol|li|blockquote|h[1-6]|font|img|table|hr|pre|code)\b|style\s*=/i.test(
+          html,
+        );
       const plainBody = markdownMode ? mdText : (bodyRef.current?.innerText ?? "");
       let htmlBody: string | null = markdownMode
         ? markdownToSafeHtml(mdText)
@@ -1209,12 +1213,22 @@ export function Compose() {
         }
         htmlBody = htmlBody.replace(/\s+data-lm-cid="[^"]*"/g, "");
       }
+      if (
+        !markdownMode &&
+        richText &&
+        inlineImages.length === 0 &&
+        htmlBody &&
+        !hasRichFormatting(htmlBody)
+      ) {
+        htmlBody = null;
+      }
       const identityOptions = accounts.flatMap((a) => {
         const key = String(a.id);
+        const dn = a.displayName?.trim() ?? "";
         const primary = {
           key: `primary:${key}`,
           acct: a,
-          fromHeader: a.displayName ? `${a.displayName} <${a.email}>` : a.email,
+          fromHeader: dn && dn.toLowerCase() !== a.email.toLowerCase() ? `${dn} <${a.email}>` : a.email,
           fromEmail: a.email,
         };
         const aliases = getAccountAliases(key).map((al) => ({

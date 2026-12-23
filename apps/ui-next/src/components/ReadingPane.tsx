@@ -106,6 +106,17 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function memberInitials(display: string): string {
+  const parts = display
+    .replace(/[<>"]/g, " ")
+    .split(/[\s@.]+/)
+    .filter(Boolean);
+  if (parts.length === 0) return "?";
+  const first = parts[0]![0] ?? "?";
+  const second = parts.length > 1 ? (parts[parts.length - 1]![0] ?? "") : "";
+  return (first + second).toUpperCase();
+}
+
 const BULK = [
   { icon: "archive", label: "Archive", key: "archive" },
   { icon: "trash", label: "Delete", key: "delete" },
@@ -181,12 +192,17 @@ export function ReadingPane({
     };
   }, [storeBacked]);
 
+  const activeMember =
+    activeThreadMsgId !== undefined
+      ? threadMembers?.find((tm) => Number(tm.id) === activeThreadMsgId)
+      : undefined;
+
   const activeContactId =
     selection.size === 1
       ? (() => {
           const singleId = [...selection][0]!;
           const msg = messages.find((x) => x.id === singleId);
-          const addr = msg?.from.addr?.trim().toLowerCase();
+          const addr = (activeMember?.senderAddr ?? msg?.from.addr)?.trim().toLowerCase();
           return addr ? contactLookup?.get(addr)?.id ?? null : null;
         })()
       : null;
@@ -519,18 +535,45 @@ export function ReadingPane({
     );
   }
 
+  const headerSubject = activeMember?.subject || m.subject;
+  const headerFrom = activeMember
+    ? {
+        name:
+          activeMember.senderName ||
+          activeMember.senderDisplay ||
+          activeMember.senderAddr ||
+          m.from.name,
+        addr: activeMember.senderAddr || "",
+      }
+    : m.from;
+  const headerInitials = activeMember
+    ? memberInitials(headerFrom.name || headerFrom.addr)
+    : m.initials;
+  const headerDate =
+    activeMember && Number(activeMember.dateReceived) > 0
+      ? new Date(Number(activeMember.dateReceived) * 1000).toLocaleString()
+      : m.date;
+
   const activeAddrMode: HeaderAddressMode = headerAddressMode ?? (showAddresses ? "both" : "name");
   const parsedBodyTo = parseParties(body?.toAddrs);
   const parsedBodyCc = parseParties(body?.ccAddrs);
-  const resolvedTo =
-    m.to.length > 0
+  const parsedMemberTo = parseParties(activeMember?.toAddrs);
+  const resolvedTo = activeMember
+    ? parsedBodyTo.length > 0
+      ? parsedBodyTo
+      : parsedMemberTo.length > 0
+        ? parsedMemberTo
+        : m.to
+    : m.to.length > 0
       ? m.to
       : parsedBodyTo.length > 0
         ? parsedBodyTo
         : body?.accountEmail
           ? [{ name: body.accountName || body.accountEmail, addr: body.accountEmail }]
           : [];
-  const resolvedCc = (m.cc && m.cc.length > 0 ? m.cc : parsedBodyCc) ?? [];
+  const resolvedCc = activeMember
+    ? parsedBodyCc
+    : (m.cc && m.cc.length > 0 ? m.cc : parsedBodyCc) ?? [];
 
   const copyPartyAddr = (addr: string) => {
     if (!addr) return;
@@ -571,25 +614,25 @@ export function ReadingPane({
 
   return (
     <div className="reading">
-      <h1>{m.subject}</h1>
+      <h1>{headerSubject}</h1>
       <div className="hdr">
         <div
           className="avatar"
           style={
             senderPhotoUrl
               ? undefined
-              : { background: avatarColour(m.from.addr || m.from.name), color: "#fff" }
+              : { background: avatarColour(headerFrom.addr || headerFrom.name), color: "#fff" }
           }
         >
           {senderPhotoUrl ? (
             <img src={senderPhotoUrl} alt="" className="avatar-img" />
           ) : (
-            m.initials
+            headerInitials
           )}
         </div>
         <div className="hdr-main">
           <div className="who sender-anchor">
-            {m.from.addr ? (
+            {headerFrom.addr ? (
               <button
                 type="button"
                 className="rp-sender-btn"
@@ -599,10 +642,10 @@ export function ReadingPane({
                   setSenderPopOpen((v) => !v);
                 }}
               >
-                {partyLabel(m.from, activeAddrMode)}
+                {partyLabel(headerFrom, activeAddrMode)}
               </button>
             ) : (
-              partyLabel(m.from, activeAddrMode)
+              partyLabel(headerFrom, activeAddrMode)
             )}
             {body?.senderTrust && body.senderTrust.status !== "unknown" && (
               <span className="trust-anchor">
@@ -666,16 +709,16 @@ export function ReadingPane({
                 )}
               </span>
             )}
-            {senderPopOpen && m.from.addr && (() => {
-              const addrLower = m.from.addr.toLowerCase();
+            {senderPopOpen && headerFrom.addr && (() => {
+              const addrLower = headerFrom.addr.toLowerCase();
               const known = contactLookup?.get(addrLower);
               return (
                 <div className="sender-card-pop" role="dialog" aria-label="Sender actions">
                   <div className="sc-head">
-                    <strong>{known?.displayName ?? (m.from.name || m.from.addr)}</strong>
+                    <strong>{known?.displayName ?? (headerFrom.name || headerFrom.addr)}</strong>
                     {known?.isVip && <span className="sc-vip-badge">VIP</span>}
                   </div>
-                  <div className="sc-addr">{m.from.addr}</div>
+                  <div className="sc-addr">{headerFrom.addr}</div>
                   <div className="sc-acts">
                     {onComposeToAddr && (
                       <button
@@ -683,7 +726,7 @@ export function ReadingPane({
                         className="btn"
                         onClick={() => {
                           setSenderPopOpen(false);
-                          onComposeToAddr(m.from.addr);
+                          onComposeToAddr(headerFrom.addr);
                         }}
                       >
                         Compose To
@@ -695,7 +738,7 @@ export function ReadingPane({
                         className="btn"
                         onClick={() => {
                           setSenderPopOpen(false);
-                          onFilterFromSender(m.from.addr);
+                          onFilterFromSender(headerFrom.addr);
                         }}
                       >
                         All Mail from Sender
@@ -707,8 +750,8 @@ export function ReadingPane({
                         className="btn"
                         onClick={() => {
                           void onAddContactFromSender(
-                            m.from.name || m.from.addr,
-                            m.from.addr,
+                            headerFrom.name || headerFrom.addr,
+                            headerFrom.addr,
                             known?.isVip ?? false,
                           ).then(() => setSenderNote(known ? "Contact updated" : "Added to Contacts"));
                         }}
@@ -723,8 +766,8 @@ export function ReadingPane({
                         onClick={() => {
                           const nextVip = !(known?.isVip ?? false);
                           void onAddContactFromSender(
-                            known?.displayName ?? (m.from.name || m.from.addr),
-                            m.from.addr,
+                            known?.displayName ?? (headerFrom.name || headerFrom.addr),
+                            headerFrom.addr,
                             nextVip,
                           ).then(() => setSenderNote(nextVip ? "Marked VIP" : "Removed VIP"));
                         }}
@@ -736,7 +779,7 @@ export function ReadingPane({
                       type="button"
                       className="btn"
                       onClick={() => {
-                        void navigator.clipboard?.writeText(m.from.addr).then(() =>
+                        void navigator.clipboard?.writeText(headerFrom.addr).then(() =>
                           setSenderNote("Email copied"),
                         );
                       }}
@@ -765,7 +808,7 @@ export function ReadingPane({
               : body.accountEmail}
           </span>
         )}
-        <div className="date">{m.date}</div>
+        <div className="date">{headerDate}</div>
         <span
           className={`chev hdr-chev${open ? " open" : ""}`}
           role="button"
@@ -786,7 +829,7 @@ export function ReadingPane({
               is noise pretending to be information. */}
           {partyRow("To", resolvedTo)}
           {partyRow("Cc", resolvedCc)}
-          {row("Date", m.date)}
+          {row("Date", headerDate)}
           {row("Security", m.security ?? "")}
         </div>
       )}
