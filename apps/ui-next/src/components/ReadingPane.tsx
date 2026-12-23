@@ -3,7 +3,7 @@ import type { Message } from "../lib/types";
 import type { MessageBody } from "../ipc/MessageBody";
 import type { ImipInvite } from "../ipc/ImipInvite";
 import type { ThreadMember } from "../ipc/ThreadMember";
-import { partyLabel } from "../lib/format";
+import { parseParties, partyLabel, type HeaderAddressMode } from "../lib/format";
 import { FLAG_COLOURS, flagColourHex } from "../lib/flags";
 import { getReaderZoomPref, isMdnHandled, markMdnHandled, setReaderZoomPref, type MailTag } from "../lib/prefs";
 import {
@@ -82,6 +82,10 @@ interface Props {
   readonly darkTheme?: boolean;
   readonly darkMessages?: boolean;
   readonly onToggleDarkMessages?: () => void;
+  readonly headerAddressMode?: HeaderAddressMode;
+  readonly compactMsgButtons?: boolean;
+  readonly onToggleCompactMsgButtons?: () => void;
+  readonly showAccountBadge?: boolean;
   readonly findOpenTick?: number;
   readonly onCreateRuleFromMessage?: (senderAddr: string, subject: string) => void;
   readonly onFilterFromSender?: (senderAddr: string) => void;
@@ -115,12 +119,13 @@ export function ReadingPane({
   onSetFlagColour, onBlockSender, onUnsubscribe, onOneClickUnsubscribe, threadMembers, activeThreadMsgId, onSelectThreadMessage,
   onSnooze, onSetFollowUp, onMoveTo, moveTargets,
   onSaveAttachment, onSaveAllAttachments, onOpenAttachment, onQuickReply, onPopOutReply, onReply, onReplyAll, onForward, onExportEml, onViewSource,
-  onPreviewAttachment, onForwardAsAttachment, onCreateEventFromMessage, darkTheme = true, darkMessages = false, onToggleDarkMessages, findOpenTick = 0, onCreateRuleFromMessage, onFilterFromSender, onComposeToAddr, onAddContactFromSender, contactLookup, storeBacked,
+  onPreviewAttachment, onForwardAsAttachment, onCreateEventFromMessage, darkTheme = true, darkMessages = false, onToggleDarkMessages, headerAddressMode, compactMsgButtons = false, onToggleCompactMsgButtons, showAccountBadge = false, findOpenTick = 0, onCreateRuleFromMessage, onFilterFromSender, onComposeToAddr, onAddContactFromSender, contactLookup, storeBacked,
   isMuted, onToggleMuteThread, mailTags, activeTagIds, onToggleTag,
 }: Props) {
   const [zoom, setZoom] = useState<number>(() => getReaderZoomPref());
   const [exportNote, setExportNote] = useState<string>("");
   const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedAddr, setCopiedAddr] = useState<string | null>(null);
   const [snoozeOpen, setSnoozeOpen] = useState(false);
   const [snoozeCustom, setSnoozeCustom] = useState("");
   const [followUpOpen, setFollowUpOpen] = useState(false);
@@ -514,11 +519,53 @@ export function ReadingPane({
     );
   }
 
+  const activeAddrMode: HeaderAddressMode = headerAddressMode ?? (showAddresses ? "both" : "name");
+  const parsedBodyTo = parseParties(body?.toAddrs);
+  const parsedBodyCc = parseParties(body?.ccAddrs);
+  const resolvedTo =
+    m.to.length > 0
+      ? m.to
+      : parsedBodyTo.length > 0
+        ? parsedBodyTo
+        : body?.accountEmail
+          ? [{ name: body.accountName || body.accountEmail, addr: body.accountEmail }]
+          : [];
+  const resolvedCc = (m.cc && m.cc.length > 0 ? m.cc : parsedBodyCc) ?? [];
+
+  const copyPartyAddr = (addr: string) => {
+    if (!addr) return;
+    void navigator.clipboard?.writeText(addr).then(() => {
+      setCopiedAddr(addr);
+      window.setTimeout(() => setCopiedAddr((cur) => (cur === addr ? null : cur)), 1400);
+    });
+  };
+
   const row = (label: string, value: string) =>
     value ? (
       <div className="drow" key={label}>
         <span className="dlabel">{label}</span>
         <span className="dval">{value}</span>
+      </div>
+    ) : null;
+
+  const partyRow = (label: string, list: readonly { name: string; addr: string }[]) =>
+    list.length > 0 ? (
+      <div className="drow" key={label}>
+        <span className="dlabel">{label}</span>
+        <span className="dval hdr-party-list">
+          {list.map((p, idx) => (
+            <button
+              key={`${label}-${p.addr || p.name}-${idx}`}
+              type="button"
+              className="hdr-party-chip"
+              title={p.addr ? `Click to copy ${p.addr}` : undefined}
+              onClick={() => copyPartyAddr(p.addr || p.name)}
+            >
+              {partyLabel(p, activeAddrMode)}
+              {copiedAddr === (p.addr || p.name) ? " ✓" : ""}
+            </button>
+          ))}
+        </span>
       </div>
     ) : null;
 
@@ -552,10 +599,10 @@ export function ReadingPane({
                   setSenderPopOpen((v) => !v);
                 }}
               >
-                {partyLabel(m.from, showAddresses)}
+                {partyLabel(m.from, activeAddrMode)}
               </button>
             ) : (
-              partyLabel(m.from, showAddresses)
+              partyLabel(m.from, activeAddrMode)
             )}
             {body?.senderTrust && body.senderTrust.status !== "unknown" && (
               <span className="trust-anchor">
@@ -702,10 +749,22 @@ export function ReadingPane({
               );
             })()}
           </div>
-          <div className="to">
-            To: {m.to.map((t) => partyLabel(t, showAddresses)).join(", ")}
-          </div>
+          {resolvedTo.length > 0 && (
+            <div className="to">
+              To: {resolvedTo.map((t) => partyLabel(t, activeAddrMode)).join(", ")}
+            </div>
+          )}
         </div>
+        {showAccountBadge && body?.accountEmail && (
+          <span
+            className="rp-acct-pill"
+            title={`Received by ${body.accountName ? `${body.accountName} (${body.accountEmail})` : body.accountEmail}`}
+          >
+            {body.accountEmail.includes("@")
+              ? body.accountEmail.split("@")[1]
+              : body.accountEmail}
+          </span>
+        )}
         <div className="date">{m.date}</div>
         <span
           className={`chev hdr-chev${open ? " open" : ""}`}
@@ -713,6 +772,8 @@ export function ReadingPane({
           tabIndex={0}
           aria-expanded={open}
           aria-label={open ? "Hide details" : "Show details"}
+          data-tip={open ? "Hide details" : "Show details"}
+          title={open ? "Hide details" : "Show details"}
           onClick={onToggleHeader}
         >
           <Icon name="chevron" size={11} />
@@ -723,8 +784,8 @@ export function ReadingPane({
         <div className="hdr-detail">
           {/* Absent fields are omitted rather than shown empty: a blank "Cc:"
               is noise pretending to be information. */}
-          {row("To", m.to.map((t) => partyLabel(t, showAddresses)).join(", "))}
-          {row("Cc", (m.cc ?? []).map((t) => partyLabel(t, showAddresses)).join(", "))}
+          {partyRow("To", resolvedTo)}
+          {partyRow("Cc", resolvedCc)}
           {row("Date", m.date)}
           {row("Security", m.security ?? "")}
         </div>
@@ -732,24 +793,45 @@ export function ReadingPane({
 
       {(onReply || onReplyAll || onForward || onExportEml || body) && (
         <div
-          className="rp-actions"
+          className={`rp-actions${compactMsgButtons ? " is-compact" : ""}`}
           ref={actionsRef}
           role="toolbar"
           aria-label="Message actions"
         >
           {onReply && (
-            <button type="button" className="rp-act-btn" onClick={onReply}>
-              <Icon name="reply" size={12} /> Reply
+            <button
+              type="button"
+              className="rp-act-btn"
+              aria-label="Reply"
+              title="Reply"
+              data-tip="Reply"
+              onClick={onReply}
+            >
+              <Icon name="reply" size={12} /> <span className="rp-act-lbl">Reply</span>
             </button>
           )}
           {onReplyAll && (
-            <button type="button" className="rp-act-btn" onClick={onReplyAll}>
-              Reply All
+            <button
+              type="button"
+              className="rp-act-btn"
+              aria-label="Reply All"
+              title="Reply All"
+              data-tip="Reply All"
+              onClick={onReplyAll}
+            >
+              <Icon name="replyAll" size={12} /> <span className="rp-act-lbl">Reply All</span>
             </button>
           )}
           {onForward && (
-            <button type="button" className="rp-act-btn" onClick={onForward}>
-              <Icon name="forward" size={12} /> Forward
+            <button
+              type="button"
+              className="rp-act-btn"
+              aria-label="Forward"
+              title="Forward"
+              data-tip="Forward"
+              onClick={onForward}
+            >
+              <Icon name="forward" size={12} /> <span className="rp-act-lbl">Forward</span>
             </button>
           )}
           {(onSetFlagColour || onSnooze) && <span className="rp-act-sep" aria-hidden="true" />}
@@ -758,6 +840,9 @@ export function ReadingPane({
               <button
                 type="button"
                 className={`rp-act-btn${flagOpen ? " is-active" : ""}`}
+                aria-label="Flag"
+                title="Flag message"
+                data-tip="Flag"
                 onClick={() => {
                   setSnoozeOpen(false);
                   setMoreOpen(false);
@@ -765,7 +850,7 @@ export function ReadingPane({
                 }}
                 style={flagColourHex(m.flagColours, m.flagged) ? { color: flagColourHex(m.flagColours, m.flagged)! } : undefined}
               >
-                <Icon name="flag" size={12} /> Flag
+                <Icon name="flag" size={12} /> <span className="rp-act-lbl">Flag</span>
               </button>
               {flagOpen && renderFlagPopover()}
             </span>
@@ -775,13 +860,16 @@ export function ReadingPane({
               <button
                 type="button"
                 className={`rp-act-btn${snoozeOpen ? " is-active" : ""}`}
+                aria-label="Snooze"
+                title="Snooze message"
+                data-tip="Snooze"
                 onClick={() => {
                   setFlagOpen(false);
                   setMoreOpen(false);
                   setSnoozeOpen((v) => !v);
                 }}
               >
-                <Icon name="clock" size={12} /> Snooze
+                <Icon name="clock" size={12} /> <span className="rp-act-lbl">Snooze</span>
               </button>
               {snoozeOpen && renderSnoozePopover()}
             </span>
@@ -790,6 +878,9 @@ export function ReadingPane({
             <button
               type="button"
               className={`rp-act-btn${moreOpen ? " is-active" : ""}`}
+              aria-label="More actions"
+              title="More message actions"
+              data-tip="More actions"
               aria-haspopup="menu"
               aria-expanded={moreOpen}
               onClick={() => {
@@ -798,7 +889,7 @@ export function ReadingPane({
                 setMoreOpen((v) => !v);
               }}
             >
-              <Icon name="more" size={12} /> More
+              <Icon name="more" size={12} /> <span className="rp-act-lbl">More</span>
             </button>
             {moreOpen && (
               <div className="rp-snooze-pop rp-more-pop" role="menu" aria-label="More message actions">
@@ -997,6 +1088,39 @@ export function ReadingPane({
                     View Source
                   </button>
                 )}
+                <div className="rp-more-sep" />
+                <div className="rp-more-hdr">View</div>
+                <div className="rp-more-row">
+                  <span className="rp-more-lbl">Zoom:</span>
+                  <button
+                    type="button"
+                    className="rp-more-pill"
+                    onClick={() => stepZoom(-10)}
+                  >
+                    A−
+                  </button>
+                  <span className="rp-zoom-lbl">{zoom}%</span>
+                  <button
+                    type="button"
+                    className="rp-more-pill"
+                    onClick={() => stepZoom(10)}
+                  >
+                    A+
+                  </button>
+                </div>
+                {onToggleCompactMsgButtons && (
+                  <button
+                    type="button"
+                    className="rp-snooze-item"
+                    role="menuitemcheckbox"
+                    aria-checked={Boolean(compactMsgButtons)}
+                    onClick={() => {
+                      onToggleCompactMsgButtons();
+                    }}
+                  >
+                    {compactMsgButtons ? "✓ " : ""}Icon-only message buttons
+                  </button>
+                )}
               </div>
             )}
           </span>
@@ -1005,7 +1129,9 @@ export function ReadingPane({
             <button
               type="button"
               className={`rp-act-btn${findOpen ? " is-active" : ""}`}
+              aria-label="Find in message"
               title="Find in message (Ctrl+Shift+F)"
+              data-tip="Find (Ctrl+Shift+F)"
               onClick={() => {
                 if (findOpen) {
                   closeFind();
@@ -1015,14 +1141,16 @@ export function ReadingPane({
                 }
               }}
             >
-              <Icon name="search" size={12} /> Find
+              <Icon name="search" size={12} /> <span className="rp-act-lbl">Find</span>
             </button>
           )}
-          <span className="rp-act-group" aria-label="Message zoom">
+          <span className="rp-act-group rp-zoom-inline" aria-label="Message zoom">
             <button
               type="button"
               className="rp-act-btn"
               aria-label="Zoom out"
+              title="Zoom out"
+              data-tip="Zoom out"
               onClick={() => stepZoom(-10)}
             >
               A−
@@ -1032,6 +1160,8 @@ export function ReadingPane({
               type="button"
               className="rp-act-btn"
               aria-label="Zoom in"
+              title="Zoom in"
+              data-tip="Zoom in"
               onClick={() => stepZoom(10)}
             >
               A+
@@ -1042,15 +1172,21 @@ export function ReadingPane({
               type="button"
               className={`rp-act-btn${darkMessages ? " is-active" : ""}`}
               aria-pressed={Boolean(darkMessages)}
+              aria-label={
+                darkMessages
+                  ? "Switch message content to light mode"
+                  : "Switch message content to dark mode"
+              }
               title={
                 darkMessages
                   ? "Switch message content to light mode"
                   : "Switch message content to dark mode"
               }
+              data-tip={darkMessages ? "Light messages" : "Dark messages"}
               onClick={onToggleDarkMessages}
             >
               <Icon name={darkMessages ? "sun" : "moon"} size={12} />
-              {darkMessages ? "Light Msg" : "Dark Msg"}
+              <span className="rp-act-lbl">{darkMessages ? "Light Msg" : "Dark Msg"}</span>
             </button>
           )}
           {filedThreads.map((ft) => (

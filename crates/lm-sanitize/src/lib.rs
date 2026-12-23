@@ -724,9 +724,9 @@ pub fn frame_document(body_html: &str, dark: bool) -> String {
          <meta http-equiv=\"Content-Security-Policy\" content=\"{CSP}\">\
          <style>html,body{{color-scheme:{scheme};margin:0;padding:14px 16px;\
          font:13px/1.5 system-ui,sans-serif;color:{fg};background:{bg};\
-         word-wrap:break-word;box-sizing:border-box}}\
-         a{{color:{link}}}img{{max-width:100%;height:auto}}\
-         table{{max-width:100%}}pre{{white-space:pre-wrap;font:inherit;margin:0}}\
+         word-wrap:break-word;box-sizing:border-box;overflow-x:auto}}\
+         a{{color:{link}}}img{{max-width:100% !important;height:auto !important}}\
+         table{{max-width:100% !important}}pre{{white-space:pre-wrap;font:inherit;margin:0}}\
          {extra_css}\
          details.lm-quote{{margin:10px 0 4px}}\
          details.lm-quote>summary{{list-style:none;cursor:pointer;display:inline-flex;\

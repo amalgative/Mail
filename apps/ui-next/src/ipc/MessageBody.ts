@@ -89,4 +89,21 @@ amalgativeBanner: AmalgativeBanner | null,
  * Sender authentication & phishing trust signals parsed from `Authentication-Results`,
  * `From`, `Reply-To`, and `Return-Path`.
  */
-senderTrust: SenderTrust | null, };
+senderTrust: SenderTrust | null, 
+/**
+ * Raw `to_addrs` stored on the message row (JSON array or comma-separated fallback).
+ */
+toAddrs: string | null, 
+/**
+ * Raw `cc_addrs` stored on the message row (JSON array or comma-separated fallback).
+ */
+ccAddrs: string | null, 
+/**
+ * Receiving account's email address (used as fallback when `To:` is empty/undisclosed,
+ * and for the All Inboxes account badge).
+ */
+accountEmail: string | null, 
+/**
+ * Receiving account's display name.
+ */
+accountName: string | null, };

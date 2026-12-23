@@ -32,6 +32,57 @@ export function formatListDate(ts: number, now: number): string {
   );
 }
 
+import type { Party } from "./types";
+
+export type HeaderAddressMode = "name" | "email" | "both";
+
+function splitSingleParty(raw: string): Party | null {
+  const s = raw.trim();
+  if (!s) return null;
+  const angle = s.match(/^(.*)<([^<>]+)>$/);
+  if (angle) {
+    const addr = angle[2]!.trim();
+    const name = angle[1]!.trim().replace(/^["']|["']$/g, "");
+    return { name: name || addr, addr };
+  }
+  return { name: s, addr: s };
+}
+
+/**
+ * Parse a stored `to_addrs` / `cc_addrs` value into `Party[]`.
+ * Handles JSON arrays of strings or `{ name?, display?, addr?, email? }` objects,
+ * as well as plain comma-separated `"Name <email>"` or bare email strings.
+ */
+export function parseParties(raw: string | null | undefined): Party[] {
+  if (!raw) return [];
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (Array.isArray(parsed)) {
+      return parsed
+        .map((p): Party | null => {
+          if (typeof p === "string") return splitSingleParty(p);
+          if (p && typeof p === "object") {
+            const o = p as { name?: string; display?: string; addr?: string; email?: string };
+            const addr = (o.addr ?? o.email ?? "").trim();
+            const name = (o.name ?? o.display ?? addr).trim();
+            if (!addr && !name) return null;
+            return { name: name || addr, addr };
+          }
+          return null;
+        })
+        .filter((x): x is Party => x !== null);
+    }
+  } catch {
+    // plain comma-separated fallback
+  }
+  return trimmed
+    .split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/)
+    .map(splitSingleParty)
+    .filter((x): x is Party => x !== null);
+}
+
 /**
  * "Alex Rivera (ar@me.com)" when addresses are shown (§6).
  *
@@ -42,7 +93,12 @@ export function formatListDate(ts: number, now: number): string {
  * No escaping here, unlike the spike: React escapes by construction, which is
  * exactly the class of bug the hand-rolled version had to guard against.
  */
-export function partyLabel(p: { name: string; addr: string }, showAddress: boolean): string {
-  if (!showAddress || !p.addr || p.addr === p.name) return p.name;
+export function partyLabel(
+  p: { name: string; addr: string },
+  mode: boolean | HeaderAddressMode,
+): string {
+  if (mode === false || mode === "name") return p.name || p.addr;
+  if (mode === "email") return p.addr || p.name;
+  if (!p.addr || p.addr === p.name) return p.name;
   return `${p.name} (${p.addr})`;
 }

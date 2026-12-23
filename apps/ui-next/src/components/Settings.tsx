@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { LOCALE_OPTIONS, t, type AppLocale } from "../i18n";
 import { modLabel, type MenuState, type Theme } from "../lib/menus";
+import type { HeaderAddressMode } from "../lib/format";
 import {
   ACCENT_SWATCHES,
   BACKDROP_OPTIONS,
@@ -20,6 +21,7 @@ import {
   getAutoCheckUpdatesPref,
   getAutoDownloadUpdatesPref,
   getQuietHoursPref,
+  getSettingsSizePref,
   getShowAvatarsPref,
   getSkippedUpdateVersionPref,
   getUndoHoldSecs,
@@ -34,6 +36,7 @@ import {
   setCryptoPrefs,
   setDateGroupsPref,
   setQuietHoursPref,
+  setSettingsSizePref,
   setShowAvatarsPref,
   setSkippedUpdateVersionPref,
   type QuietHoursPref,
@@ -131,6 +134,8 @@ interface Props {
   readonly onClose: () => void;
   readonly setMenubar: (on: boolean) => void;
   readonly setAddresses: (on: boolean) => void;
+  readonly setHeaderAddressMode: (m: HeaderAddressMode) => void;
+  readonly setCompactMsgButtons: (on: boolean) => void;
   readonly setTheme: (t: Theme) => void;
   readonly setDarkMessages: (on: boolean) => void;
   readonly setModifier: (m: "ctrl" | "super") => void;
@@ -154,28 +159,61 @@ interface Props {
 
 export type SettingsTab =
   | "general"
-  | "accounts"
   | "composing"
+  | "signatures"
+  | "accounts"
+  | "oauth"
+  | "dav"
   | "rules"
+  | "security"
   | "ai"
   | "amalgative"
   | "data"
   | "updates";
 
-const NAV_ITEMS: readonly {
+interface NavItem {
   readonly id: SettingsTab;
   readonly label: string;
   readonly icon: IconName;
-}[] = [
-  { id: "general", label: "General", icon: "gear" },
-  { id: "accounts", label: "Accounts", icon: "contacts" },
-  { id: "composing", label: "Composing", icon: "compose" },
-  { id: "rules", label: "Rules", icon: "flag" },
-  { id: "ai", label: "AI & MCP", icon: "sparkles" },
-  { id: "amalgative", label: "Amalgative", icon: "link" },
-  { id: "data", label: "Import", icon: "archive" },
-  { id: "updates", label: "Updates", icon: "download" },
+  readonly keywords: string;
+}
+
+const NAV_GROUPS: readonly { readonly title: string; readonly items: readonly NavItem[] }[] = [
+  {
+    title: "Mail",
+    items: [
+      { id: "general", label: "General", icon: "gear", keywords: "theme dark messages tint accent density language notifications quiet hours avatars shortcuts" },
+      { id: "composing", label: "Composing", icon: "compose", keywords: "font size cc bcc undo send recall delay" },
+      { id: "signatures", label: "Signatures & Templates", icon: "drafts", keywords: "signature template reply previous recipients autocomplete" },
+    ],
+  },
+  {
+    title: "Accounts & Sync",
+    items: [
+      { id: "accounts", label: "Accounts", icon: "contacts", keywords: "imap smtp gmail icloud apple add account password" },
+      { id: "oauth", label: "OAuth & Exchange", icon: "key", keywords: "google client secret entra microsoft graph office out of office auto reply" },
+      { id: "dav", label: "Calendar & Contacts", icon: "calendar", keywords: "caldav carddav ics sync icloud fastmail nextcloud" },
+    ],
+  },
+  {
+    title: "Automation & Security",
+    items: [
+      { id: "rules", label: "Rules", icon: "flag", keywords: "filter rule automation blocked senders junk spam" },
+      { id: "security", label: "Security & Encryption", icon: "shield", keywords: "pgp gpg smime signing key vault encryption passphrase" },
+      { id: "ai", label: "AI & MCP", icon: "sparkles", keywords: "assistant llm model provider mcp server egress cap budget" },
+    ],
+  },
+  {
+    title: "System",
+    items: [
+      { id: "amalgative", label: "Amalgative", icon: "link", keywords: "server cloud sync workspace redline draft sequence" },
+      { id: "data", label: "Storage & Import", icon: "archive", keywords: "disk vacuum blob mbox thunderbird vcard backup restore export json" },
+      { id: "updates", label: "Updates", icon: "download", keywords: "version check download appimage launcher desktop" },
+    ],
+  },
 ];
+
+const NAV_ITEMS: readonly NavItem[] = NAV_GROUPS.flatMap((g) => g.items);
 
 /**
  * 03 §11's Settings, styled as a compact classic desktop Preferences window.
@@ -195,6 +233,8 @@ export function Settings({
   onClose,
   setMenubar,
   setAddresses,
+  setHeaderAddressMode,
+  setCompactMsgButtons,
   setTheme,
   setDarkMessages,
   setModifier,
@@ -247,6 +287,41 @@ export function Settings({
   const sheet = useRef<HTMLDivElement | null>(null);
   const returnTo = useRef<Element | null>(null);
   const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const [settingsSearch, setSettingsSearch] = useState("");
+  const [settingsSize, setSettingsSize] = useState<{ width: number; height: number } | null>(() =>
+    getSettingsSizePref(),
+  );
+  const startResize = (edge: "e" | "s" | "se", e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const el = sheet.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const startW = rect.width;
+    const startH = rect.height;
+    let latest: { width: number; height: number } = { width: startW, height: startH };
+    const onMove = (ev: PointerEvent) => {
+      const maxW = Math.round(window.innerWidth * 0.96);
+      const maxH = Math.round(window.innerHeight * 0.92);
+      const minW = Math.min(580, Math.round(window.innerWidth * 0.92));
+      const minH = Math.min(440, Math.round(window.innerHeight * 0.86));
+      const width =
+        edge === "s" ? startW : Math.max(minW, Math.min(maxW, startW + (ev.clientX - startX)));
+      const height =
+        edge === "e" ? startH : Math.max(minH, Math.min(maxH, startH + (ev.clientY - startY)));
+      latest = { width: Math.round(width), height: Math.round(height) };
+      setSettingsSize(latest);
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      setSettingsSizePref(latest);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
   const [undoSecs, setUndoSecs] = useState<number>(() => getUndoHoldSecs());
   const [recallUnit, setRecallUnit] = useState<"sec" | "min">(() => {
     const initial = getUndoHoldSecs();
@@ -502,7 +577,7 @@ export function Settings({
       ]);
       const payload = {
         schemaVersion: 1,
-        appVersion: "0.2.17",
+        appVersion: __APP_VERSION__,
         exportedAt: new Date().toISOString(),
         prefs: exportAppPrefsSnapshot(),
         rules: allRules ?? [],
@@ -589,6 +664,19 @@ export function Settings({
     }
   };
 
+  const searchNeedle = settingsSearch.trim().toLowerCase();
+  const filteredGroups = NAV_GROUPS.map((g) => ({
+    ...g,
+    items: searchNeedle
+      ? g.items.filter(
+          (item) =>
+            item.label.toLowerCase().includes(searchNeedle) ||
+            item.keywords.includes(searchNeedle) ||
+            g.title.toLowerCase().includes(searchNeedle),
+        )
+      : g.items,
+  })).filter((g) => g.items.length > 0);
+
   return (
     <div className="sheet-scrim" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
       <div
@@ -598,39 +686,74 @@ export function Settings({
         role="dialog"
         aria-modal="true"
         aria-label="Settings"
+        style={
+          settingsSize
+            ? { width: `${settingsSize.width}px`, height: `${settingsSize.height}px` }
+            : undefined
+        }
       >
-        <div className="prefs-top">
-          <div className="prefs-titlebar">
-            <h2 className="settings-heading">{activeNav.label}</h2>
-            <button
-              type="button"
-              className="settings-close"
-              aria-label="Close Settings"
-              onClick={onClose}
-            >
-              <Icon name="close" size={12} />
-            </button>
-          </div>
-          <div className="settings-nav-list" role="tablist" aria-label="Settings sections">
-            {NAV_ITEMS.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                role="tab"
-                aria-selected={tab === item.id}
-                className={`settings-nav-item${tab === item.id ? " active" : ""}`}
-                onClick={() => setTab(item.id)}
-              >
-                <Icon name={item.icon} size={17} />
-                <span>{item.label}</span>
-              </button>
-            ))}
-          </div>
-        </div>
+        <div className="settings-body">
+          <aside className="settings-sidebar" aria-label="Settings categories">
+            <div className="settings-search-wrap">
+              <span className="settings-search-icon" aria-hidden="true">
+                <Icon name="search" size={12} />
+              </span>
+              <input
+                type="search"
+                className="settings-search"
+                aria-label="Search settings"
+                placeholder="Search settings…"
+                value={settingsSearch}
+                onChange={(e) => setSettingsSearch(e.target.value)}
+              />
+            </div>
+            <div className="settings-nav-list" role="tablist" aria-label="Settings sections">
+              {filteredGroups.map((group) => (
+                <div key={group.title} className="settings-nav-group">
+                  <div className="settings-nav-group-hdr">{group.title}</div>
+                  {group.items.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={tab === item.id}
+                      className={`settings-nav-item${tab === item.id ? " active" : ""}`}
+                      onClick={() => setTab(item.id)}
+                    >
+                      <Icon name={item.icon} size={15} />
+                      <span>{item.label}</span>
+                    </button>
+                  ))}
+                </div>
+              ))}
+              {filteredGroups.length === 0 && (
+                <p className="prefs-note" style={{ padding: "8px" }}>
+                  No matching categories.
+                </p>
+              )}
+            </div>
+          </aside>
 
-        <div className="settings-scroll" role="tabpanel" aria-label={activeNav.label}>
+          <div className="settings-main">
+            <header className="settings-header">
+              <h2 className="settings-heading">{activeNav.label}</h2>
+              <button
+                type="button"
+                className="settings-close"
+                aria-label="Close Settings"
+                title="Close Settings (Esc)"
+                onClick={onClose}
+              >
+                <Icon name="close" size={12} />
+              </button>
+            </header>
+
+            <div className="settings-scroll" role="tabpanel" aria-label={activeNav.label}>
           {tab === "general" && (
-            <div className="prefs-form">
+            <div className="prefs-section-stack">
+              <div className="prefs-card">
+                <h3 className="prefs-card-title" style={{ marginBottom: 10 }}>Appearance</h3>
+                <div className="prefs-form">
               <label className="prefs-label" htmlFor="pref-theme">
                 Theme:
               </label>
@@ -646,6 +769,21 @@ export function Settings({
                 </select>
               </div>
 
+              <label className="prefs-label" htmlFor="pref-addr-mode">
+                Header addresses:
+              </label>
+              <div className="prefs-control">
+                <select
+                  id="pref-addr-mode"
+                  value={state.headerAddressMode}
+                  onChange={(e) => setHeaderAddressMode(e.target.value as HeaderAddressMode)}
+                >
+                  <option value="both">Name &amp; Email</option>
+                  <option value="name">Name only</option>
+                  <option value="email">Email only</option>
+                </select>
+              </div>
+
               <span className="prefs-label">Messages:</span>
               <div className="prefs-control">
                 <label className="prefs-check">
@@ -655,6 +793,14 @@ export function Settings({
                     onChange={(e) => setDarkMessages(e.target.checked)}
                   />
                   <span>Dark mode for email content (independent of app theme)</span>
+                </label>
+                <label className="prefs-check">
+                  <input
+                    type="checkbox"
+                    checked={state.compactMsgButtons}
+                    onChange={(e) => setCompactMsgButtons(e.target.checked)}
+                  />
+                  <span>Use icon-only message action buttons (show labels on hover)</span>
                 </label>
               </div>
 
@@ -1035,125 +1181,219 @@ export function Settings({
                   Holds outgoing mail locally before SMTP delivery so you can recall it (up to 60 min).
                 </p>
               </div>
+                </div>
+              </div>
             </div>
           )}
 
           {tab === "accounts" && (
-            <div className="settings-accounts-wrap">
-              <Accounts
-                accounts={accounts}
-                onChanged={onAccountsChanged}
-                onReconsent={onReconsent}
-                microsoftGraphEnabled={oauthMGraph}
-              />
+            <div className="prefs-section-stack">
+              <div className="prefs-card settings-accounts-wrap">
+                <h3 className="prefs-card-title" style={{ marginBottom: 8 }}>Mail Accounts</h3>
+                <Accounts
+                  accounts={accounts}
+                  onChanged={onAccountsChanged}
+                  onReconsent={onReconsent}
+                  microsoftGraphEnabled={oauthMGraph}
+                />
+              </div>
+            </div>
+          )}
 
-              {vaultStatus && !vaultStatus.nativeKeyringAvailable && (
-                <div className="vault-card">
-                  <h3 className="prefs-subhead">Local Encrypted Vault (Keyring Fallback)</h3>
-                  <p className="prefs-note">
-                    No OS Secret Service was detected. Credentials can be stored in a local AES-256-GCM encrypted vault (PBKDF2 210k, mode 0600) at <code>{vaultStatus.vaultPath}</code>.
-                  </p>
-                  <div className="settings-inline-form">
-                    <input
-                      type="password"
-                      placeholder={vaultStatus.vaultExists ? "Enter vault passphrase" : "Create vault passphrase (min 6 chars)"}
-                      value={vaultPass}
-                      onChange={(e) => setVaultPass(e.target.value)}
-                    />
-                    <button
-                      type="button"
-                      className="btn primary"
-                      disabled={vaultPass.length < 6}
-                      onClick={() => {
-                        setVaultErr("");
-                        setVaultMsg("");
-                        void unlockLocalVault(vaultPass, !vaultStatus.vaultExists)
-                          .then((st) => {
-                            setVaultStatus(st);
-                            setVaultPass("");
-                            setVaultMsg(st.vaultUnlocked ? "Local vault unlocked." : "Vault locked.");
-                          })
-                          .catch((e) => setVaultErr(String(e)));
+          {tab === "security" && (
+            <div className="prefs-section-stack">
+              <div className="prefs-card">
+                <h3 className="prefs-card-title" style={{ marginBottom: 4 }}>PGP &amp; S/MIME Encryption</h3>
+                <p className="prefs-card-desc">
+                  System tools: gpg{" "}
+                  <strong>{cryptoStatusInfo?.gpgAvailable ? "detected" : "missing"}</strong> · gpgsm{" "}
+                  <strong>{cryptoStatusInfo?.gpgsmAvailable ? "detected" : "missing"}</strong> · openssl{" "}
+                  <strong>{cryptoStatusInfo?.opensslAvailable ? "detected" : "missing"}</strong>
+                </p>
+                <div className="prefs-form">
+                  <label className="prefs-label" htmlFor="sec-proto">Protocol:</label>
+                  <div className="prefs-control">
+                    <select
+                      id="sec-proto"
+                      aria-label="Default security protocol"
+                      value={cryptoPrefsState.protocol}
+                      onChange={(e) => {
+                        const next: CryptoPrefs = {
+                          ...cryptoPrefsState,
+                          protocol: e.currentTarget.value === "smime" ? "smime" : "pgp",
+                        };
+                        setCryptoPrefsState(next);
+                        setCryptoPrefs(next);
                       }}
                     >
-                      {vaultStatus.vaultUnlocked ? "Re-verify" : vaultStatus.vaultExists ? "Unlock Vault" : "Create Vault"}
-                    </button>
+                      <option value="pgp">OpenPGP (gpg)</option>
+                      <option value="smime">S/MIME (gpgsm / openssl)</option>
+                    </select>
                   </div>
-                  <p className="prefs-note">
-                    Status: <strong>{vaultStatus.vaultUnlocked ? "Unlocked" : "Locked"}</strong>
-                    {vaultMsg ? ` · ${vaultMsg}` : ""}
-                  </p>
-                  {vaultStatus.vaultUnlocked && vaultStatus.vaultExists && (
-                    <div className="am-inline">
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={() => {
-                          setVaultErr("");
-                          setVaultMsg("");
-                          void lockLocalVault().then((st) => {
-                            if (st) setVaultStatus(st);
-                            setVaultMsg("Vault locked.");
-                          });
+                  <label className="prefs-label" htmlFor="sec-key">Default key:</label>
+                  <div className="prefs-control">
+                    <select
+                      id="sec-key"
+                      aria-label="Default signing key"
+                      value={cryptoPrefsState.defaultKeyId}
+                      onChange={(e) => {
+                        const next: CryptoPrefs = {
+                          ...cryptoPrefsState,
+                          defaultKeyId: e.currentTarget.value,
+                        };
+                        setCryptoPrefsState(next);
+                        setCryptoPrefs(next);
+                      }}
+                    >
+                      <option value="">System default key</option>
+                      {(cryptoStatusInfo?.keys ?? [])
+                        .filter((k) => k.protocol === cryptoPrefsState.protocol)
+                        .map((k) => (
+                          <option key={k.fingerprint} value={k.keyId}>
+                            {k.userId} ({k.keyId.slice(-8)})
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                  <span className="prefs-label">Signing:</span>
+                  <div className="prefs-control">
+                    <label className="prefs-check">
+                      <input
+                        type="checkbox"
+                        checked={cryptoPrefsState.signByDefault}
+                        onChange={(e) => {
+                          const next: CryptoPrefs = {
+                            ...cryptoPrefsState,
+                            signByDefault: e.currentTarget.checked,
+                          };
+                          setCryptoPrefsState(next);
+                          setCryptoPrefs(next);
                         }}
-                      >
-                        Lock Now
-                      </button>
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={() => setVaultRekeyOpen((v) => !v)}
-                      >
-                        Change Passphrase
-                      </button>
-                    </div>
-                  )}
-                  {vaultRekeyOpen && (
+                      />
+                      <span>Sign outgoing mail by default</span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <div className="prefs-card">
+                <h3 className="prefs-card-title" style={{ marginBottom: 4 }}>Credential Storage &amp; Local Vault</h3>
+                {vaultStatus && !vaultStatus.nativeKeyringAvailable ? (
+                  <div className="settings-stack">
+                    <p className="prefs-note">
+                      No OS Secret Service was detected. Credentials are stored in a local AES-256-GCM encrypted vault (PBKDF2 210k, mode 0600) at <code>{vaultStatus.vaultPath}</code>.
+                    </p>
                     <div className="settings-inline-form">
                       <input
                         type="password"
-                        placeholder="Current passphrase"
-                        value={vaultOldPass}
-                        onChange={(e) => setVaultOldPass(e.target.value)}
-                      />
-                      <input
-                        type="password"
-                        placeholder="New passphrase (min 6 chars)"
-                        value={vaultNewPass}
-                        onChange={(e) => setVaultNewPass(e.target.value)}
+                        placeholder={vaultStatus.vaultExists ? "Enter vault passphrase" : "Create vault passphrase (min 6 chars)"}
+                        value={vaultPass}
+                        onChange={(e) => setVaultPass(e.target.value)}
                       />
                       <button
                         type="button"
                         className="btn primary"
-                        disabled={vaultOldPass.length < 6 || vaultNewPass.length < 6}
+                        disabled={vaultPass.length < 6}
                         onClick={() => {
                           setVaultErr("");
                           setVaultMsg("");
-                          void changeLocalVaultPassphrase(vaultOldPass, vaultNewPass)
+                          void unlockLocalVault(vaultPass, !vaultStatus.vaultExists)
                             .then((st) => {
                               setVaultStatus(st);
-                              setVaultOldPass("");
-                              setVaultNewPass("");
-                              setVaultRekeyOpen(false);
-                              setVaultMsg("Vault passphrase updated.");
+                              setVaultPass("");
+                              setVaultMsg(st.vaultUnlocked ? "Local vault unlocked." : "Vault locked.");
                             })
                             .catch((e) => setVaultErr(String(e)));
                         }}
                       >
-                        Save New Passphrase
+                        {vaultStatus.vaultUnlocked ? "Re-verify" : vaultStatus.vaultExists ? "Unlock Vault" : "Create Vault"}
                       </button>
                     </div>
-                  )}
-                  {vaultErr && <p className="onboarding-error" role="alert">{vaultErr}</p>}
-                </div>
-              )}
+                    <p className="prefs-note">
+                      Status: <strong>{vaultStatus.vaultUnlocked ? "Unlocked" : "Locked"}</strong>
+                      {vaultMsg ? ` · ${vaultMsg}` : ""}
+                    </p>
+                    {vaultStatus.vaultUnlocked && vaultStatus.vaultExists && (
+                      <div className="am-inline">
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => {
+                            setVaultErr("");
+                            setVaultMsg("");
+                            void lockLocalVault().then((st) => {
+                              if (st) setVaultStatus(st);
+                              setVaultMsg("Vault locked.");
+                            });
+                          }}
+                        >
+                          Lock Now
+                        </button>
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => setVaultRekeyOpen((v) => !v)}
+                        >
+                          Change Passphrase
+                        </button>
+                      </div>
+                    )}
+                    {vaultRekeyOpen && (
+                      <div className="settings-inline-form">
+                        <input
+                          type="password"
+                          placeholder="Current passphrase"
+                          value={vaultOldPass}
+                          onChange={(e) => setVaultOldPass(e.target.value)}
+                        />
+                        <input
+                          type="password"
+                          placeholder="New passphrase (min 6 chars)"
+                          value={vaultNewPass}
+                          onChange={(e) => setVaultNewPass(e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className="btn primary"
+                          disabled={vaultOldPass.length < 6 || vaultNewPass.length < 6}
+                          onClick={() => {
+                            setVaultErr("");
+                            setVaultMsg("");
+                            void changeLocalVaultPassphrase(vaultOldPass, vaultNewPass)
+                              .then((st) => {
+                                setVaultStatus(st);
+                                setVaultOldPass("");
+                                setVaultNewPass("");
+                                setVaultRekeyOpen(false);
+                                setVaultMsg("Vault passphrase updated.");
+                              })
+                              .catch((e) => setVaultErr(String(e)));
+                          }}
+                        >
+                          Save New Passphrase
+                        </button>
+                      </div>
+                    )}
+                    {vaultErr && <p className="onboarding-error" role="alert">{vaultErr}</p>}
+                  </div>
+                ) : (
+                  <p className="prefs-note">
+                    Using your operating system’s native keyring / Secret Service to store account passwords and OAuth tokens securely.
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
 
-              <h3 className="prefs-subhead">OAuth &amp; Exchange (Modern Auth)</h3>
-              <p className="prefs-note">
-                Configure Google Desktop OAuth (or use an instant Google App Password when adding an account)
-                and Microsoft Entra ID for Exchange Online / Microsoft 365 (post-EWS replacement).
-                Client secrets are stored exclusively in your OS keyring.
-              </p>
+          {tab === "oauth" && (
+            <div className="prefs-section-stack">
+              <div className="prefs-card">
+                <h3 className="prefs-card-title" style={{ marginBottom: 4 }}>OAuth &amp; Exchange (Modern Auth)</h3>
+                <p className="prefs-card-desc">
+                  Configure Google Desktop OAuth (or use an instant Google App Password when adding an account)
+                  and Microsoft Entra ID for Exchange Online / Microsoft 365 (post-EWS replacement).
+                  Client secrets are stored exclusively in your OS keyring.
+                </p>
               <div className="prefs-form">
                 <label className="prefs-label" htmlFor="set-g-cid">Google Client ID:</label>
                 <div className="prefs-control am-inline">
@@ -1277,10 +1517,11 @@ export function Settings({
                   {oauthStatus && <span className="shint">{oauthStatus}</span>}
                 </div>
               </div>
+              </div>
 
               {accounts && accounts.length > 0 && (
-                <>
-                  <h3 className="prefs-subhead">Out of Office / Automatic Replies (Microsoft 365 / Exchange)</h3>
+                <div className="prefs-card">
+                  <h3 className="prefs-card-title" style={{ marginBottom: 10 }}>Out of Office / Automatic Replies (Microsoft 365 / Exchange)</h3>
                   <div className="prefs-form oof-box">
                     <label className="prefs-label" htmlFor="oof-acct">Account:</label>
                     <div className="prefs-control am-inline">
@@ -1427,7 +1668,7 @@ export function Settings({
                       {oofStatus && <span className="shint">{oofStatus}</span>}
                     </div>
                   </div>
-                </>
+                </div>
               )}
             </div>
           )}
@@ -1440,8 +1681,94 @@ export function Settings({
           )}
 
           {tab === "composing" && (
-            <>
-              <h3 className="prefs-subhead">Signature</h3>
+            <div className="prefs-section-stack">
+              <div className="prefs-card">
+                <h3 className="prefs-card-title" style={{ marginBottom: 10 }}>Default Font &amp; Auto-Cc / Auto-Bcc</h3>
+                <div className="prefs-form">
+                  <label className="prefs-label" htmlFor="pref-comp-font">Default font:</label>
+                  <div className="prefs-control">
+                    <select
+                      id="pref-comp-font"
+                      value={composeDef.fontFamily}
+                      onChange={(e) => {
+                        const next = { ...composeDef, fontFamily: e.target.value };
+                        setComposeDef(next);
+                        setComposeDefaultsPref(next);
+                      }}
+                    >
+                      <option value="">System Sans-Serif (Default)</option>
+                      <option value="Georgia, serif">Georgia (Serif)</option>
+                      <option value="'Helvetica Neue', Arial, sans-serif">Helvetica / Arial</option>
+                      <option value="ui-monospace, SFMono-Regular, Menlo, monospace">Monospace</option>
+                    </select>
+                  </div>
+
+                  <label className="prefs-label" htmlFor="pref-comp-size">Font size:</label>
+                  <div className="prefs-control">
+                    <select
+                      id="pref-comp-size"
+                      value={composeDef.fontSizePx}
+                      onChange={(e) => {
+                        const next = { ...composeDef, fontSizePx: Number(e.target.value) };
+                        setComposeDef(next);
+                        setComposeDefaultsPref(next);
+                      }}
+                    >
+                      {[12, 13, 14, 15, 16, 18].map((px) => (
+                        <option key={px} value={px}>
+                          {px}px{px === 14 ? " (Default)" : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <label className="prefs-label" htmlFor="pref-auto-cc">Always Cc:</label>
+                  <div className="prefs-control">
+                    <input
+                      id="pref-auto-cc"
+                      type="text"
+                      placeholder="colleague@company.com, team@company.com"
+                      value={composeDef.autoCc}
+                      onChange={(e) => {
+                        const next = { ...composeDef, autoCc: e.target.value };
+                        setComposeDef(next);
+                        setComposeDefaultsPref(next);
+                      }}
+                    />
+                  </div>
+
+                  <label className="prefs-label" htmlFor="pref-auto-bcc">Always Bcc:</label>
+                  <div className="prefs-control">
+                    <input
+                      id="pref-auto-bcc"
+                      type="text"
+                      placeholder="archive@company.com"
+                      value={composeDef.autoBcc}
+                      onChange={(e) => {
+                        const next = { ...composeDef, autoBcc: e.target.value };
+                        setComposeDef(next);
+                        setComposeDefaultsPref(next);
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+              <div className="prefs-card">
+                <h3 className="prefs-card-title" style={{ marginBottom: 4 }}>Signatures &amp; Templates</h3>
+                <p className="prefs-card-desc">
+                  Manage per-account email signatures, reusable templates, and autocomplete recipients in the Signatures &amp; Templates section.
+                </p>
+                <button type="button" className="btn" onClick={() => setTab("signatures")}>
+                  Open Signatures &amp; Templates
+                </button>
+              </div>
+            </div>
+          )}
+
+          {tab === "signatures" && (
+            <div className="prefs-section-stack">
+              <div className="prefs-card">
+                <h3 className="prefs-card-title" style={{ marginBottom: 10 }}>Signature</h3>
               {accounts && accounts.length > 0 ? (
                 <div className="prefs-form">
                   <label className="prefs-label" htmlFor="sig-acct">
@@ -1623,12 +1950,12 @@ export function Settings({
               ) : (
                 <p className="prefs-note">Add a mail account first to edit signatures.</p>
               )}
-
-              <div className="prefs-divider" />
-
-              <div className="prefs-subhead-row">
-                <h3 className="prefs-subhead">Email Templates ({templates.length})</h3>
               </div>
+
+              <div className="prefs-card">
+                <div className="prefs-card-head">
+                  <h3 className="prefs-card-title">Email Templates ({templates.length})</h3>
+                </div>
               <div className="sig-editor">
                 {templates.length > 0 && (
                   <div className="sig-tabs" role="tablist">
@@ -1737,185 +2064,51 @@ export function Settings({
                   </div>
                 </div>
               </div>
-
-              <div className="prefs-divider" />
-
-              <div className="prefs-subhead-row">
-                <h3 className="prefs-subhead">PGP &amp; S/MIME Security</h3>
-              </div>
-              <div className="crypto-settings-box">
-                <p className="prefs-note">
-                  System tools: gpg{" "}
-                  <strong>{cryptoStatusInfo?.gpgAvailable ? "detected" : "missing"}</strong> · gpgsm{" "}
-                  <strong>{cryptoStatusInfo?.gpgsmAvailable ? "detected" : "missing"}</strong> · openssl{" "}
-                  <strong>{cryptoStatusInfo?.opensslAvailable ? "detected" : "missing"}</strong>
-                </p>
-                <div className="settings-inline-form">
-                  <select
-                    aria-label="Default security protocol"
-                    value={cryptoPrefsState.protocol}
-                    onChange={(e) => {
-                      const next: CryptoPrefs = {
-                        ...cryptoPrefsState,
-                        protocol: e.currentTarget.value === "smime" ? "smime" : "pgp",
-                      };
-                      setCryptoPrefsState(next);
-                      setCryptoPrefs(next);
-                    }}
-                  >
-                    <option value="pgp">OpenPGP (gpg)</option>
-                    <option value="smime">S/MIME (gpgsm / openssl)</option>
-                  </select>
-                  <select
-                    aria-label="Default signing key"
-                    value={cryptoPrefsState.defaultKeyId}
-                    onChange={(e) => {
-                      const next: CryptoPrefs = {
-                        ...cryptoPrefsState,
-                        defaultKeyId: e.currentTarget.value,
-                      };
-                      setCryptoPrefsState(next);
-                      setCryptoPrefs(next);
-                    }}
-                  >
-                    <option value="">System default key</option>
-                    {(cryptoStatusInfo?.keys ?? [])
-                      .filter((k) => k.protocol === cryptoPrefsState.protocol)
-                      .map((k) => (
-                        <option key={k.fingerprint} value={k.keyId}>
-                          {k.userId} ({k.keyId.slice(-8)})
-                        </option>
-                      ))}
-                  </select>
-                </div>
-                <label className="msgopt-item">
-                  <input
-                    type="checkbox"
-                    checked={cryptoPrefsState.signByDefault}
-                    onChange={(e) => {
-                      const next: CryptoPrefs = {
-                        ...cryptoPrefsState,
-                        signByDefault: e.currentTarget.checked,
-                      };
-                      setCryptoPrefsState(next);
-                      setCryptoPrefs(next);
-                    }}
-                  />
-                  <span>Sign outgoing mail by default</span>
-                </label>
               </div>
 
-              <div className="prefs-divider" />
-
-              <div className="prefs-subhead-row">
-                <h3 className="prefs-subhead">Previous Recipients ({prevRecipients.length})</h3>
-                {prevRecipients.length > 0 && (
-                  <button
-                    type="button"
-                    className="btn danger"
-                    onClick={() => {
-                      void clearPreviousRecipients(null).then(() => setPrevRecipients([]));
-                    }}
-                  >
-                    Clear All
-                  </button>
-                )}
-              </div>
-              {prevRecipients.length === 0 ? (
-                <p className="prefs-note">No saved recipients yet.</p>
-              ) : (
-                prevRecipients.slice(0, 20).map((pr) => (
-                  <div key={pr.addr} className="prefs-list-row">
-                    <span>{pr.name ? `${pr.name} <${pr.addr}>` : pr.addr}</span>
+              <div className="prefs-card">
+                <div className="prefs-card-head">
+                  <h3 className="prefs-card-title">Previous Recipients ({prevRecipients.length})</h3>
+                  {prevRecipients.length > 0 && (
                     <button
                       type="button"
-                      className="btn"
+                      className="btn danger"
                       onClick={() => {
-                        void clearPreviousRecipients(pr.addr).then(() =>
-                          setPrevRecipients((prev) => prev.filter((x) => x.addr !== pr.addr)),
-                        );
+                        void clearPreviousRecipients(null).then(() => setPrevRecipients([]));
                       }}
                     >
-                      Remove
+                      Clear All
                     </button>
-                  </div>
-                ))
-              )}
-              <h3 className="prefs-subhead">Default Font &amp; Auto-Cc / Auto-Bcc</h3>
-              <div className="prefs-form">
-                <label className="prefs-label" htmlFor="pref-comp-font">Default font:</label>
-                <div className="prefs-control">
-                  <select
-                    id="pref-comp-font"
-                    value={composeDef.fontFamily}
-                    onChange={(e) => {
-                      const next = { ...composeDef, fontFamily: e.target.value };
-                      setComposeDef(next);
-                      setComposeDefaultsPref(next);
-                    }}
-                  >
-                    <option value="">System Sans-Serif (Default)</option>
-                    <option value="Georgia, serif">Georgia (Serif)</option>
-                    <option value="'Helvetica Neue', Arial, sans-serif">Helvetica / Arial</option>
-                    <option value="ui-monospace, SFMono-Regular, Menlo, monospace">Monospace</option>
-                  </select>
+                  )}
                 </div>
-
-                <label className="prefs-label" htmlFor="pref-comp-size">Font size:</label>
-                <div className="prefs-control">
-                  <select
-                    id="pref-comp-size"
-                    value={composeDef.fontSizePx}
-                    onChange={(e) => {
-                      const next = { ...composeDef, fontSizePx: Number(e.target.value) };
-                      setComposeDef(next);
-                      setComposeDefaultsPref(next);
-                    }}
-                  >
-                    {[12, 13, 14, 15, 16, 18].map((px) => (
-                      <option key={px} value={px}>
-                        {px}px{px === 14 ? " (Default)" : ""}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <label className="prefs-label" htmlFor="pref-auto-cc">Always Cc:</label>
-                <div className="prefs-control">
-                  <input
-                    id="pref-auto-cc"
-                    type="text"
-                    placeholder="colleague@company.com, team@company.com"
-                    value={composeDef.autoCc}
-                    onChange={(e) => {
-                      const next = { ...composeDef, autoCc: e.target.value };
-                      setComposeDef(next);
-                      setComposeDefaultsPref(next);
-                    }}
-                  />
-                </div>
-
-                <label className="prefs-label" htmlFor="pref-auto-bcc">Always Bcc:</label>
-                <div className="prefs-control">
-                  <input
-                    id="pref-auto-bcc"
-                    type="text"
-                    placeholder="archive@company.com"
-                    value={composeDef.autoBcc}
-                    onChange={(e) => {
-                      const next = { ...composeDef, autoBcc: e.target.value };
-                      setComposeDef(next);
-                      setComposeDefaultsPref(next);
-                    }}
-                  />
-                </div>
+                {prevRecipients.length === 0 ? (
+                  <p className="prefs-note">No saved recipients yet.</p>
+                ) : (
+                  prevRecipients.slice(0, 20).map((pr) => (
+                    <div key={pr.addr} className="prefs-list-row">
+                      <span>{pr.name ? `${pr.name} <${pr.addr}>` : pr.addr}</span>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => {
+                          void clearPreviousRecipients(pr.addr).then(() =>
+                            setPrevRecipients((prev) => prev.filter((x) => x.addr !== pr.addr)),
+                          );
+                        }}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ))
+                )}
               </div>
-            </>
+            </div>
           )}
 
           {tab === "rules" && (
-            <>
-              <h3 className="prefs-subhead">Active Rules</h3>
+            <div className="prefs-section-stack">
+              <div className="prefs-card">
+                <h3 className="prefs-card-title" style={{ marginBottom: 8 }}>Active Rules</h3>
               {rules.length === 0 ? (
                 <p className="prefs-note">No mail rules yet.</p>
               ) : (
@@ -1940,87 +2133,104 @@ export function Settings({
                   </div>
                 ))
               )}
+              </div>
 
-              <div className="prefs-divider" />
-
-              <h3 className="prefs-subhead">Add Rule</h3>
-              <div className="settings-form-grid">
-                <input
-                  type="text"
-                  placeholder="Rule name"
-                  value={ruleName}
-                  onChange={(e) => setRuleName(e.target.value)}
-                />
-                <select
-                  value={ruleField}
-                  onChange={(e) => setRuleField(e.target.value as "from" | "subject")}
-                >
-                  <option value="from">From contains</option>
-                  <option value="subject">Subject contains</option>
-                </select>
-                <input
-                  type="text"
-                  placeholder="Match text"
-                  value={ruleMatch}
-                  onChange={(e) => setRuleMatch(e.target.value)}
-                />
-                <select
-                  value={ruleAction}
-                  onChange={(e) =>
-                    setRuleAction(
-                      e.target.value as "delete" | "markRead" | "flag" | "markJunk",
-                    )
-                  }
-                >
-                  <option value="markRead">Mark Read</option>
-                  <option value="flag">Flag</option>
-                  <option value="markJunk">Mark Junk</option>
-                  <option value="delete">Move to Trash</option>
-                </select>
-                <div className="settings-form-actions">
-                  <button
-                    type="button"
-                    className="btn primary"
-                    onClick={() => {
-                      if (!ruleName.trim() || !ruleMatch.trim()) {
-                        setRuleStatus("Enter rule name and match text");
-                        return;
+              <div className="prefs-card">
+                <h3 className="prefs-card-title" style={{ marginBottom: 10 }}>Add Rule</h3>
+                <div className="prefs-form">
+                  <label className="prefs-label" htmlFor="rule-name">Rule name:</label>
+                  <div className="prefs-control full">
+                    <input
+                      id="rule-name"
+                      type="text"
+                      placeholder="e.g. Archive newsletters"
+                      value={ruleName}
+                      onChange={(e) => setRuleName(e.target.value)}
+                    />
+                  </div>
+                  <label className="prefs-label" htmlFor="rule-field">Condition:</label>
+                  <div className="prefs-control">
+                    <select
+                      id="rule-field"
+                      value={ruleField}
+                      onChange={(e) => setRuleField(e.target.value as "from" | "subject")}
+                    >
+                      <option value="from">From contains</option>
+                      <option value="subject">Subject contains</option>
+                    </select>
+                  </div>
+                  <label className="prefs-label" htmlFor="rule-match">Match text:</label>
+                  <div className="prefs-control full">
+                    <input
+                      id="rule-match"
+                      type="text"
+                      placeholder="e.g. newsletter@example.com"
+                      value={ruleMatch}
+                      onChange={(e) => setRuleMatch(e.target.value)}
+                    />
+                  </div>
+                  <label className="prefs-label" htmlFor="rule-action">Action:</label>
+                  <div className="prefs-control">
+                    <select
+                      id="rule-action"
+                      value={ruleAction}
+                      onChange={(e) =>
+                        setRuleAction(
+                          e.target.value as "delete" | "markRead" | "flag" | "markJunk",
+                        )
                       }
-                      const condition =
-                        ruleField === "from"
-                          ? ({ kind: "from", value: ruleMatch.trim() } as const)
-                          : ({ kind: "subject", value: ruleMatch.trim() } as const);
-                      const action = { kind: ruleAction } as const;
-                      void callHost<number>("save_rule", {
-                        rule: {
-                          id: null,
-                          name: ruleName.trim(),
-                          enabled: true,
-                          sortOrder: rules.length + 1,
-                          matchMode: "all",
-                          conditions: [condition],
-                          actions: [action],
-                        },
-                      })
-                        .then(() => callHost<Rule[]>("list_rules"))
-                        .then((next) => {
-                          if (next) setRules(next);
-                          setRuleName("");
-                          setRuleMatch("");
-                          setRuleStatus("Rule saved");
+                    >
+                      <option value="markRead">Mark Read</option>
+                      <option value="flag">Flag</option>
+                      <option value="markJunk">Mark Junk</option>
+                      <option value="delete">Move to Trash</option>
+                    </select>
+                  </div>
+                  <span className="prefs-label" />
+                  <div className="prefs-control am-inline">
+                    <button
+                      type="button"
+                      className="btn primary"
+                      onClick={() => {
+                        if (!ruleName.trim() || !ruleMatch.trim()) {
+                          setRuleStatus("Enter rule name and match text");
+                          return;
+                        }
+                        const condition =
+                          ruleField === "from"
+                            ? ({ kind: "from", value: ruleMatch.trim() } as const)
+                            : ({ kind: "subject", value: ruleMatch.trim() } as const);
+                        const action = { kind: ruleAction } as const;
+                        void callHost<number>("save_rule", {
+                          rule: {
+                            id: null,
+                            name: ruleName.trim(),
+                            enabled: true,
+                            sortOrder: rules.length + 1,
+                            matchMode: "all",
+                            conditions: [condition],
+                            actions: [action],
+                          },
                         })
-                        .catch((e) => setRuleStatus(String(e)));
-                    }}
-                  >
-                    Add rule
-                  </button>
-                  {ruleStatus && <span className="settings-status">{ruleStatus}</span>}
+                          .then(() => callHost<Rule[]>("list_rules"))
+                          .then((next) => {
+                            if (next) setRules(next);
+                            setRuleName("");
+                            setRuleMatch("");
+                            setRuleStatus("Rule saved");
+                          })
+                          .catch((e) => setRuleStatus(String(e)));
+                      }}
+                    >
+                      Add rule
+                    </button>
+                    {ruleStatus && <span className="settings-status">{ruleStatus}</span>}
+                  </div>
                 </div>
               </div>
 
-              <div className="prefs-divider" />
-
-              <h3 className="prefs-subhead">Run Rules on Folder</h3>
+              <div className="prefs-card">
+                <h3 className="prefs-card-title" style={{ marginBottom: 8 }}>Run Rules on Folder</h3>
               <div className="settings-inline-form">
                 <select
                   aria-label="Folder to run rules on"
@@ -2058,10 +2268,10 @@ export function Settings({
                   Run Now
                 </button>
               </div>
+              </div>
 
-              <div className="prefs-divider" />
-
-              <h3 className="prefs-subhead">Blocked Senders</h3>
+              <div className="prefs-card">
+                <h3 className="prefs-card-title" style={{ marginBottom: 8 }}>Blocked Senders</h3>
               <div className="blocked-senders-add">
                 <input
                   type="text"
@@ -2130,12 +2340,15 @@ export function Settings({
                   ))
                 );
               })()}
-            </>
+              </div>
+            </div>
           )}
 
           {tab === "ai" && (
-            <>
-              <div className="prefs-form">
+            <div className="prefs-section-stack">
+              <div className="prefs-card">
+                <h3 className="prefs-card-title" style={{ marginBottom: 10 }}>AI Assistant Policy</h3>
+                <div className="prefs-form">
                 <span className="prefs-label">AI Assistant:</span>
                 <div className="prefs-control">
                   <label className="prefs-check">
@@ -2247,10 +2460,10 @@ export function Settings({
                   )}
                 </div>
               </div>
+              </div>
 
-              <div className="prefs-divider" />
-
-              <h3 className="prefs-subhead">Provider Profiles</h3>
+              <div className="prefs-card">
+                <h3 className="prefs-card-title" style={{ marginBottom: 8 }}>Provider Profiles</h3>
               {profiles.map((p) => (
                 <div key={String(p.id)} className="prefs-list-row">
                   <span>
@@ -2325,10 +2538,10 @@ export function Settings({
                   </button>
                 </div>
               </div>
+              </div>
 
-              <div className="prefs-divider" />
-
-              <h3 className="prefs-subhead">MCP Servers</h3>
+              <div className="prefs-card">
+                <h3 className="prefs-card-title" style={{ marginBottom: 8 }}>MCP Servers</h3>
               {mcpServers.map((m) => (
                 <div key={String(m.id)} className="prefs-list-row">
                   <span>
@@ -2391,12 +2604,14 @@ export function Settings({
                   {mcpStatus && <span className="settings-status">{mcpStatus}</span>}
                 </div>
               </div>
-            </>
+              </div>
+            </div>
           )}
 
           {tab === "data" && (
-            <>
-              <h3 className="prefs-subhead">Local Storage &amp; Maintenance</h3>
+            <div className="prefs-section-stack">
+              <div className="prefs-card">
+                <h3 className="prefs-card-title" style={{ marginBottom: 10 }}>Local Storage &amp; Maintenance</h3>
               <div className="settings-stack storage-section">
                 {storageInfo ? (
                   <>
@@ -2493,8 +2708,10 @@ export function Settings({
                 </div>
                 {storageNote && <p className="prefs-note">{storageNote}</p>}
               </div>
+              </div>
 
-              <h3 className="prefs-subhead">{t("settings-import-export")}</h3>
+              <div className="prefs-card">
+                <h3 className="prefs-card-title" style={{ marginBottom: 8 }}>{t("settings-import-export")}</h3>
               <div className="settings-stack">
                 <div className="settings-inline-form">
                   <input
@@ -2567,10 +2784,10 @@ export function Settings({
                   </button>
                 </div>
               </div>
+              </div>
 
-              <div className="prefs-divider" />
-
-              <h3 className="prefs-subhead">Contacts (vCard 4.0)</h3>
+              <div className="prefs-card">
+                <h3 className="prefs-card-title" style={{ marginBottom: 8 }}>Contacts (vCard 4.0)</h3>
               <div className="settings-stack">
                 <div className="settings-form-actions">
                   <button
@@ -2611,10 +2828,10 @@ export function Settings({
                 />
                 {importStatus && <p className="prefs-note">{importStatus}</p>}
               </div>
+              </div>
 
-              <div className="prefs-divider" />
-
-              <h3 className="prefs-subhead">Export Mailbox (.mbox)</h3>
+              <div className="prefs-card">
+                <h3 className="prefs-card-title" style={{ marginBottom: 8 }}>Export Mailbox (.mbox)</h3>
               <div className="settings-stack">
                 <div className="settings-inline-form">
                   <select
@@ -2652,10 +2869,10 @@ export function Settings({
                   </button>
                 </div>
               </div>
+              </div>
 
-              <div className="prefs-divider" />
-
-              <h3 className="prefs-subhead">Settings Backup &amp; Restore</h3>
+              <div className="prefs-card">
+                <h3 className="prefs-card-title" style={{ marginBottom: 8 }}>Settings Backup &amp; Restore</h3>
               <div className="settings-stack">
                 <div className="settings-form-actions">
                   <input
@@ -2686,10 +2903,14 @@ export function Settings({
                 </div>
                 {backupStatus && <p className="prefs-note">{backupStatus}</p>}
               </div>
+              </div>
+            </div>
+          )}
 
-              <div className="prefs-divider" />
-
-              <h3 className="prefs-subhead">CalDAV &amp; CardDAV Sync</h3>
+          {tab === "dav" && (
+            <div className="prefs-section-stack">
+              <div className="prefs-card">
+                <h3 className="prefs-card-title" style={{ marginBottom: 8 }}>CalDAV &amp; CardDAV Sync</h3>
               <div className="settings-stack">
                 <div className="dav-presets">
                   {[
@@ -2960,12 +3181,16 @@ export function Settings({
                   </div>
                 )}
               </div>
-            </>
+              </div>
+            </div>
           )}
 
           {tab === "updates" && (
-            <div className="prefs-form">
-              <span className="prefs-label">{t("settings-updates")}:</span>
+            <div className="prefs-section-stack">
+              <div className="prefs-card">
+                <h3 className="prefs-card-title" style={{ marginBottom: 10 }}>{t("settings-updates")}</h3>
+                <div className="prefs-form">
+                  <span className="prefs-label">Version:</span>
               <div className="prefs-control">
                 <label className="prefs-check">
                   <input
@@ -3133,16 +3358,41 @@ export function Settings({
                 </button>
                 {updateErr && <p className="prefs-note">{updateErr}</p>}
               </div>
+                </div>
+              </div>
             </div>
           )}
+            </div>
+          </div>
         </div>
 
         <footer className="settings-footer">
-          <span className="settings-esc-hint">Esc closes</span>
+          <span className="settings-esc-hint">Esc closes · Drag edges or corner to resize</span>
           <button type="button" className="btn primary" onClick={onClose}>
             Done
           </button>
         </footer>
+
+        <div
+          className="settings-resize-e"
+          aria-hidden="true"
+          onPointerDown={(e) => startResize("e", e)}
+        />
+        <div
+          className="settings-resize-s"
+          aria-hidden="true"
+          onPointerDown={(e) => startResize("s", e)}
+        />
+        <div
+          className="settings-resize-se"
+          title="Drag to resize · Double-click to reset size"
+          aria-hidden="true"
+          onPointerDown={(e) => startResize("se", e)}
+          onDoubleClick={() => {
+            setSettingsSize(null);
+            setSettingsSizePref(null);
+          }}
+        />
       </div>
     </div>
   );

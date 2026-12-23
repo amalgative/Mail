@@ -6,7 +6,8 @@ import type { ImipInvite } from "./ipc/ImipInvite";
 import type { LinkClick } from "./ipc/LinkClick";
 import { allowRemoteFrom, amalgativeConfigSyncPull, amalgativeConfigSyncPush, amalgativeGetConfig, amalgativeListMentions, applyAppimageUpdate, archiveMessages, archiveSubscriptionSender, autoArchiveSubscriptionSender, cancelSubmission, checkForUpdates, composeAndQueue, createMailbox, deleteMailbox, deleteMessages, discardSubmission, dismissFollowUp, emptyMailbox, exportMailboxMbox, exportMessageEml, fetchMessageRawSource, getLocalVaultStatus, getMessageEmlAttachment, listFollowUps, listSavedDrafts, listSnoozed, listSubscriptions, loadAccountStatus, loadAiSettings, loadBody, loadContacts, loadMailboxes, loadMessageImip, loadMessages, loadOccurrences, loadOutbox, loadSmartMailboxes, loadThreadMessages, loadUnifiedMessages, markAllRead, markMessagesJunk, moveMessages, notifyDesktop, oneClickUnsubscribe, openAttachment, openExternalUrl, openMessageWindow, parseNaturalEventText, previewAttachment, readEmlFilePreview, reconsentAccount, removeSavedDraft, removeSmartMailbox, renameMailbox, reportReady, rescheduleSubmission, resolveAmalgativeMailLink, respondToImip, restartIntoUpdate, retrySubmission, runRulesOnMailbox, runRulesOnMessages, saveAttachment, saveContactEntry, saveSmartMailbox, searchCalendarEvents, searchMessages, sendSubmissionNow, setFollowUp, setMessageFlagColour, setMessagesFlags, setWindowTitle, snoozeFollowUp, snoozeMessages, syncMailboxNow, syncNow, takeLaunchAction, unlockLocalVault, unsnoozeMessages, type AttachmentPreviewDto, type CalendarSearchHit, type FollowUpItemDto, type Loaded, type SubscriptionSenderDto, type UnifiedKind, type UpdateInstallResultDto } from "./lib/store";
 import type { UpdateCheckResultDto } from "./ipc/UpdateCheckResultDto";
-import { exportAppPrefsSnapshot, formatHoldDuration, getAiEnabledPref, getAutoCheckUpdatesPref, getAutoDownloadUpdatesPref, getCollapsedSectionsPref, getDarkMessagesPref, getDateGroupsPref, getMailTags, getMarkReadDelayMs, getMessageTagsMap, getMinimizeOnClosePref, getMutedThreads, getNotificationsPref, getPinnedFoldersPref, getQuietHoursPref, getShowAvatarsPref, getSkippedUpdateVersionPref, getUndoHoldSecs, hasAiEnabledPref, importAppPrefsSnapshot, isNotificationsQuietNow, removeTagFromAllMessages, saveMailTags, setAiEnabledPref, setCollapsedSectionsPref, setDarkMessagesPref, setQuietHoursPref, setSkippedUpdateVersionPref, toggleMessageTag, togglePinnedFolderPref, toggleThreadMuted, type AppPrefsSnapshot, type MailTag, type QuietHoursPref } from "./lib/prefs";
+import { exportAppPrefsSnapshot, formatHoldDuration, getAiEnabledPref, getAutoCheckUpdatesPref, getAutoDownloadUpdatesPref, getCollapsedSectionsPref, getCompactMsgButtonsPref, getDarkMessagesPref, getDateGroupsPref, getHeaderAddressModePref, getMailTags, getMarkReadDelayMs, getMessageTagsMap, getMinimizeOnClosePref, getMutedThreads, getNotificationsPref, getPinnedFoldersPref, getQuietHoursPref, getShowAvatarsPref, getSkippedUpdateVersionPref, getUndoHoldSecs, hasAiEnabledPref, importAppPrefsSnapshot, isNotificationsQuietNow, removeTagFromAllMessages, saveMailTags, setAiEnabledPref, setCollapsedSectionsPref, setCompactMsgButtonsPref, setDarkMessagesPref, setHeaderAddressModePref, setQuietHoursPref, setSkippedUpdateVersionPref, toggleMessageTag, togglePinnedFolderPref, toggleThreadMuted, type AppPrefsSnapshot, type MailTag, type QuietHoursPref } from "./lib/prefs";
+import type { HeaderAddressMode } from "./lib/format";
 import type { ComposeSeed } from "./ipc/ComposeSeed";
 import type { OutboxEntry } from "./ipc/OutboxEntry";
 import type { SnoozedItem } from "./ipc/SnoozedItem";
@@ -87,7 +88,25 @@ export function App() {
   // `lib/frames.ts` on why a permanent rAF loop would degrade what it measures.
   const [frameProbe, setFrameProbe] = useState(false);
   const [query, setQuery] = useState<Query>(EMPTY_QUERY);
-  const [addresses, setAddresses] = useState(false);
+  const [headerAddressMode, setHeaderAddressModeState] = useState<HeaderAddressMode>(() =>
+    getHeaderAddressModePref(),
+  );
+  const setHeaderAddressMode = useCallback((m: HeaderAddressMode) => {
+    setHeaderAddressModeState(m);
+    setHeaderAddressModePref(m);
+  }, []);
+  const addresses = headerAddressMode !== "name";
+  const setAddresses = useCallback(
+    (on: boolean) => setHeaderAddressMode(on ? "both" : "name"),
+    [setHeaderAddressMode],
+  );
+  const [compactMsgButtons, setCompactMsgButtonsState] = useState<boolean>(() =>
+    getCompactMsgButtonsPref(),
+  );
+  const setCompactMsgButtons = useCallback((on: boolean) => {
+    setCompactMsgButtonsState(on);
+    setCompactMsgButtonsPref(on);
+  }, []);
   const [menubar, setMenubar] = useState(true);
   /** §5's sort/group bar. Off by default: a list is for reading, and this
    *  used to reveal itself on hover and shift every row while doing it. */
@@ -2710,7 +2729,7 @@ export function App() {
   );
 
   const menuState: MenuState = {
-    mode, layout, sidebar, menubar, addresses, theme, darkMessages, sort, grouped, modifier, sortbar,
+    mode, layout, sidebar, menubar, addresses, headerAddressMode, compactMsgButtons, theme, darkMessages, sort, grouped, modifier, sortbar,
   };
   const menus = buildMenus(menuState, {
     setMode,
@@ -2718,6 +2737,8 @@ export function App() {
     setSidebar,
     setMenubar,
     setAddresses,
+    setHeaderAddressMode,
+    setCompactMsgButtons,
     setSortbar,
     setTheme: (t: Theme) => setTheme(t),
     setDarkMessages,
@@ -3230,6 +3251,7 @@ export function App() {
       <div className="toolbar" data-tauri-drag-region>
         {!menubar && <WindowControls side={wm.side} order={wm.order} onAction={onWindowAction} />}
         <div className="tb" role="button" tabIndex={0} aria-label="Sidebar"
+             title="Toggle Sidebar" data-tip="Toggle Sidebar"
              onClick={() => setSidebar((s) => !s)}>
           <Icon name="sidebar" />
         </div>
@@ -3239,6 +3261,7 @@ export function App() {
             role="tab"
             aria-label="Mail"
             title="Mail"
+            data-tip="Mail"
             aria-selected={mode === "mail"}
             className={`mode-seg${mode === "mail" ? " active" : ""}`}
             onClick={() => setMode("mail")}
@@ -3250,6 +3273,7 @@ export function App() {
             role="tab"
             aria-label="Calendar"
             title="Calendar"
+            data-tip="Calendar"
             aria-selected={mode === "calendar"}
             className={`mode-seg${mode === "calendar" ? " active" : ""}`}
             onClick={() => setMode("calendar")}
@@ -3261,6 +3285,7 @@ export function App() {
             role="tab"
             aria-label="Contacts"
             title="Contacts"
+            data-tip="Contacts"
             aria-selected={mode === "contacts"}
             className={`mode-seg${mode === "contacts" ? " active" : ""}`}
             onClick={() => setMode("contacts")}
@@ -3271,6 +3296,7 @@ export function App() {
         {mode === "mail" ? (
           <>
             <div className="tb accent" role="button" tabIndex={0} aria-label="New Message"
+                 title="New Message" data-tip="New Message"
                  onClick={() => openCompose()}
                  onKeyDown={(e) => {
                    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openCompose(); }
@@ -3278,7 +3304,7 @@ export function App() {
               <Icon name="compose" />
             </div>
             <div className={`tb${syncingNow ? " spinning" : ""}`} role="button" tabIndex={0}
-                 aria-label="Get New Mail"
+                 aria-label="Get New Mail" title="Get New Mail" data-tip="Get New Mail"
                  onClick={onSyncNow}
                  onKeyDown={(e) => {
                    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSyncNow(); }
@@ -3286,6 +3312,7 @@ export function App() {
               <Icon name="refresh" />
             </div>
             <div className="tb" role="button" tabIndex={0} aria-label="Reply"
+                 title="Reply" data-tip="Reply"
                  onClick={onReplySelected}
                  onKeyDown={(e) => {
                    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onReplySelected(); }
@@ -3293,6 +3320,7 @@ export function App() {
               <Icon name="reply" />
             </div>
             <div className="tb" role="button" tabIndex={0} aria-label="Forward"
+                 title="Forward" data-tip="Forward"
                  onClick={onForwardSelected}
                  onKeyDown={(e) => {
                    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onForwardSelected(); }
@@ -3300,6 +3328,7 @@ export function App() {
               <Icon name="forward" />
             </div>
             <div className="tb" role="button" tabIndex={0} aria-label="Archive"
+                 title="Archive" data-tip="Archive"
                  onClick={onArchiveSelected}
                  onKeyDown={(e) => {
                    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onArchiveSelected(); }
@@ -3307,6 +3336,7 @@ export function App() {
               <Icon name="archive" />
             </div>
             <div className="tb" role="button" tabIndex={0} aria-label="Delete"
+                 title="Delete" data-tip="Delete"
                  onClick={onDeleteSelected}
                  onKeyDown={(e) => {
                    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onDeleteSelected(); }
@@ -3356,6 +3386,7 @@ export function App() {
               className="btn primary cal-tb-new"
               aria-label="New Event"
               title="New Event"
+              data-tip="New Event"
               onClick={() => setCalNewEventTick((n) => n + 1)}
             >
               +
@@ -3379,6 +3410,8 @@ export function App() {
                 type="button"
                 className="btn"
                 aria-label="Previous period"
+                title="Previous period"
+                data-tip="Previous"
                 onClick={() => stepCalPeriod(-1)}
               >
                 ◀
@@ -3386,6 +3419,8 @@ export function App() {
               <button
                 type="button"
                 className="btn"
+                title="Jump to today"
+                data-tip="Today"
                 onClick={() => {
                   const now = new Date();
                   setCalAnchor(new Date(now.getFullYear(), now.getMonth(), now.getDate()));
@@ -3397,6 +3432,8 @@ export function App() {
                 type="button"
                 className="btn"
                 aria-label="Next period"
+                title="Next period"
+                data-tip="Next"
                 onClick={() => stepCalPeriod(1)}
               >
                 ▶
@@ -3491,6 +3528,7 @@ export function App() {
               className="btn primary cal-tb-new"
               aria-label="New Contact"
               title="New Contact"
+              data-tip="New Contact"
               onClick={() => setContactsNewTick((n) => n + 1)}
             >
               +
@@ -3535,6 +3573,8 @@ export function App() {
             role="button"
             tabIndex={0}
             aria-label="Assistant"
+            title="AI Assistant"
+            data-tip="AI Assistant"
             aria-pressed={assistantOpen}
             onClick={() => setAssistantOpen((o) => !o)}
             onKeyDown={(e) => {
@@ -3553,6 +3593,7 @@ export function App() {
             toggled email addresses — a control labelled Settings that did
             something else entirely. */}
         <div className="tb" role="button" tabIndex={0} aria-label="Settings"
+             title="Settings" data-tip="Settings"
              onClick={() => setSettingsOpen(true)}
              onKeyDown={(e) => {
                if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSettingsOpen(true); }
@@ -4143,6 +4184,10 @@ export function App() {
           darkTheme={bodyDark}
           darkMessages={darkMessages}
           onToggleDarkMessages={() => setDarkMessages(!darkMessages)}
+          headerAddressMode={headerAddressMode}
+          compactMsgButtons={compactMsgButtons}
+          onToggleCompactMsgButtons={() => setCompactMsgButtons(!compactMsgButtons)}
+          showAccountBadge={source === "store" && (statuses?.length ?? 0) > 1}
           findOpenTick={rpFindTick}
           onReply={onReplySelected}
           onReplyAll={onReplyAllSelected}
@@ -4532,6 +4577,8 @@ export function App() {
           }}
           setMenubar={setMenubar}
           setAddresses={setAddresses}
+          setHeaderAddressMode={setHeaderAddressMode}
+          setCompactMsgButtons={setCompactMsgButtons}
           setTheme={(t) => setTheme(t)}
           setDarkMessages={setDarkMessages}
           setModifier={setModifier}

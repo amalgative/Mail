@@ -2001,7 +2001,7 @@ checksum = "92daf443525c4cce67b150400bc2316076100ce0b3686209eb8cf3c31612e6f0"
 
 [[package]]
 name = "lm-app"
-version = "0.2.28"
+version = "0.2.29"
 dependencies = [
  "base64 0.22.1",
  "jiff",
@@ -2044,7 +2044,7 @@ dependencies = [
 
 [[package]]
 name = "lm-automation"
-version = "0.2.28"
+version = "0.2.29"
 dependencies = [
  "blake3",
  "lm-llm",
@@ -2056,7 +2056,7 @@ dependencies = [
 
 [[package]]
 name = "lm-blob"
-version = "0.2.28"
+version = "0.2.29"
 dependencies = [
  "blake3",
  "rusqlite",
@@ -2065,7 +2065,7 @@ dependencies = [
 
 [[package]]
 name = "lm-caldav"
-version = "0.2.28"
+version = "0.2.29"
 dependencies = [
  "lm-ical",
  "lm-policy",
@@ -2076,7 +2076,7 @@ dependencies = [
 
 [[package]]
 name = "lm-carddav"
-version = "0.2.28"
+version = "0.2.29"
 dependencies = [
  "lm-policy",
  "quick-xml",
@@ -2086,11 +2086,11 @@ dependencies = [
 
 [[package]]
 name = "lm-collate"
-version = "0.2.28"
+version = "0.2.29"
 
 [[package]]
 name = "lm-extract"
-version = "0.2.28"
+version = "0.2.29"
 dependencies = [
  "ammonia",
  "pdf-extract",
@@ -2100,7 +2100,7 @@ dependencies = [
 
 [[package]]
 name = "lm-ical"
-version = "0.2.28"
+version = "0.2.29"
 dependencies = [
  "jiff",
  "serde",
@@ -2109,7 +2109,7 @@ dependencies = [
 
 [[package]]
 name = "lm-imap"
-version = "0.2.28"
+version = "0.2.29"
 dependencies = [
  "lm-policy",
  "lm-sasl",
@@ -2119,7 +2119,7 @@ dependencies = [
 
 [[package]]
 name = "lm-ingest"
-version = "0.2.28"
+version = "0.2.29"
 dependencies = [
  "lm-blob",
  "lm-collate",
@@ -2133,7 +2133,7 @@ dependencies = [
 
 [[package]]
 name = "lm-llm"
-version = "0.2.28"
+version = "0.2.29"
 dependencies = [
  "blake3",
  "lm-policy",
@@ -2145,7 +2145,7 @@ dependencies = [
 
 [[package]]
 name = "lm-mcp"
-version = "0.2.28"
+version = "0.2.29"
 dependencies = [
  "blake3",
  "lm-policy",
@@ -2156,7 +2156,7 @@ dependencies = [
 
 [[package]]
 name = "lm-mime"
-version = "0.2.28"
+version = "0.2.29"
 dependencies = [
  "chardetng",
  "encoding_rs",
@@ -2164,7 +2164,7 @@ dependencies = [
 
 [[package]]
 name = "lm-oauth"
-version = "0.2.28"
+version = "0.2.29"
 dependencies = [
  "getrandom 0.2.17",
  "lm-policy",
@@ -2177,7 +2177,7 @@ dependencies = [
 
 [[package]]
 name = "lm-policy"
-version = "0.2.28"
+version = "0.2.29"
 dependencies = [
  "reqwest 0.12.28",
  "serde",
@@ -2187,14 +2187,14 @@ dependencies = [
 
 [[package]]
 name = "lm-relocate"
-version = "0.2.28"
+version = "0.2.29"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "lm-sanitize"
-version = "0.2.28"
+version = "0.2.29"
 dependencies = [
  "ammonia",
  "idna",
@@ -2203,18 +2203,18 @@ dependencies = [
 
 [[package]]
 name = "lm-sasl"
-version = "0.2.28"
+version = "0.2.29"
 
 [[package]]
 name = "lm-search"
-version = "0.2.28"
+version = "0.2.29"
 dependencies = [
  "rusqlite",
 ]
 
 [[package]]
 name = "lm-secrets"
-version = "0.2.28"
+version = "0.2.29"
 dependencies = [
  "base64 0.22.1",
  "ring",
@@ -2227,7 +2227,7 @@ dependencies = [
 
 [[package]]
 name = "lm-smtp"
-version = "0.2.28"
+version = "0.2.29"
 dependencies = [
  "lm-policy",
  "lm-sasl",
@@ -2237,7 +2237,7 @@ dependencies = [
 
 [[package]]
 name = "lm-store"
-version = "0.2.28"
+version = "0.2.29"
 dependencies = [
  "rusqlite",
  "tempfile",
@@ -2247,7 +2247,7 @@ dependencies = [
 
 [[package]]
 name = "lm-sync"
-version = "0.2.28"
+version = "0.2.29"
 dependencies = [
  "lm-blob",
  "lm-imap",
@@ -2264,11 +2264,11 @@ dependencies = [
 
 [[package]]
 name = "lm-thread"
-version = "0.2.28"
+version = "0.2.29"
 
 [[package]]
 name = "lm-tls"
-version = "0.2.28"
+version = "0.2.29"
 dependencies = [
  "lm-policy",
  "rustls",

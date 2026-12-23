@@ -1,3 +1,4 @@
+import type { HeaderAddressMode } from "./format";
 import type { LayoutMode, SortKey } from "./types";
 
 export type Theme = "light" | "dark" | "oled";
@@ -28,6 +29,8 @@ export interface MenuState {
   readonly menubar: boolean;
   readonly sortbar: boolean;
   readonly addresses: boolean;
+  readonly headerAddressMode: HeaderAddressMode;
+  readonly compactMsgButtons: boolean;
   readonly theme: Theme;
   readonly darkMessages: boolean;
   readonly sort: SortKey;
@@ -42,6 +45,8 @@ export interface MenuActions {
   readonly setMenubar: (on: boolean) => void;
   readonly setSortbar: (on: boolean) => void;
   readonly setAddresses: (on: boolean) => void;
+  readonly setHeaderAddressMode: (m: HeaderAddressMode) => void;
+  readonly setCompactMsgButtons: (on: boolean) => void;
   readonly setTheme: (t: Theme) => void;
   readonly setDarkMessages: (on: boolean) => void;
   readonly setSort: (k: SortKey) => void;
@@ -220,6 +225,30 @@ export function buildMenus(s: MenuState, a: MenuActions): Menu[] {
           label: "Show Email Addresses",
           checked: s.addresses,
           run: () => a.setAddresses(!s.addresses),
+        },
+        {
+          kind: "item",
+          label: "Header: Name Only",
+          checked: s.headerAddressMode === "name",
+          run: () => a.setHeaderAddressMode("name"),
+        },
+        {
+          kind: "item",
+          label: "Header: Email Only",
+          checked: s.headerAddressMode === "email",
+          run: () => a.setHeaderAddressMode("email"),
+        },
+        {
+          kind: "item",
+          label: "Header: Name & Email",
+          checked: s.headerAddressMode === "both",
+          run: () => a.setHeaderAddressMode("both"),
+        },
+        {
+          kind: "item",
+          label: "Icon-Only Message Buttons",
+          checked: s.compactMsgButtons,
+          run: () => a.setCompactMsgButtons(!s.compactMsgButtons),
         },
         { kind: "separator" },
         { kind: "item", label: "Light", checked: s.theme === "light", run: () => a.setTheme("light") },

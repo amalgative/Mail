@@ -1,4 +1,5 @@
 import { setActiveLocale, type AppLocale } from "../i18n";
+import type { HeaderAddressMode } from "./format";
 
 const UNDO_KEY = "lm-mail:undo-send-secs";
 const ACCENT_KEY = "lm-mail:accent";
@@ -1118,6 +1119,82 @@ export function getDarkMessagesPref(): boolean {
 export function setDarkMessagesPref(on: boolean): void {
   try {
     localStorage.setItem(DARK_MESSAGES_KEY, on ? "true" : "false");
+  } catch {
+    // ignore
+  }
+}
+
+const HEADER_ADDR_MODE_KEY = "lm-mail:header-address-mode";
+
+export function getHeaderAddressModePref(): HeaderAddressMode {
+  try {
+    const v = localStorage.getItem(HEADER_ADDR_MODE_KEY);
+    if (v === "name" || v === "email" || v === "both") return v;
+  } catch {
+    // ignore
+  }
+  return "both";
+}
+
+export function setHeaderAddressModePref(mode: HeaderAddressMode): void {
+  try {
+    localStorage.setItem(HEADER_ADDR_MODE_KEY, mode);
+  } catch {
+    // ignore
+  }
+}
+
+const COMPACT_MSG_BTNS_KEY = "lm-mail:compact-msg-buttons";
+
+export function getCompactMsgButtonsPref(): boolean {
+  try {
+    return localStorage.getItem(COMPACT_MSG_BTNS_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function setCompactMsgButtonsPref(on: boolean): void {
+  try {
+    localStorage.setItem(COMPACT_MSG_BTNS_KEY, on ? "true" : "false");
+  } catch {
+    // ignore
+  }
+}
+
+const SETTINGS_SIZE_KEY = "lm-mail:settings-size:v1";
+
+export function getSettingsSizePref(): { width: number; height: number } | null {
+  try {
+    const raw = localStorage.getItem(SETTINGS_SIZE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { width?: unknown; height?: unknown };
+    if (
+      typeof parsed?.width === "number" &&
+      typeof parsed?.height === "number" &&
+      Number.isFinite(parsed.width) &&
+      Number.isFinite(parsed.height) &&
+      parsed.width >= 580 &&
+      parsed.height >= 440
+    ) {
+      return { width: Math.round(parsed.width), height: Math.round(parsed.height) };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export function setSettingsSizePref(size: { width: number; height: number } | null): void {
+  try {
+    if (!size) {
+      localStorage.removeItem(SETTINGS_SIZE_KEY);
+      return;
+    }
+    localStorage.setItem(
+      SETTINGS_SIZE_KEY,
+      JSON.stringify({ width: Math.round(size.width), height: Math.round(size.height) }),
+    );
   } catch {
     // ignore
   }

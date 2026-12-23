@@ -398,6 +398,10 @@ export async function loadBody(
       readReceiptTo: null,
       amalgativeBanner: null,
       senderTrust: null,
+      toAddrs: null,
+      ccAddrs: null,
+      accountEmail: null,
+      accountName: null,
     } as MessageBody;
   }
 }

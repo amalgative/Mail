@@ -92,6 +92,15 @@ pub struct MessageBody {
     /// Sender authentication & phishing trust signals parsed from `Authentication-Results`,
     /// `From`, `Reply-To`, and `Return-Path`.
     pub sender_trust: Option<SenderTrust>,
+    /// Raw `to_addrs` stored on the message row (JSON array or comma-separated fallback).
+    pub to_addrs: Option<String>,
+    /// Raw `cc_addrs` stored on the message row (JSON array or comma-separated fallback).
+    pub cc_addrs: Option<String>,
+    /// Receiving account's email address (used as fallback when `To:` is empty/undisclosed,
+    /// and for the All Inboxes account badge).
+    pub account_email: Option<String>,
+    /// Receiving account's display name.
+    pub account_name: Option<String>,
 }
 
 /// Sender authentication & spoofing analysis for the reading pane header.
@@ -779,12 +788,36 @@ pub fn render(
         read_receipt_to: None,
         amalgative_banner: None,
         sender_trust: None,
+        to_addrs: None,
+        cc_addrs: None,
+        account_email: None,
+        account_name: None,
     };
 
     let Some(msg) = read_parts(conn, message_id).map_err(|e| e.to_string())? else {
         out.error = Some("no such message".into());
         return Ok(out);
     };
+    if let Ok((to_a, cc_a, acct_email, acct_name)) = conn.query_row(
+        "SELECT m.to_addrs, m.cc_addrs, a.email, a.display_name
+           FROM messages m
+           LEFT JOIN accounts a ON a.id = m.account_id
+          WHERE m.id = ?1",
+        [message_id],
+        |r| {
+            Ok((
+                r.get::<_, Option<String>>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, Option<String>>(3)?,
+            ))
+        },
+    ) {
+        out.to_addrs = to_a;
+        out.cc_addrs = cc_a;
+        out.account_email = acct_email;
+        out.account_name = acct_name;
+    }
     out.attachments = read_attachments(conn, message_id).map_err(|e| e.to_string())?;
     out.sender_addr = msg.sender_addr.clone();
     out.sender_display = msg.sender_display.clone();
@@ -3569,5 +3602,31 @@ Please confirm.\r\n";
         let (untouched, n3) = strip_tracking_params("https://example.com/doc?page=2&lang=en");
         assert_eq!(n3, 0);
         assert_eq!(untouched, "https://example.com/doc?page=2&lang=en");
+    }
+
+    #[test]
+    fn render_populates_to_cc_and_account_metadata() {
+        let (_dir, store, blobs) = fixture();
+        let conn = store.conn();
+        conn.execute(
+            "UPDATE messages
+                SET to_addrs = '[{\"name\":\"You\",\"addr\":\"me@e.test\"}]',
+                    cc_addrs = '[{\"name\":\"Team\",\"addr\":\"team@e.test\"}]'
+              WHERE id = 1",
+            [],
+        )
+        .unwrap();
+        let current = Current::default();
+        let body = render(&blobs, &current, conn, 1, false).unwrap();
+        assert_eq!(
+            body.to_addrs.as_deref(),
+            Some("[{\"name\":\"You\",\"addr\":\"me@e.test\"}]")
+        );
+        assert_eq!(
+            body.cc_addrs.as_deref(),
+            Some("[{\"name\":\"Team\",\"addr\":\"team@e.test\"}]")
+        );
+        assert_eq!(body.account_email.as_deref(), Some("me@e.test"));
+        assert_eq!(body.account_name.as_deref(), Some("T"));
     }
 }
