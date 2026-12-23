@@ -80,6 +80,8 @@ interface Props {
   readonly onForwardAsAttachment?: (messageId: number) => void;
   readonly onCreateEventFromMessage?: (message: Message) => void;
   readonly darkTheme?: boolean;
+  readonly darkMessages?: boolean;
+  readonly onToggleDarkMessages?: () => void;
   readonly findOpenTick?: number;
   readonly onCreateRuleFromMessage?: (senderAddr: string, subject: string) => void;
   readonly onFilterFromSender?: (senderAddr: string) => void;
@@ -113,7 +115,7 @@ export function ReadingPane({
   onSetFlagColour, onBlockSender, onUnsubscribe, onOneClickUnsubscribe, threadMembers, activeThreadMsgId, onSelectThreadMessage,
   onSnooze, onSetFollowUp, onMoveTo, moveTargets,
   onSaveAttachment, onSaveAllAttachments, onOpenAttachment, onQuickReply, onPopOutReply, onReply, onReplyAll, onForward, onExportEml, onViewSource,
-  onPreviewAttachment, onForwardAsAttachment, onCreateEventFromMessage, darkTheme = true, findOpenTick = 0, onCreateRuleFromMessage, onFilterFromSender, onComposeToAddr, onAddContactFromSender, contactLookup, storeBacked,
+  onPreviewAttachment, onForwardAsAttachment, onCreateEventFromMessage, darkTheme = true, darkMessages = false, onToggleDarkMessages, findOpenTick = 0, onCreateRuleFromMessage, onFilterFromSender, onComposeToAddr, onAddContactFromSender, contactLookup, storeBacked,
   isMuted, onToggleMuteThread, mailTags, activeTagIds, onToggleTag,
 }: Props) {
   const [zoom, setZoom] = useState<number>(() => getReaderZoomPref());
@@ -125,6 +127,8 @@ export function ReadingPane({
   const [moveOpen, setMoveOpen] = useState(false);
   const [flagOpen, setFlagOpen] = useState(false);
   const [tagPopOpen, setTagPopOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const actionsRef = useRef<HTMLDivElement | null>(null);
   const [mdnTick, setMdnTick] = useState(0);
   const [mdnStatus, setMdnStatus] = useState("");
   const [senderPopOpen, setSenderPopOpen] = useState(false);
@@ -190,7 +194,40 @@ export function ReadingPane({
     setFindCount(0);
     setFindIndex(0);
     setFindFrameUrl(null);
+    setMoreOpen(false);
+    setSnoozeOpen(false);
+    setFlagOpen(false);
+    setTagPopOpen(false);
+    setFollowUpOpen(false);
   }, [body?.messageId]);
+
+  useEffect(() => {
+    if (!moreOpen && !snoozeOpen && !flagOpen && !tagPopOpen && !followUpOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (actionsRef.current && !actionsRef.current.contains(e.target as Node)) {
+        setMoreOpen(false);
+        setSnoozeOpen(false);
+        setFlagOpen(false);
+        setTagPopOpen(false);
+        setFollowUpOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setMoreOpen(false);
+        setSnoozeOpen(false);
+        setFlagOpen(false);
+        setTagPopOpen(false);
+        setFollowUpOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [moreOpen, snoozeOpen, flagOpen, tagPopOpen, followUpOpen]);
 
   useEffect(() => {
     if (findOpenTick > 0) {
@@ -694,7 +731,12 @@ export function ReadingPane({
       )}
 
       {(onReply || onReplyAll || onForward || onExportEml || body) && (
-        <div className="rp-actions" role="toolbar" aria-label="Message actions">
+        <div
+          className="rp-actions"
+          ref={actionsRef}
+          role="toolbar"
+          aria-label="Message actions"
+        >
           {onReply && (
             <button type="button" className="rp-act-btn" onClick={onReply}>
               <Icon name="reply" size={12} /> Reply
@@ -710,58 +752,7 @@ export function ReadingPane({
               <Icon name="forward" size={12} /> Forward
             </button>
           )}
-          {onSnooze && (
-            <span className="rp-pop-anchor">
-              <button
-                type="button"
-                className={`rp-act-btn${snoozeOpen ? " is-active" : ""}`}
-                onClick={() => {
-                  setFlagOpen(false);
-                  setFollowUpOpen(false);
-                  setSnoozeOpen((v) => !v);
-                }}
-              >
-                <Icon name="clock" size={12} /> Snooze
-              </button>
-              {snoozeOpen && renderSnoozePopover()}
-            </span>
-          )}
-          {onSetFollowUp && (
-            <span className="rp-pop-anchor">
-              <button
-                type="button"
-                className={`rp-act-btn${followUpOpen ? " is-active" : ""}`}
-                onClick={() => {
-                  setFlagOpen(false);
-                  setSnoozeOpen(false);
-                  setFollowUpOpen((v) => !v);
-                }}
-              >
-                <Icon name="clock" size={12} /> Follow Up
-              </button>
-              {followUpOpen && (
-                <div className="rp-snooze-pop" role="menu" aria-label="Follow up if no reply">
-                  {[
-                    { label: "Tomorrow (1d)", days: 1 },
-                    { label: "In 3 days", days: 3 },
-                    { label: "In 1 week", days: 7 },
-                  ].map((opt) => (
-                    <button
-                      key={opt.days}
-                      type="button"
-                      className="rp-snooze-item"
-                      onClick={() => {
-                        setFollowUpOpen(false);
-                        onSetFollowUp(Number(m.id), Math.floor(Date.now() / 1000) + opt.days * 86400);
-                      }}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </span>
-          )}
+          {(onSetFlagColour || onSnooze) && <span className="rp-act-sep" aria-hidden="true" />}
           {onSetFlagColour && (
             <span className="rp-pop-anchor">
               <button
@@ -769,6 +760,7 @@ export function ReadingPane({
                 className={`rp-act-btn${flagOpen ? " is-active" : ""}`}
                 onClick={() => {
                   setSnoozeOpen(false);
+                  setMoreOpen(false);
                   setFlagOpen((v) => !v);
                 }}
                 style={flagColourHex(m.flagColours, m.flagged) ? { color: flagColourHex(m.flagColours, m.flagged)! } : undefined}
@@ -778,96 +770,237 @@ export function ReadingPane({
               {flagOpen && renderFlagPopover()}
             </span>
           )}
-          {onBlockSender && (body?.senderAddr || m.from.addr) && (
-            <button
-              type="button"
-              className="rp-act-btn"
-              onClick={() => onBlockSender(body ? Number(body.messageId) : m.id, body?.senderAddr ?? m.from.addr)}
-            >
-              Block
-            </button>
-          )}
-          {onToggleMuteThread && (
-            <button
-              type="button"
-              className={`rp-act-btn${isMuted ? " is-active" : ""}`}
-              title={isMuted ? "Unmute notifications for this thread" : "Mute notifications for this thread"}
-              aria-pressed={Boolean(isMuted)}
-              onClick={onToggleMuteThread}
-            >
-              {isMuted ? "Muted" : "Mute"}
-            </button>
-          )}
-          {mailTags && mailTags.length > 0 && onToggleTag && (
+          {onSnooze && (
             <span className="rp-pop-anchor">
               <button
                 type="button"
-                className={`rp-act-btn${tagPopOpen ? " is-active" : ""}`}
+                className={`rp-act-btn${snoozeOpen ? " is-active" : ""}`}
                 onClick={() => {
-                  setSnoozeOpen(false);
                   setFlagOpen(false);
-                  setTagPopOpen((v) => !v);
+                  setMoreOpen(false);
+                  setSnoozeOpen((v) => !v);
                 }}
               >
-                Tags{activeTagIds && activeTagIds.length > 0 ? ` (${activeTagIds.length})` : ""}
+                <Icon name="clock" size={12} /> Snooze
               </button>
-              {tagPopOpen && (
-                <div className="rp-snooze-pop rp-tag-pop" role="menu" aria-label="Message tags">
-                  {mailTags.map((tg) => {
-                    const has = Boolean(activeTagIds?.includes(tg.id));
-                    return (
-                      <button
-                        key={tg.id}
-                        type="button"
-                        className={`rp-snooze-item rp-tag-opt${has ? " active" : ""}`}
-                        onClick={() => onToggleTag(body ? Number(body.messageId) : m.id, tg.id)}
-                      >
-                        <span className="tag-dot" style={{ background: tg.colour }} />
-                        <span>{tg.name}</span>
-                        {has && <span className="rp-tag-check">✓</span>}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+              {snoozeOpen && renderSnoozePopover()}
             </span>
           )}
-          {onCreateEventFromMessage && (
+          <span className="rp-pop-anchor">
             <button
               type="button"
-              className="rp-act-btn"
-              title="Create calendar event from this email"
-              onClick={() => onCreateEventFromMessage(m)}
+              className={`rp-act-btn${moreOpen ? " is-active" : ""}`}
+              aria-haspopup="menu"
+              aria-expanded={moreOpen}
+              onClick={() => {
+                setFlagOpen(false);
+                setSnoozeOpen(false);
+                setMoreOpen((v) => !v);
+              }}
             >
-              <Icon name="calendar" size={12} /> Event
+              <Icon name="more" size={12} /> More
             </button>
-          )}
-          {onForwardAsAttachment && storeBacked && (
-            <button
-              type="button"
-              className="rp-act-btn"
-              title="Forward original message as .eml attachment"
-              onClick={() => onForwardAsAttachment(body ? Number(body.messageId) : m.id)}
-            >
-              <Icon name="paperclip" size={12} /> Fwd .eml
-            </button>
-          )}
-          <button
-            type="button"
-            className="rp-act-btn"
-            title="Copy deep-link (amalgative-mail://open)"
-            onClick={() => {
-              const id = body ? Number(body.messageId) : m.id;
-              void navigator.clipboard
-                ?.writeText(`amalgative-mail://open?messageId=${id}`)
-                .then(() => {
-                  setCopiedLink(true);
-                  window.setTimeout(() => setCopiedLink(false), 1800);
-                });
-            }}
-          >
-            <Icon name="link" size={12} /> {copiedLink ? "Copied" : "Copy Link"}
-          </button>
+            {moreOpen && (
+              <div className="rp-snooze-pop rp-more-pop" role="menu" aria-label="More message actions">
+                <div className="rp-more-hdr">Organize</div>
+                {onSetFollowUp && (
+                  <div className="rp-more-row">
+                    <span className="rp-more-lbl">Follow Up:</span>
+                    {[
+                      { label: "1d", days: 1 },
+                      { label: "3d", days: 3 },
+                      { label: "7d", days: 7 },
+                    ].map((opt) => (
+                      <button
+                        key={opt.days}
+                        type="button"
+                        className="rp-more-pill"
+                        onClick={() => {
+                          setMoreOpen(false);
+                          onSetFollowUp(Number(m.id), Math.floor(Date.now() / 1000) + opt.days * 86400);
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {mailTags && mailTags.length > 0 && onToggleTag && (
+                  <div className="rp-more-row rp-more-tags">
+                    <span className="rp-more-lbl">Tags:</span>
+                    {mailTags.map((tg) => {
+                      const has = Boolean(activeTagIds?.includes(tg.id));
+                      return (
+                        <button
+                          key={tg.id}
+                          type="button"
+                          className={`rp-more-pill${has ? " active" : ""}`}
+                          onClick={() => onToggleTag(body ? Number(body.messageId) : m.id, tg.id)}
+                        >
+                          <span className="tag-dot" style={{ background: tg.colour }} />
+                          <span>{tg.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+                {onCreateEventFromMessage && (
+                  <button
+                    type="button"
+                    className="rp-snooze-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      onCreateEventFromMessage(m);
+                    }}
+                  >
+                    Create Event
+                  </button>
+                )}
+                {onCreateRuleFromMessage && (body?.senderAddr ?? m.from.addr) && (
+                  <button
+                    type="button"
+                    className="rp-snooze-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      onCreateRuleFromMessage(body?.senderAddr ?? m.from.addr, m.subject);
+                    }}
+                  >
+                    Create Rule…
+                  </button>
+                )}
+                {amCfg?.connected && body && (
+                  <button
+                    type="button"
+                    className="rp-snooze-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      setFileModalOpen(true);
+                      setAmNote("");
+                      void amalgativeListCloudProjects()
+                        .then((ps) => {
+                          setCloudProjects(ps);
+                          if (ps.length > 0 && !fileProjId) setFileProjId(ps[0]!.id);
+                        })
+                        .catch((e) => setAmNote(String(e)));
+                    }}
+                  >
+                    File to Project…
+                  </button>
+                )}
+                {(onToggleMuteThread || (onBlockSender && (body?.senderAddr || m.from.addr))) && (
+                  <>
+                    <div className="rp-more-sep" />
+                    <div className="rp-more-hdr">Thread &amp; Sender</div>
+                  </>
+                )}
+                {onToggleMuteThread && (
+                  <button
+                    type="button"
+                    className="rp-snooze-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      onToggleMuteThread();
+                    }}
+                  >
+                    {isMuted ? "Unmute Thread" : "Mute Thread"}
+                  </button>
+                )}
+                {onBlockSender && (body?.senderAddr || m.from.addr) && (
+                  <button
+                    type="button"
+                    className="rp-snooze-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      onBlockSender(body ? Number(body.messageId) : m.id, body?.senderAddr ?? m.from.addr);
+                    }}
+                  >
+                    Block Sender
+                  </button>
+                )}
+                <div className="rp-more-sep" />
+                <div className="rp-more-hdr">Share &amp; Export</div>
+                {onForwardAsAttachment && storeBacked && (
+                  <button
+                    type="button"
+                    className="rp-snooze-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      onForwardAsAttachment(body ? Number(body.messageId) : m.id);
+                    }}
+                  >
+                    Forward as .eml
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="rp-snooze-item"
+                  role="menuitem"
+                  onClick={() => {
+                    const id = body ? Number(body.messageId) : m.id;
+                    void navigator.clipboard
+                      ?.writeText(`amalgative-mail://open?messageId=${id}`)
+                      .then(() => {
+                        setCopiedLink(true);
+                        window.setTimeout(() => setCopiedLink(false), 1800);
+                      });
+                  }}
+                >
+                  {copiedLink ? "Link Copied" : "Copy Deep Link"}
+                </button>
+                {onExportEml && body && (
+                  <button
+                    type="button"
+                    className="rp-snooze-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      setExportNote("");
+                      void onExportEml(Number(body.messageId))
+                        .then((p) => setExportNote(`Saved ${p.split("/").pop() ?? p}`))
+                        .catch((e) => setExportNote(String(e)));
+                    }}
+                  >
+                    Export .eml
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="rp-snooze-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    try {
+                      frameRef.current?.contentWindow?.print();
+                    } catch {
+                      window.print();
+                    }
+                  }}
+                >
+                  Print
+                </button>
+                {onViewSource && body && (
+                  <button
+                    type="button"
+                    className="rp-snooze-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      onViewSource(Number(body.messageId));
+                    }}
+                  >
+                    View Source
+                  </button>
+                )}
+              </div>
+            )}
+          </span>
+          <span className="rp-act-spacer" />
           {storeBacked && body && !body.error && (
             <button
               type="button"
@@ -885,87 +1018,39 @@ export function ReadingPane({
               <Icon name="search" size={12} /> Find
             </button>
           )}
-          <span className="rp-act-spacer" />
-          <button
-            type="button"
-            className="rp-act-btn"
-            aria-label="Zoom out"
-            onClick={() => stepZoom(-10)}
-          >
-            A−
-          </button>
-          <span className="rp-zoom-lbl">{zoom}%</span>
-          <button
-            type="button"
-            className="rp-act-btn"
-            aria-label="Zoom in"
-            onClick={() => stepZoom(10)}
-          >
-            A+
-          </button>
-          <button
-            type="button"
-            className="rp-act-btn"
-            onClick={() => {
-              try {
-                frameRef.current?.contentWindow?.print();
-              } catch {
-                window.print();
+          <span className="rp-act-group" aria-label="Message zoom">
+            <button
+              type="button"
+              className="rp-act-btn"
+              aria-label="Zoom out"
+              onClick={() => stepZoom(-10)}
+            >
+              A−
+            </button>
+            <span className="rp-zoom-lbl">{zoom}%</span>
+            <button
+              type="button"
+              className="rp-act-btn"
+              aria-label="Zoom in"
+              onClick={() => stepZoom(10)}
+            >
+              A+
+            </button>
+          </span>
+          {onToggleDarkMessages && (
+            <button
+              type="button"
+              className={`rp-act-btn${darkMessages ? " is-active" : ""}`}
+              aria-pressed={Boolean(darkMessages)}
+              title={
+                darkMessages
+                  ? "Switch message content to light mode"
+                  : "Switch message content to dark mode"
               }
-            }}
-          >
-            Print
-          </button>
-          {onExportEml && body && (
-            <button
-              type="button"
-              className="rp-act-btn"
-              onClick={() => {
-                setExportNote("");
-                void onExportEml(Number(body.messageId))
-                  .then((p) => setExportNote(`Saved ${p.split("/").pop() ?? p}`))
-                  .catch((e) => setExportNote(String(e)));
-              }}
+              onClick={onToggleDarkMessages}
             >
-              Export .eml
-            </button>
-          )}
-          {onViewSource && body && (
-            <button
-              type="button"
-              className="rp-act-btn"
-              onClick={() => onViewSource(Number(body.messageId))}
-            >
-              Source
-            </button>
-          )}
-          {onCreateRuleFromMessage && (body?.senderAddr ?? m.from.addr) && (
-            <button
-              type="button"
-              className="rp-act-btn"
-              onClick={() =>
-                onCreateRuleFromMessage(body?.senderAddr ?? m.from.addr, m.subject)
-              }
-            >
-              Create Rule…
-            </button>
-          )}
-          {amCfg?.connected && body && (
-            <button
-              type="button"
-              className="rp-act-btn"
-              onClick={() => {
-                setFileModalOpen(true);
-                setAmNote("");
-                void amalgativeListCloudProjects()
-                  .then((ps) => {
-                    setCloudProjects(ps);
-                    if (ps.length > 0 && !fileProjId) setFileProjId(ps[0]!.id);
-                  })
-                  .catch((e) => setAmNote(String(e)));
-              }}
-            >
-              File to Project
+              <Icon name={darkMessages ? "sun" : "moon"} size={12} />
+              {darkMessages ? "Light Msg" : "Dark Msg"}
             </button>
           )}
           {filedThreads.map((ft) => (
@@ -1476,7 +1561,7 @@ export function ReadingPane({
           )}
           <iframe
             ref={frameRef}
-            key={`${body.messageId}:${findFrameUrl ?? body.frameUrl}`}
+            key={`${body.messageId}:${body.remoteAllowed ? "r1" : "r0"}:${findFrameUrl ?? body.frameUrl}`}
             className="body-frame"
             title="Message body"
             src={findFrameUrl ?? body.frameUrl}

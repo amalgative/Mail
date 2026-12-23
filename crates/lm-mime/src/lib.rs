@@ -2209,6 +2209,149 @@ pub fn preview(text: &str, chars: usize) -> String {
     out.trim_end().to_string()
 }
 
+/// Convert raw HTML email markup into plain readable text for previews and
+/// indexing. Strips `<style>`, `<script>`, `<head>`, `<title>`, HTML comments,
+/// all remaining tags, and decodes common named and numeric entities.
+pub fn strip_html_to_text(html: &str) -> String {
+    fn strip_block(input: &str, open: &str, close: &str) -> String {
+        let mut out = String::with_capacity(input.len());
+        let mut lower = input.to_ascii_lowercase();
+        let mut src = input;
+        loop {
+            let Some(start) = lower.find(open) else {
+                out.push_str(src);
+                break;
+            };
+            // Ensure tag name matches whole tag (followed by whitespace, '>', '/', or comment)
+            let after_open = start + open.len();
+            if open != "<!--" {
+                if let Some(ch) = lower.as_bytes().get(after_open) {
+                    if !matches!(ch, b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/') {
+                        out.push_str(&src[..after_open]);
+                        src = &src[after_open..];
+                        lower = lower[after_open..].to_string();
+                        continue;
+                    }
+                }
+            }
+            out.push_str(&src[..start]);
+            out.push(' ');
+            if let Some(rel_end) = lower[after_open..].find(close) {
+                let next = after_open + rel_end + close.len();
+                src = &src[next..];
+                lower = lower[next..].to_string();
+            } else {
+                // Unclosed block — drop the remainder safely.
+                break;
+            }
+        }
+        out
+    }
+
+    let s = strip_block(html, "<!--", "-->");
+    let s = strip_block(&s, "<style", "</style>");
+    let s = strip_block(&s, "<script", "</script>");
+    let s = strip_block(&s, "<head", "</head>");
+    let s = strip_block(&s, "<title", "</title>");
+
+    // Strip remaining `<...>` tags, inserting spaces at boundaries so adjacent
+    // cells/paragraphs do not run together.
+    let mut no_tags = String::with_capacity(s.len());
+    let mut in_tag = false;
+    let mut in_quote: Option<char> = None;
+    for ch in s.chars() {
+        if in_tag {
+            if let Some(q) = in_quote {
+                if ch == q {
+                    in_quote = None;
+                }
+            } else if ch == '"' || ch == '\'' {
+                in_quote = Some(ch);
+            } else if ch == '>' {
+                in_tag = false;
+                no_tags.push(' ');
+            }
+        } else if ch == '<' {
+            in_tag = true;
+            in_quote = None;
+        } else {
+            no_tags.push(ch);
+        }
+    }
+
+    // Decode common named and numeric HTML entities.
+    let mut out = String::with_capacity(no_tags.len());
+    let mut chars = no_tags.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '&' {
+            out.push(c);
+            continue;
+        }
+        let mut ent = String::new();
+        let mut closed = false;
+        let mut saved = Vec::new();
+        for _ in 0..12 {
+            match chars.peek().copied() {
+                Some(';') => {
+                    chars.next();
+                    closed = true;
+                    break;
+                }
+                Some(nc) if nc.is_alphanumeric() || nc == '#' => {
+                    ent.push(nc);
+                    saved.push(chars.next().unwrap());
+                }
+                _ => break,
+            }
+        }
+        if !closed || ent.is_empty() {
+            out.push('&');
+            for sc in saved {
+                out.push(sc);
+            }
+            continue;
+        }
+        let decoded = if let Some(hex) = ent.strip_prefix("#x").or_else(|| ent.strip_prefix("#X")) {
+            u32::from_str_radix(hex, 16)
+                .ok()
+                .and_then(char::from_u32)
+                .map(|ch| ch.to_string())
+        } else if let Some(num) = ent.strip_prefix('#') {
+            num.parse::<u32>()
+                .ok()
+                .and_then(char::from_u32)
+                .map(|ch| ch.to_string())
+        } else {
+            match ent.to_ascii_lowercase().as_str() {
+                "nbsp" => Some(" ".into()),
+                "amp" => Some("&".into()),
+                "lt" => Some("<".into()),
+                "gt" => Some(">".into()),
+                "quot" => Some("\"".into()),
+                "apos" => Some("'".into()),
+                "mdash" => Some("—".into()),
+                "ndash" => Some("–".into()),
+                "rsquo" => Some("’".into()),
+                "lsquo" => Some("‘".into()),
+                "rdquo" => Some("”".into()),
+                "ldquo" => Some("“".into()),
+                "hellip" => Some("…".into()),
+                "copy" => Some("©".into()),
+                "zwnj" | "zwj" => Some(String::new()),
+                _ => None,
+            }
+        };
+        if let Some(d) = decoded {
+            out.push_str(&d);
+        } else {
+            out.push('&');
+            out.push_str(&ent);
+            out.push(';');
+        }
+    }
+    out
+}
+
 // ---------------------------------------------------------------------------
 // What is deliberately not here
 // ---------------------------------------------------------------------------
@@ -2255,6 +2398,17 @@ mod tests {
         assert_eq!(
             &b"From: Ada <a@e.example>\r\nSubject: Hello\r\n\r\nbody here"[h.body_offset..],
             b"body here"
+        );
+    }
+
+    #[test]
+    fn strip_html_to_text_removes_styles_tags_and_decodes_entities() {
+        let html = "<!DOCTYPE html><html><head><title>Hi</title><style>@media only screen and (min-width: 620px) { .u { color: red; } }</style></head><body><!-- secret --><p>Hello &amp; welcome&#39;s&nbsp;to <b>Amalgative</b></p><script>alert(1)</script></body></html>";
+        let got = preview(&strip_html_to_text(html), 200);
+        assert_eq!(got, "Hello & welcome's to Amalgative");
+        assert_eq!(
+            preview(&strip_html_to_text("Plain text only"), 200),
+            "Plain text only"
         );
     }
 

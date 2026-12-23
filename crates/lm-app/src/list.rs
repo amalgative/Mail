@@ -370,6 +370,77 @@ pub struct ThreadMember {
     pub has_attachments: bool,
 }
 
+fn looks_like_base64(s: &str) -> bool {
+    if s.len() < 40 {
+        return false;
+    }
+    let mut non_ws = 0usize;
+    let mut b64_chars = 0usize;
+    for b in s.bytes() {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        non_ws += 1;
+        if b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=') {
+            b64_chars += 1;
+        }
+    }
+    if non_ws == 0 || b64_chars * 100 < non_ws * 95 {
+        return false;
+    }
+    s.split_whitespace().any(|tok| {
+        tok.len() >= 32
+            && tok.bytes().any(|b| b.is_ascii_uppercase())
+            && tok.bytes().any(|b| b.is_ascii_lowercase())
+            && tok
+                .bytes()
+                .any(|b| b.is_ascii_digit() || b == b'+' || b == b'/')
+    })
+}
+
+fn clean_preview(raw: Option<String>) -> Option<String> {
+    let s = raw?;
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return Some(String::new());
+    }
+    if looks_like_base64(trimmed) {
+        return None;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    let looks_html_or_css = low.starts_with('<')
+        || low.contains("<!doctype")
+        || low.contains("<html")
+        || low.contains("<head")
+        || low.contains("<style")
+        || low.contains("@media")
+        || low.contains("xmlns=");
+    if !looks_html_or_css {
+        return Some(s);
+    }
+    let stripped = lm_mime::strip_html_to_text(trimmed);
+    let mut cleaned = stripped.as_str();
+    // Handle already-truncated snippets that started inside a `<style>` block
+    // (e.g. `96 @media only screen and (min-width: 620px) { .u-row ...`).
+    if let Some(pos) = cleaned.to_ascii_lowercase().find("@media") {
+        let before = cleaned[..pos].trim();
+        let after = &cleaned[pos..];
+        if before.len() <= 8 {
+            if let Some(close_brace) = after.rfind('}') {
+                cleaned = after[close_brace + 1..].trim();
+            } else {
+                cleaned = "";
+            }
+        }
+    }
+    let out = lm_mime::preview(cleaned, 200);
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
 /// Fetch all messages belonging to the same conversation thread as `message_id`,
 /// ordered oldest -> newest so the reading pane renders a natural stacked thread.
 pub fn thread_messages(
@@ -407,7 +478,7 @@ pub fn thread_messages(
                 sender_addr: r.get(3)?,
                 to_addrs: r.get(4)?,
                 subject: r.get(5)?,
-                preview: r.get(6)?,
+                preview: clean_preview(r.get(6)?),
                 date_received: r.get::<_, Option<i64>>(7)?.unwrap_or(0),
                 flags: r.get(8)?,
                 flag_colours: r.get(9)?,
@@ -495,7 +566,7 @@ pub fn unified_page(
                 sender_name: r.get(2)?,
                 sender_addr: r.get(3)?,
                 subject: r.get(4)?,
-                preview: r.get(5)?,
+                preview: clean_preview(r.get(5)?),
                 date_received: r.get::<_, Option<i64>>(6)?.unwrap_or(0),
                 flags: r.get(7)?,
                 flag_colours: r.get(10)?,
@@ -559,7 +630,7 @@ pub fn page(
                 sender_name: r.get(2)?,
                 sender_addr: r.get(3)?,
                 subject: r.get(4)?,
-                preview: r.get(5)?,
+                preview: clean_preview(r.get(5)?),
                 date_received: r.get::<_, Option<i64>>(6)?.unwrap_or(0),
                 flags: r.get(7)?,
                 flag_colours: r.get(10)?,
@@ -729,7 +800,7 @@ pub fn thread_page(
                 sender_name: r.get(2)?,
                 sender_addr: r.get(3)?,
                 subject: r.get(4)?,
-                preview: r.get(5)?,
+                preview: clean_preview(r.get(5)?),
                 date_received: r.get::<_, Option<i64>>(6)?.unwrap_or(0),
                 flags: r.get(7)?,
                 flag_colours: r.get(11)?,
@@ -1508,6 +1579,36 @@ mod mailbox_tests {
         assert_eq!(
             vip.rows[0].sender_addr.as_deref(),
             Some("alice@example.com")
+        );
+    }
+
+    #[test]
+    fn clean_preview_sanitizes_legacy_html_and_css_snippets() {
+        assert_eq!(
+            clean_preview(Some("<!DOCTYPE html><html><head><style>body{color:red}</style></head><body><p>Hello world</p>".into())),
+            Some("Hello world".into())
+        );
+        assert_eq!(
+            clean_preview(Some(
+                "96 @media only screen and (min-width: 620px) { .u-row { width: 600px; }".into()
+            )),
+            None
+        );
+        assert_eq!(
+            clean_preview(Some("Dear Lucas Rose, Your Apple Account was used.".into())),
+            Some("Dear Lucas Rose, Your Apple Account was used.".into())
+        );
+        assert_eq!(
+            clean_preview(Some(
+                "YZsUAQrmlO+vc6uxyU+Oy50yonjHc+gS7/jq3Z4Mn8i1cBlNngP9e6yZ1Gax7yXAopgJWm uqq0GPJlhnRGOvll47YkO8YwNvruxIQEUBJJuP9FCLxWbplq".into()
+            )),
+            None
+        );
+        assert_eq!(
+            clean_preview(Some(
+                "Check out https://example.com/some/very/long/path/here".into()
+            )),
+            Some("Check out https://example.com/some/very/long/path/here".into())
         );
     }
 }

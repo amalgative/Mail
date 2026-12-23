@@ -525,6 +525,55 @@ pub fn set_autostart_enabled(enabled: bool, current_exe: &Path) -> Result<bool, 
     Ok(true)
 }
 
+/// Strip auto-generated download tables from GitHub release notes so the in-app
+/// updater shows concise highlights instead of raw markdown table syntax.
+pub fn clean_release_notes(raw: &str) -> Option<String> {
+    let mut lines: Vec<&str> = Vec::new();
+    let mut skip_downloads = false;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if lower == "## downloads"
+            || lower == "### downloads"
+            || lower.starts_with("## downloads ")
+            || lower.starts_with("### downloads ")
+        {
+            skip_downloads = true;
+            continue;
+        }
+        if skip_downloads {
+            if trimmed.starts_with("## ") || trimmed.starts_with("### ") {
+                skip_downloads = false;
+            } else {
+                continue;
+            }
+        }
+        if trimmed.starts_with('|') && trimmed.ends_with('|') {
+            continue;
+        }
+        lines.push(line.trim_end());
+    }
+    let mut out = String::new();
+    let mut prev_blank = true;
+    for line in lines {
+        let blank = line.trim().is_empty();
+        if blank && prev_blank {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(line);
+        prev_blank = blank;
+    }
+    let trimmed = out.trim().to_string();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
 /// Live GitHub Release check (only called outside `local-only` egress mode).
 pub fn check_github_latest(
     current_version: &str,
@@ -549,8 +598,7 @@ pub fn check_github_latest(
     let notes = val
         .get("body")
         .and_then(|b| b.as_str())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
+        .and_then(clean_release_notes);
     let writable = target_dir
         .map(|d| {
             std::fs::metadata(d)
@@ -1002,5 +1050,16 @@ mod tests {
             name.ends_with(".AppImage") || name.ends_with(".dmg") || name.ends_with("-setup.exe"),
             "unexpected asset name: {name}"
         );
+    }
+
+    #[test]
+    fn clean_release_notes_strips_download_table() {
+        let raw = "### Downloads\n\n| Platform | Primary |\n| --- | --- |\n| Linux | foo.AppImage |\n\n### Highlights\n- Fixed dark mode\n";
+        assert_eq!(
+            clean_release_notes(raw).as_deref(),
+            Some("### Highlights\n- Fixed dark mode")
+        );
+        let table_only = "### Downloads\n| A | B |\n| --- | --- |\n| 1 | 2 |\n";
+        assert_eq!(clean_release_notes(table_only), None);
     }
 }

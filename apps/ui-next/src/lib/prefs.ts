@@ -1104,3 +1104,21 @@ export function setCollapsedSectionsPref(keys: readonly string[]): void {
     // ignore
   }
 }
+
+const DARK_MESSAGES_KEY = "lm-mail:dark-messages";
+
+export function getDarkMessagesPref(): boolean {
+  try {
+    return localStorage.getItem(DARK_MESSAGES_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function setDarkMessagesPref(on: boolean): void {
+  try {
+    localStorage.setItem(DARK_MESSAGES_KEY, on ? "true" : "false");
+  } catch {
+    // ignore
+  }
+}

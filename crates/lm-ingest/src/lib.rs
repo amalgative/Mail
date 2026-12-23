@@ -2762,7 +2762,12 @@ pub fn from_mime(
         Some(part) => {
             let (decoded, q) = msg.part_text(raw, part, &mut budget);
             quirks.0 |= q.0;
-            (Some(decoded.text.clone()), Some(decoded.text))
+            let text = if part.content_type.subtype.eq_ignore_ascii_case("html") {
+                lm_mime::strip_html_to_text(&decoded.text)
+            } else {
+                decoded.text
+            };
+            (Some(text.clone()), Some(text))
         }
         None => (None, None),
     };

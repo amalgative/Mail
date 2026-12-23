@@ -388,7 +388,8 @@
   min-height: 320px;
   height: 60vh;
   border: 0;
-  background: transparent;
+  background: var(--bg-content);
+  border-radius: 6px;
   display: block;
 }
 
@@ -2742,6 +2743,83 @@
 }
 .rp-act-btn:hover {
   background: var(--fill-hover);
+}
+.rp-act-btn.is-active {
+  background: color-mix(in srgb, var(--fill-selected) 16%, var(--bg-raised));
+  border-color: color-mix(in srgb, var(--fill-selected) 45%, var(--separator));
+  color: var(--text-primary);
+}
+.rp-act-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--separator);
+  margin: 0 2px;
+  flex: 0 0 auto;
+}
+.rp-act-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.rp-more-pop {
+  min-width: 240px;
+  max-height: 70vh;
+  overflow-y: auto;
+  left: 0;
+  right: auto;
+}
+.rp-more-hdr {
+  font-size: 0.65rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+  padding: 4px 8px 2px;
+}
+.rp-more-sep {
+  height: 1px;
+  background: var(--separator);
+  margin: 4px 0;
+}
+.rp-more-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+}
+.rp-more-lbl {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+  margin-right: 2px;
+}
+.rp-more-pill {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--separator);
+  background: var(--bg-content);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 0.7rem;
+  padding: 2px 7px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.rp-more-pill:hover {
+  background: var(--fill-hover);
+}
+.rp-more-pill.active {
+  background: color-mix(in srgb, var(--fill-selected) 18%, var(--bg-content));
+  border-color: color-mix(in srgb, var(--fill-selected) 55%, var(--separator));
+}
+.update-notes-details {
+  margin-top: 4px;
+}
+.update-notes-details > summary {
+  cursor: pointer;
+  user-select: none;
 }
 .rp-act-spacer {
   flex: 1 1 auto;
@@ -5612,6 +5690,30 @@ button.acct-backoff-btn:hover {
 .status-doctor-pill:hover {
   color: var(--ink-1);
   text-decoration: underline;
+}
+
+.doctor-sheet {
+  max-width: 620px;
+  width: min(620px, 92vw);
+  max-height: 80vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.doctor-body {
+  padding: 12px 18px;
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+}
+
+.doctor-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 18px 14px;
+  border-top: 1px solid var(--separator);
 }
 
 .doctor-list {

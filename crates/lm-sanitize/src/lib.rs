@@ -671,30 +671,63 @@ pub fn describe_link(url: &str) -> LinkDisplay {
 /// for anyone whose app theme disagrees with their system theme, which is
 /// invisible text rather than a cosmetic mismatch.
 pub fn frame_document(body_html: &str, dark: bool) -> String {
-    let (fg, link, qbg, qfg, qborder) = if dark {
+    let (scheme, fg, bg, link, qbg, qfg, qborder, extra_css) = if dark {
         (
+            "dark",
             "#e8e8ea",
+            "#1e1e20",
             "#6ea8fe",
             "rgba(255,255,255,0.08)",
             "#c5c5cc",
             "rgba(255,255,255,0.22)",
+            "[style*=\"color:#0\" i],[style*=\"color: #0\" i],\
+             [style*=\"color:#1\" i],[style*=\"color: #1\" i],\
+             [style*=\"color:#2\" i],[style*=\"color: #2\" i],\
+             [style*=\"color:#3\" i],[style*=\"color: #3\" i],\
+             [style*=\"color:#4\" i],[style*=\"color: #4\" i],\
+             [style*=\"color:black\" i],[style*=\"color: black\" i],\
+             [style*=\"color:rgb(0,\" i],[style*=\"color: rgb(0,\" i],\
+             [style*=\"color:rgb(51,\" i],[style*=\"color: rgb(51,\" i]{color:#e8e8ea !important}\
+             [bgcolor=\"white\" i],[bgcolor^=\"#f\" i],[bgcolor^=\"#e\" i],\
+             [style*=\"background-color:#f\" i],[style*=\"background-color: #f\" i],\
+             [style*=\"background:#f\" i],[style*=\"background: #f\" i],\
+             [style*=\"background-color:white\" i],[style*=\"background-color: white\" i],\
+             [style*=\"background:white\" i],[style*=\"background: white\" i],\
+             [style*=\"rgb(255,\" i]{color:#1d1d1f !important}\
+             [bgcolor=\"white\" i] *,[bgcolor^=\"#f\" i] *,[bgcolor^=\"#e\" i] *,\
+             [style*=\"background-color:#f\" i] *,[style*=\"background-color: #f\" i] *,\
+             [style*=\"background:#f\" i] *,[style*=\"background: #f\" i] *,\
+             [style*=\"background-color:white\" i] *,[style*=\"background-color: white\" i] *,\
+             [style*=\"background:white\" i] *,[style*=\"background: white\" i] *,\
+             [style*=\"rgb(255,\" i] *{color:#1d1d1f !important}\
+             [bgcolor=\"white\" i] a,[bgcolor^=\"#f\" i] a,[bgcolor^=\"#e\" i] a,\
+             [style*=\"background-color:#f\" i] a,[style*=\"background-color: #f\" i] a,\
+             [style*=\"background:#f\" i] a,[style*=\"background: #f\" i] a,\
+             [style*=\"background-color:white\" i] a,[style*=\"background-color: white\" i] a,\
+             [style*=\"background:white\" i] a,[style*=\"background: white\" i] a,\
+             [style*=\"rgb(255,\" i] a{color:#0b57d0 !important}",
         )
     } else {
         (
+            "light",
             "#101014",
+            "#ffffff",
             "#0b57d0",
             "rgba(0,0,0,0.06)",
             "#4c4c54",
             "rgba(0,0,0,0.2)",
+            "",
         )
     };
     format!(
         "<!doctype html><html><head><meta charset=\"utf-8\">\
          <meta http-equiv=\"Content-Security-Policy\" content=\"{CSP}\">\
-         <style>html,body{{margin:0;padding:0;font:13px/1.5 system-ui,sans-serif;\
-         color:{fg};background:transparent;word-wrap:break-word}}\
+         <style>html,body{{color-scheme:{scheme};margin:0;padding:14px 16px;\
+         font:13px/1.5 system-ui,sans-serif;color:{fg};background:{bg};\
+         word-wrap:break-word;box-sizing:border-box}}\
          a{{color:{link}}}img{{max-width:100%;height:auto}}\
          table{{max-width:100%}}pre{{white-space:pre-wrap;font:inherit;margin:0}}\
+         {extra_css}\
          details.lm-quote{{margin:10px 0 4px}}\
          details.lm-quote>summary{{list-style:none;cursor:pointer;display:inline-flex;\
          align-items:center;gap:4px;padding:2px 9px;border-radius:10px;font-size:11.5px;\
@@ -1085,6 +1118,8 @@ mod tests {
             !d.contains("prefers-color-scheme") && !l.contains("prefers-color-scheme"),
             "the media query would disagree with the app's own theme"
         );
+        assert!(d.contains("color-scheme:dark") && d.contains("background:#1e1e20"));
+        assert!(l.contains("color-scheme:light") && l.contains("background:#ffffff"));
     }
 
     /// ⚠ Ordinary mail has to survive all of this, or the layers get turned

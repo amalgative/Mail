@@ -77,6 +77,7 @@ import {
   loadProviderProfiles,
   loadSmartMailboxes,
   notifyDesktop,
+  openExternalUrl,
   pickLocalPath,
   restartIntoUpdate,
   runRulesOnMailbox,
@@ -131,6 +132,7 @@ interface Props {
   readonly setMenubar: (on: boolean) => void;
   readonly setAddresses: (on: boolean) => void;
   readonly setTheme: (t: Theme) => void;
+  readonly setDarkMessages: (on: boolean) => void;
   readonly setModifier: (m: "ctrl" | "super") => void;
   /** Every account, enabled or not — see [`Accounts`]. */
   readonly accounts: readonly AccountStatus[] | undefined;
@@ -194,6 +196,7 @@ export function Settings({
   setMenubar,
   setAddresses,
   setTheme,
+  setDarkMessages,
   setModifier,
   accounts,
   onAccountsChanged,
@@ -313,6 +316,7 @@ export function Settings({
   const [davDiscovered, setDavDiscovered] = useState<readonly DavDiscoveredCollectionDto[]>([]);
   const [updateApplyStatus, setUpdateApplyStatus] = useState("");
   const [updateBusy, setUpdateBusy] = useState(false);
+  const [updateChecking, setUpdateChecking] = useState(false);
   const [autoCheckUpdates, setAutoCheckUpdates] = useState<boolean>(() => getAutoCheckUpdatesPref());
   const [autoDownloadUpdates, setAutoDownloadUpdates] = useState<boolean>(() =>
     getAutoDownloadUpdatesPref(),
@@ -640,6 +644,18 @@ export function Settings({
                   <option value="dark">Dark</option>
                   <option value="oled">OLED</option>
                 </select>
+              </div>
+
+              <span className="prefs-label">Messages:</span>
+              <div className="prefs-control">
+                <label className="prefs-check">
+                  <input
+                    type="checkbox"
+                    checked={state.darkMessages}
+                    onChange={(e) => setDarkMessages(e.target.checked)}
+                  />
+                  <span>Dark mode for email content (independent of app theme)</span>
+                </label>
               </div>
 
               <label className="prefs-label" htmlFor="pref-backdrop">
@@ -2994,20 +3010,26 @@ export function Settings({
                   <button
                     type="button"
                     className="btn"
+                    disabled={updateChecking}
                     onClick={() => {
                       setUpdateErr("");
+                      setUpdateChecking(true);
                       void checkForUpdates()
                         .then((r) => setUpdateResult(r))
-                        .catch((e) => setUpdateErr(String(e)));
+                        .catch((e) => setUpdateErr(String(e)))
+                        .finally(() => setUpdateChecking(false));
                     }}
                   >
-                    {t("settings-check-updates")}
+                    {updateChecking ? "Checking…" : t("settings-check-updates")}
                   </button>
-                  {updateResult && (
-                    <span className="prefs-note">
-                      Install: <strong>{updateResult.installMethod}</strong>
-                    </span>
-                  )}
+                  <span className="prefs-note">
+                    Current version: <strong>v{__APP_VERSION__}</strong>
+                    {updateResult ? (
+                      <>
+                        {" "}· Install: <strong>{updateResult.installMethod}</strong>
+                      </>
+                    ) : null}
+                  </span>
                 </div>
                 {updateResult && (
                   <p className="prefs-note">
@@ -3015,7 +3037,7 @@ export function Settings({
                       ? updateResult.blockedReason
                       : updateResult.updateAvailable
                         ? `Update v${updateResult.latestVersion ?? ""} available (${updateResult.mode})`
-                        : `Up to date (v${updateResult.currentVersion}, mode: ${updateResult.mode})`}
+                        : `You’re up to date (v${updateResult.currentVersion}).`}
                   </p>
                 )}
                 {updateResult?.updateAvailable &&
@@ -3067,8 +3089,29 @@ export function Settings({
                     </button>
                   </div>
                 )}
-                {updateResult?.releaseNotes && (
+                {updateResult?.updateAvailable &&
+                  !updateResult.upgradeHint &&
+                  updateResult.installMethod !== "appimage" &&
+                  updateResult.installMethod !== "macos" &&
+                  updateResult.installMethod !== "windows" && (
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() =>
+                      void openExternalUrl("https://github.com/amalgative/Mail/releases/latest")
+                    }
+                  >
+                    Download from GitHub
+                  </button>
+                )}
+                {updateResult?.releaseNotes && updateResult.updateAvailable && (
                   <pre className="update-notes-box">{updateResult.releaseNotes}</pre>
+                )}
+                {updateResult?.releaseNotes && !updateResult.updateAvailable && (
+                  <details className="update-notes-details">
+                    <summary className="prefs-note">Release notes</summary>
+                    <pre className="update-notes-box">{updateResult.releaseNotes}</pre>
+                  </details>
                 )}
                 {updateApplyStatus && <p className="prefs-note">{updateApplyStatus}</p>}
               </div>

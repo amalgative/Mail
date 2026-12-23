@@ -41,7 +41,7 @@ export function ConnectionDoctorModal({ onClose }: { readonly onClose: () => voi
 
   return (
     <div
-      className="settings-scrim"
+      className="sheet-scrim"
       role="dialog"
       aria-modal="true"
       aria-label="Connection Doctor"
@@ -49,19 +49,23 @@ export function ConnectionDoctorModal({ onClose }: { readonly onClose: () => voi
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="settings-sheet" style={{ maxWidth: 620, height: "auto" }}>
-        <div className="settings-head">
+      <div className="sheet doctor-sheet">
+        <div className="sheet-head">
           <h2>Connection Doctor</h2>
-          <button
-            type="button"
-            className="win-close"
+          <span
+            className="sheet-close"
+            role="button"
+            tabIndex={0}
             aria-label="Close Connection Doctor"
             onClick={onClose}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") onClose();
+            }}
           >
             ×
-          </button>
+          </span>
         </div>
-        <div style={{ padding: "12px 18px" }}>
+        <div className="doctor-body">
           <p className="prefs-note">
             Live sync status across mail accounts, CalDAV/CardDAV sources, Amalgative Workspace, and credential storage.
             {report
@@ -95,7 +99,7 @@ export function ConnectionDoctorModal({ onClose }: { readonly onClose: () => voi
             )}
           </div>
         </div>
-        <div className="settings-foot">
+        <div className="doctor-foot">
           <div className="am-inline">
             <button type="button" className="btn" disabled={busy} onClick={() => void refresh()}>
               Refresh

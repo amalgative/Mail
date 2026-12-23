@@ -6,7 +6,7 @@ import type { ImipInvite } from "./ipc/ImipInvite";
 import type { LinkClick } from "./ipc/LinkClick";
 import { allowRemoteFrom, amalgativeConfigSyncPull, amalgativeConfigSyncPush, amalgativeGetConfig, amalgativeListMentions, applyAppimageUpdate, archiveMessages, archiveSubscriptionSender, autoArchiveSubscriptionSender, cancelSubmission, checkForUpdates, composeAndQueue, createMailbox, deleteMailbox, deleteMessages, discardSubmission, dismissFollowUp, emptyMailbox, exportMailboxMbox, exportMessageEml, fetchMessageRawSource, getLocalVaultStatus, getMessageEmlAttachment, listFollowUps, listSavedDrafts, listSnoozed, listSubscriptions, loadAccountStatus, loadAiSettings, loadBody, loadContacts, loadMailboxes, loadMessageImip, loadMessages, loadOccurrences, loadOutbox, loadSmartMailboxes, loadThreadMessages, loadUnifiedMessages, markAllRead, markMessagesJunk, moveMessages, notifyDesktop, oneClickUnsubscribe, openAttachment, openExternalUrl, openMessageWindow, parseNaturalEventText, previewAttachment, readEmlFilePreview, reconsentAccount, removeSavedDraft, removeSmartMailbox, renameMailbox, reportReady, rescheduleSubmission, resolveAmalgativeMailLink, respondToImip, restartIntoUpdate, retrySubmission, runRulesOnMailbox, runRulesOnMessages, saveAttachment, saveContactEntry, saveSmartMailbox, searchCalendarEvents, searchMessages, sendSubmissionNow, setFollowUp, setMessageFlagColour, setMessagesFlags, setWindowTitle, snoozeFollowUp, snoozeMessages, syncMailboxNow, syncNow, takeLaunchAction, unlockLocalVault, unsnoozeMessages, type AttachmentPreviewDto, type CalendarSearchHit, type FollowUpItemDto, type Loaded, type SubscriptionSenderDto, type UnifiedKind, type UpdateInstallResultDto } from "./lib/store";
 import type { UpdateCheckResultDto } from "./ipc/UpdateCheckResultDto";
-import { exportAppPrefsSnapshot, formatHoldDuration, getAiEnabledPref, getAutoCheckUpdatesPref, getAutoDownloadUpdatesPref, getCollapsedSectionsPref, getDateGroupsPref, getMailTags, getMarkReadDelayMs, getMessageTagsMap, getMinimizeOnClosePref, getMutedThreads, getNotificationsPref, getPinnedFoldersPref, getQuietHoursPref, getShowAvatarsPref, getSkippedUpdateVersionPref, getUndoHoldSecs, hasAiEnabledPref, importAppPrefsSnapshot, isNotificationsQuietNow, removeTagFromAllMessages, saveMailTags, setAiEnabledPref, setCollapsedSectionsPref, setQuietHoursPref, setSkippedUpdateVersionPref, toggleMessageTag, togglePinnedFolderPref, toggleThreadMuted, type AppPrefsSnapshot, type MailTag, type QuietHoursPref } from "./lib/prefs";
+import { exportAppPrefsSnapshot, formatHoldDuration, getAiEnabledPref, getAutoCheckUpdatesPref, getAutoDownloadUpdatesPref, getCollapsedSectionsPref, getDarkMessagesPref, getDateGroupsPref, getMailTags, getMarkReadDelayMs, getMessageTagsMap, getMinimizeOnClosePref, getMutedThreads, getNotificationsPref, getPinnedFoldersPref, getQuietHoursPref, getShowAvatarsPref, getSkippedUpdateVersionPref, getUndoHoldSecs, hasAiEnabledPref, importAppPrefsSnapshot, isNotificationsQuietNow, removeTagFromAllMessages, saveMailTags, setAiEnabledPref, setCollapsedSectionsPref, setDarkMessagesPref, setQuietHoursPref, setSkippedUpdateVersionPref, toggleMessageTag, togglePinnedFolderPref, toggleThreadMuted, type AppPrefsSnapshot, type MailTag, type QuietHoursPref } from "./lib/prefs";
 import type { ComposeSeed } from "./ipc/ComposeSeed";
 import type { OutboxEntry } from "./ipc/OutboxEntry";
 import type { SnoozedItem } from "./ipc/SnoozedItem";
@@ -93,6 +93,11 @@ export function App() {
    *  used to reveal itself on hover and shift every row while doing it. */
   const [sortbar, setSortbar] = useState(false);
   const [theme, setTheme] = useState<"light" | "dark" | "oled">("dark");
+  const [darkMessages, setDarkMessagesState] = useState<boolean>(() => getDarkMessagesPref());
+  const setDarkMessages = useCallback((on: boolean) => {
+    setDarkMessagesState(on);
+    setDarkMessagesPref(on);
+  }, []);
   const [headerOpen, setHeaderOpen] = useState(false);
   const [selfTest, setSelfTest] = useState<{ total: number; failed: number } | null>(null);
   /** Distinct from `selfTest === null`, which now also means "nobody asked". */
@@ -682,7 +687,7 @@ export function App() {
   // origin and cannot see this one's CSS variables, so its colours are baked in
   // when it is rendered — a theme change has to re-render it or the message
   // stays in the old theme's text colour against the new theme's background.
-  const dark = theme !== "light";
+  const bodyDark = darkMessages;
   const viewingId = activeThreadMsgId ?? selectedId;
 
   useEffect(() => {
@@ -709,7 +714,7 @@ export function App() {
     let live = true;
     setBody(undefined);
     setImip(null);
-    void loadBody(viewingId, dark).then((b) => {
+    void loadBody(viewingId, bodyDark).then((b) => {
       if (live) setBody(b === undefined ? null : b);
     });
     void loadMessageImip(viewingId).then((inv) => {
@@ -718,7 +723,7 @@ export function App() {
     return () => {
       live = false;
     };
-  }, [viewingId, source, dark]);
+  }, [viewingId, source, bodyDark]);
 
   // Calendar event reminders (30s poll)
   useEffect(() => {
@@ -790,10 +795,10 @@ export function App() {
         // Re-render the body so the notice reflects the decision. ⚠ A local
         // state flip would claim consent was recorded whether or not the write
         // succeeded; this asks the core what it now believes.
-        if (ok) void loadBody(selectedId, dark).then((b) => setBody(b ?? null));
+        if (ok) void loadBody(selectedId, bodyDark).then((b) => setBody(b ?? null));
       });
     },
-    [selectedId, dark],
+    [selectedId, bodyDark],
   );
 
   // 10 §4 layer 6 — a click inside the frame arrives here instead of
@@ -2705,7 +2710,7 @@ export function App() {
   );
 
   const menuState: MenuState = {
-    mode, layout, sidebar, menubar, addresses, theme, sort, grouped, modifier, sortbar,
+    mode, layout, sidebar, menubar, addresses, theme, darkMessages, sort, grouped, modifier, sortbar,
   };
   const menus = buildMenus(menuState, {
     setMode,
@@ -2715,6 +2720,7 @@ export function App() {
     setAddresses,
     setSortbar,
     setTheme: (t: Theme) => setTheme(t),
+    setDarkMessages,
     setSort,
     setGrouped,
     openSettings: () => setSettingsOpen(true),
@@ -4134,7 +4140,9 @@ export function App() {
             : {})}
           onCreateEventFromMessage={onCreateEventFromMessage}
           onForwardAsAttachment={source === "store" ? onForwardAsAttachment : undefined}
-          darkTheme={theme !== "light"}
+          darkTheme={bodyDark}
+          darkMessages={darkMessages}
+          onToggleDarkMessages={() => setDarkMessages(!darkMessages)}
           findOpenTick={rpFindTick}
           onReply={onReplySelected}
           onReplyAll={onReplyAllSelected}
@@ -4525,6 +4533,7 @@ export function App() {
           setMenubar={setMenubar}
           setAddresses={setAddresses}
           setTheme={(t) => setTheme(t)}
+          setDarkMessages={setDarkMessages}
           setModifier={setModifier}
           aiEnabled={aiEnabled}
           onSetAiEnabled={onSetAiEnabled}
@@ -4701,7 +4710,7 @@ export function App() {
             aria-label="About Amalgative Mail"
           >
             <h2>Amalgative Mail</h2>
-            <p className="about-ver">Version 0.2.18</p>
+            <p className="about-ver">Version {__APP_VERSION__}</p>
             <p className="about-desc">
               Desktop email, calendar, and contacts for Linux, macOS, and Windows.
             </p>

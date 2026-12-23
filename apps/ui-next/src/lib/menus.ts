@@ -29,6 +29,7 @@ export interface MenuState {
   readonly sortbar: boolean;
   readonly addresses: boolean;
   readonly theme: Theme;
+  readonly darkMessages: boolean;
   readonly sort: SortKey;
   readonly grouped: boolean;
   readonly modifier: "ctrl" | "super";
@@ -42,6 +43,7 @@ export interface MenuActions {
   readonly setSortbar: (on: boolean) => void;
   readonly setAddresses: (on: boolean) => void;
   readonly setTheme: (t: Theme) => void;
+  readonly setDarkMessages: (on: boolean) => void;
   readonly setSort: (k: SortKey) => void;
   readonly setGrouped: (on: boolean) => void;
   readonly openSettings: () => void;
@@ -223,6 +225,12 @@ export function buildMenus(s: MenuState, a: MenuActions): Menu[] {
         { kind: "item", label: "Light", checked: s.theme === "light", run: () => a.setTheme("light") },
         { kind: "item", label: "Dark", checked: s.theme === "dark", run: () => a.setTheme("dark") },
         { kind: "item", label: "OLED", checked: s.theme === "oled", run: () => a.setTheme("oled") },
+        {
+          kind: "item",
+          label: "Dark Mode for Messages",
+          checked: s.darkMessages,
+          run: () => a.setDarkMessages(!s.darkMessages),
+        },
         { kind: "separator" },
         { kind: "item", label: "Sort by Date", checked: s.sort === "date", run: () => a.setSort("date") },
         { kind: "item", label: "Sort by Sender", checked: s.sort === "from", run: () => a.setSort("from") },
