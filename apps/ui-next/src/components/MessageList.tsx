@@ -13,6 +13,8 @@ import { recordListWork } from "../lib/frames";
 
 export type ListQuickFilter = "all" | "unread" | "flagged" | "attachments";
 
+export type RowHoverAction = "archive" | "delete" | "toggleRead" | "toggleFlag" | "snooze";
+
 export type ContextMessageAction =
   | "reply"
   | "replyAll"
@@ -62,6 +64,7 @@ interface Props {
   readonly onBulkAction?: (
     action: "markRead" | "archive" | "move" | "tag" | "delete" | "clear",
   ) => void;
+  readonly onRowAction?: (messageId: number, action: RowHoverAction) => void;
   /**
    * 03 §5's virtualised path — the store's row count and a sparse accessor.
    *
@@ -731,6 +734,75 @@ function Row(props: {
         <span className="from-name">{m.from.name}</span>
         <span className="when">{formatListDate(m.ts, now)}</span>
       </div>
+      {p.onRowAction && (
+        <div
+          className="msg-hover-acts"
+          role="toolbar"
+          aria-label="Quick message actions"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            className="msg-hover-btn"
+            title="Archive"
+            aria-label="Archive message"
+            onClick={(e) => {
+              e.stopPropagation();
+              p.onRowAction?.(m.id, "archive");
+            }}
+          >
+            <Icon name="archive" size={13} />
+          </button>
+          <button
+            type="button"
+            className="msg-hover-btn"
+            title="Delete"
+            aria-label="Delete message"
+            onClick={(e) => {
+              e.stopPropagation();
+              p.onRowAction?.(m.id, "delete");
+            }}
+          >
+            <Icon name="trash" size={13} />
+          </button>
+          <button
+            type="button"
+            className="msg-hover-btn"
+            title={m.unread ? "Mark as Read" : "Mark as Unread"}
+            aria-label={m.unread ? "Mark as Read" : "Mark as Unread"}
+            onClick={(e) => {
+              e.stopPropagation();
+              p.onRowAction?.(m.id, "toggleRead");
+            }}
+          >
+            <Icon name="envelope" size={13} />
+          </button>
+          <button
+            type="button"
+            className={`msg-hover-btn${m.flagged ? " is-flagged" : ""}`}
+            title={m.flagged ? "Clear Flag" : "Flag"}
+            aria-label={m.flagged ? "Clear Flag" : "Flag"}
+            onClick={(e) => {
+              e.stopPropagation();
+              p.onRowAction?.(m.id, "toggleFlag");
+            }}
+          >
+            <Icon name="flag" size={13} />
+          </button>
+          <button
+            type="button"
+            className="msg-hover-btn"
+            title="Snooze until tomorrow 9:00 AM"
+            aria-label="Snooze until tomorrow 9:00 AM"
+            onClick={(e) => {
+              e.stopPropagation();
+              p.onRowAction?.(m.id, "snooze");
+            }}
+          >
+            <Icon name="clock" size={13} />
+          </button>
+        </div>
+      )}
       <div className="subject">
         <span className="txt">{m.subject}</span>
         {/* 03 §5's count chevron. ⚠ Shown only when the STORE collapsed this

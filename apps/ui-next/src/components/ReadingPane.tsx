@@ -123,6 +123,7 @@ export function ReadingPane({
   const [mdnStatus, setMdnStatus] = useState("");
   const [senderPopOpen, setSenderPopOpen] = useState(false);
   const [senderNote, setSenderNote] = useState("");
+  const [trustPopOpen, setTrustPopOpen] = useState(false);
   const [cryptoState, setCryptoState] = useState<CryptoVerifyResult | null>(null);
   const [decrypted, setDecrypted] = useState<CryptoDecryptResult | null>(null);
   const [decryptErr, setDecryptErr] = useState<string | null>(null);
@@ -168,6 +169,10 @@ export function ReadingPane({
           return addr ? contactLookup?.get(addr)?.id ?? null : null;
         })()
       : null;
+
+  useEffect(() => {
+    setTrustPopOpen(false);
+  }, [body?.messageId]);
 
   useEffect(() => {
     if (!storeBacked || !activeContactId) {
@@ -468,6 +473,68 @@ export function ReadingPane({
               </button>
             ) : (
               partyLabel(m.from, showAddresses)
+            )}
+            {body?.senderTrust && body.senderTrust.status !== "unknown" && (
+              <span className="trust-anchor">
+                <button
+                  type="button"
+                  className={`trust-pill is-${body.senderTrust.status}`}
+                  aria-expanded={trustPopOpen}
+                  title={body.senderTrust.summary}
+                  onClick={() => {
+                    setSenderPopOpen(false);
+                    setTrustPopOpen((v) => !v);
+                  }}
+                >
+                  {body.senderTrust.status === "verified"
+                    ? "✓ Verified"
+                    : body.senderTrust.status === "warning"
+                      ? "⚠ Unverified"
+                      : "ⓘ Caution"}
+                </button>
+                {trustPopOpen && (
+                  <div className="trust-pop" role="dialog" aria-label="Sender authentication details">
+                    <div className="trust-pop-head">
+                      <strong>Sender Authentication</strong>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => setTrustPopOpen(false)}
+                      >
+                        Close
+                      </button>
+                    </div>
+                    <div className="trust-pop-grid">
+                      <div className="trust-row">
+                        <span>SPF</span>
+                        <span className={`trust-val is-${body.senderTrust.spf ?? "none"}`}>
+                          {body.senderTrust.spf ?? "none"}
+                        </span>
+                      </div>
+                      <div className="trust-row">
+                        <span>DKIM</span>
+                        <span className={`trust-val is-${body.senderTrust.dkim ?? "none"}`}>
+                          {body.senderTrust.dkim ?? "none"}
+                          {body.senderTrust.dkimDomain ? ` (${body.senderTrust.dkimDomain})` : ""}
+                        </span>
+                      </div>
+                      <div className="trust-row">
+                        <span>DMARC</span>
+                        <span className={`trust-val is-${body.senderTrust.dmarc ?? "none"}`}>
+                          {body.senderTrust.dmarc ?? "none"}
+                        </span>
+                      </div>
+                    </div>
+                    {body.senderTrust.warnings.length > 0 && (
+                      <ul className="trust-warn-list">
+                        {body.senderTrust.warnings.map((w, i) => (
+                          <li key={i}>{w}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+              </span>
             )}
             {senderPopOpen && m.from.addr && (() => {
               const addrLower = m.from.addr.toLowerCase();
@@ -1187,6 +1254,12 @@ export function ReadingPane({
         <div className="body body-error">{body.error}</div>
       ) : body ? (
         <>
+          {body.senderTrust?.status === "warning" && (
+            <div className="trust-warn-bar" role="alert">
+              <strong>⚠ Sender verification warning:</strong>{" "}
+              <span>{body.senderTrust.summary}</span>
+            </div>
+          )}
           {body.remoteImages > 0 && (
             <div className="blocked" role="status">
               <Icon name="envelope" size={14} />
@@ -1275,7 +1348,8 @@ export function ReadingPane({
             const pId = Number(a.partId);
             const act = () => {
               if (!a.downloaded) return;
-              if (onSaveAttachment) onSaveAttachment(msgId, pId);
+              if (onPreviewAttachment) onPreviewAttachment(msgId, pId);
+              else if (onSaveAttachment) onSaveAttachment(msgId, pId);
               else onOpenAttachment?.(msgId, pId);
             };
             return (
@@ -1286,7 +1360,9 @@ export function ReadingPane({
                 tabIndex={0}
                 title={
                   a.downloaded
-                    ? "Save attachment to Downloads"
+                    ? onPreviewAttachment
+                      ? "Quick Look preview (Space)"
+                      : "Save attachment to Downloads"
                     : "Attachment not downloaded yet"
                 }
                 onClick={act}
@@ -1314,6 +1390,18 @@ export function ReadingPane({
                     }}
                   >
                     Preview
+                  </button>
+                )}
+                {a.downloaded && onSaveAttachment && (
+                  <button
+                    type="button"
+                    className="chip-act"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSaveAttachment(msgId, pId);
+                    }}
+                  >
+                    Save
                   </button>
                 )}
                 {a.downloaded && amCfg?.connected && (

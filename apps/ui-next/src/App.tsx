@@ -277,6 +277,7 @@ export function App() {
     partId: number;
     parts: readonly number[];
     zoom: number;
+    copied?: boolean;
     loading: boolean;
     error: string | null;
     data: AttachmentPreviewDto | null;
@@ -1653,6 +1654,70 @@ export function App() {
   const activeMailboxId =
     openSmart === undefined && unifiedView === null && queryIsEmpty(query) ? mailbox.id : null;
 
+  const onRowAction = useCallback(
+    (
+      messageId: number,
+      action: "archive" | "delete" | "toggleRead" | "toggleFlag" | "snooze",
+    ) => {
+      if (source !== "store") return;
+      const srcMb = activeMailboxId;
+      setActionError(null);
+      if (action === "archive") {
+        void archiveMessages([messageId], srcMb).then(async (res) => {
+          if (!res.ok) {
+            if (res.error) setActionError(res.error);
+            return;
+          }
+          showMailUndo("Archived 1 message", [messageId], srcMb);
+          await refreshAfterAction(srcMb !== null ? [messageId] : undefined);
+        });
+      } else if (action === "delete") {
+        void deleteMessages([messageId], srcMb).then(async (res) => {
+          if (!res.ok) {
+            if (res.error) setActionError(res.error);
+            return;
+          }
+          showMailUndo("Moved 1 message to Trash", [messageId], srcMb);
+          await refreshAfterAction([messageId]);
+        });
+      } else if (action === "toggleRead") {
+        const msg = findMessage(messageId);
+        const makeSeen = msg ? msg.unread : true;
+        void setMessagesFlags([messageId], srcMb, { seen: makeSeen }).then(async (res) => {
+          if (!res.ok) {
+            if (res.error) setActionError(res.error);
+            return;
+          }
+          await refreshAfterAction();
+        });
+      } else if (action === "toggleFlag") {
+        const msg = findMessage(messageId);
+        const makeFlagged = msg ? !msg.flagged : true;
+        void setMessagesFlags([messageId], srcMb, { flagged: makeFlagged }).then(async (res) => {
+          if (!res.ok) {
+            if (res.error) setActionError(res.error);
+            return;
+          }
+          await refreshAfterAction();
+        });
+      } else if (action === "snooze") {
+        const tomorrow = new Date();
+        tomorrow.setDate(tomorrow.getDate() + 1);
+        tomorrow.setHours(9, 0, 0, 0);
+        const untilUtc = Math.floor(tomorrow.getTime() / 1000);
+        void snoozeMessages([messageId], untilUtc).then(async (res) => {
+          if (!res.ok) {
+            if (res.error) setActionError(res.error);
+            return;
+          }
+          await refreshSnoozed();
+          await refreshAfterAction([messageId]);
+        });
+      }
+    },
+    [source, activeMailboxId, findMessage, refreshAfterAction, refreshSnoozed, showMailUndo],
+  );
+
   const onArchiveSelected = useCallback(() => {
     if (source !== "store" || selection.size === 0) return;
     const ids = [...selection];
@@ -2649,6 +2714,27 @@ export function App() {
           onPreviewAttachment(quickLook.messageId, quickLook.parts[nextIdx]!, quickLook.parts);
           return;
         }
+        if (quickLook.data?.kind === "image") {
+          if (e.key === "+" || e.key === "=") {
+            e.preventDefault();
+            setQuickLook((cur) =>
+              cur ? { ...cur, zoom: Math.min(2, +(cur.zoom + 0.25).toFixed(2)) } : cur,
+            );
+            return;
+          }
+          if (e.key === "-") {
+            e.preventDefault();
+            setQuickLook((cur) =>
+              cur ? { ...cur, zoom: Math.max(0.5, +(cur.zoom - 0.25).toFixed(2)) } : cur,
+            );
+            return;
+          }
+          if (e.key === "0") {
+            e.preventDefault();
+            setQuickLook((cur) => (cur ? { ...cur, zoom: 1 } : cur));
+            return;
+          }
+        }
       }
       if (rawSourceOpen && e.key === "Escape") {
         e.preventDefault();
@@ -2706,6 +2792,27 @@ export function App() {
           const nextId = order[nextIdx];
           if (nextId !== undefined) {
             select(nextId, { range: false, toggle: false });
+          }
+        } else if (
+          mode === "mail" &&
+          !typing &&
+          !settingsOpen &&
+          !aboutOpen &&
+          !helpOpen &&
+          !shortcutsOpen &&
+          !paletteOpen &&
+          !rawSourceOpen &&
+          !quickFiler &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.altKey &&
+          e.key === " " &&
+          body?.attachments?.some((a) => a.downloaded)
+        ) {
+          const firstDl = body.attachments.find((a) => a.downloaded);
+          if (firstDl) {
+            e.preventDefault();
+            onPreviewAttachment(Number(body.messageId), Number(firstDl.partId));
           }
         } else if (
           mode === "mail" &&
@@ -2800,6 +2907,9 @@ export function App() {
     shortcutsOpen,
     paletteOpen,
     rawSourceOpen,
+    quickLook,
+    body,
+    onPreviewAttachment,
     order,
     selectedId,
     select,
@@ -3641,6 +3751,7 @@ export function App() {
           {...(searchUsedIndex !== undefined ? { searchUsedIndex } : {})}
           onSelect={select}
           onContextAction={onContextAction}
+          {...(source === "store" ? { onRowAction } : {})}
           {...(source === "store" ? { onSetFlagColour } : {})}
           quickFilter={quickFilter}
           onQuickFilterChange={setQuickFilter}
@@ -4388,8 +4499,37 @@ export function App() {
                     {` (${quickLook.parts.indexOf(quickLook.partId) + 1} / ${quickLook.parts.length})`}
                   </span>
                 )}
+                {quickLook.data && (
+                  <span className="ql-meta">
+                    {quickLook.data.mimeType}
+                    {Number(quickLook.data.sizeBytes) > 0
+                      ? ` · ${
+                          Number(quickLook.data.sizeBytes) >= 1024 * 1024
+                            ? `${(Number(quickLook.data.sizeBytes) / (1024 * 1024)).toFixed(1)} MB`
+                            : Number(quickLook.data.sizeBytes) >= 1024
+                              ? `${Math.round(Number(quickLook.data.sizeBytes) / 1024)} KB`
+                              : `${Number(quickLook.data.sizeBytes)} B`
+                        }`
+                      : ""}
+                  </span>
+                )}
               </h2>
               <span className="raw-source-acts">
+                {quickLook.data?.textContent && (
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      const txt = quickLook.data?.textContent;
+                      if (!txt) return;
+                      void navigator.clipboard?.writeText(txt).then(() => {
+                        setQuickLook((cur) => (cur ? { ...cur, copied: true } : cur));
+                      });
+                    }}
+                  >
+                    {quickLook.copied ? "Copied" : "Copy Text"}
+                  </button>
+                )}
                 {quickLook.parts.length > 1 && (
                   <>
                     <button

@@ -397,6 +397,7 @@ export async function loadBody(
       unsubscribeOneClick: false,
       readReceiptTo: null,
       amalgativeBanner: null,
+      senderTrust: null,
     } as MessageBody;
   }
 }

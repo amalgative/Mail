@@ -4216,7 +4216,16 @@ async fn save_contact(
     state: tauri::State<'_, StoreHandles>,
     input: contacts::ContactInput,
 ) -> Result<contacts::ContactInfo, String> {
-    state
+    let graph_req = ms_graph::GraphUpdateContactRequest {
+        display_name: input.display_name.clone(),
+        given_name: input.given_name.clone(),
+        family_name: input.family_name.clone(),
+        organization: input.organization.clone(),
+        title: input.title.clone(),
+        emails: input.emails.clone(),
+        phones: input.phones.clone(),
+    };
+    let (info, graph_meta) = state
         .writer
         .write(move |conn| {
             let info = match contacts::save_contact(conn, input) {
@@ -4224,10 +4233,20 @@ async fn save_contact(
                 Err(e) => return Ok(Err(e)),
             };
             let _ = dav_sync::push_contact_writeback(conn, info.id);
-            Ok(Ok(info))
+            let graph_meta = ms_graph::graph_contact_meta(conn, info.id);
+            Ok(Ok((info, graph_meta)))
         })
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())??;
+    if let Some((acct_id, gid)) = graph_meta {
+        let writer = state.writer.clone();
+        let now = unix_now();
+        tokio::task::spawn_blocking(move || {
+            let _ =
+                ms_graph::update_graph_contact_blocking(&writer, acct_id, &gid, &graph_req, now);
+        });
+    }
+    Ok(info)
 }
 
 #[tauri::command]
@@ -4235,7 +4254,7 @@ async fn delete_contact(
     state: tauri::State<'_, StoreHandles>,
     contact_id: i64,
 ) -> Result<(), String> {
-    state
+    let graph_meta = state
         .writer
         .write(move |conn| {
             let meta: Option<(i64, Option<String>, Option<String>)> = conn
@@ -4245,6 +4264,7 @@ async fn delete_contact(
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .ok();
+            let graph_meta = ms_graph::graph_contact_meta(conn, contact_id);
             if let Err(e) = contacts::delete_contact(conn, contact_id) {
                 return Ok(Err(e));
             }
@@ -4256,10 +4276,18 @@ async fn delete_contact(
                     etag.as_deref(),
                 );
             }
-            Ok(Ok(()))
+            Ok(Ok(graph_meta))
         })
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())??;
+    if let Some((acct_id, gid)) = graph_meta {
+        let writer = state.writer.clone();
+        let now = unix_now();
+        tokio::task::spawn_blocking(move || {
+            let _ = ms_graph::delete_graph_contact_blocking(&writer, acct_id, &gid, now);
+        });
+    }
+    Ok(())
 }
 
 #[tauri::command]

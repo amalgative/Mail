@@ -89,6 +89,27 @@ pub struct MessageBody {
     /// Populated ONLY when the header's server origin matches the user's configured
     /// trusted Amalgative Server / Cloud URL.
     pub amalgative_banner: Option<AmalgativeBanner>,
+    /// Sender authentication & phishing trust signals parsed from `Authentication-Results`,
+    /// `From`, `Reply-To`, and `Return-Path`.
+    pub sender_trust: Option<SenderTrust>,
+}
+
+/// Sender authentication & spoofing analysis for the reading pane header.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq, ts_rs::TS)]
+#[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
+#[serde(rename_all = "camelCase")]
+pub struct SenderTrust {
+    /// `"verified" | "caution" | "warning" | "unknown"`
+    pub status: String,
+    pub spf: Option<String>,
+    pub dkim: Option<String>,
+    pub dmarc: Option<String>,
+    pub dkim_domain: Option<String>,
+    pub reply_to_mismatch: bool,
+    pub return_path_mismatch: bool,
+    pub display_name_spoof: bool,
+    pub warnings: Vec<String>,
+    pub summary: String,
 }
 
 /// Verified deep-link action banner for Amalgative Server/Cloud emails.
@@ -573,6 +594,7 @@ pub fn render(
         unsubscribe_one_click: false,
         read_receipt_to: None,
         amalgative_banner: None,
+        sender_trust: None,
     };
 
     let Some(msg) = read_parts(conn, message_id).map_err(|e| e.to_string())? else {
@@ -598,6 +620,7 @@ pub fn render(
             out.read_receipt_to = extract_read_receipt_to(&raw_bytes);
             let trusted = crate::amalgative::trusted_server_urls(conn);
             out.amalgative_banner = extract_amalgative_banner(&raw_bytes, &trusted);
+            out.sender_trust = extract_sender_trust(&raw_bytes);
         }
     }
 
@@ -1599,6 +1622,273 @@ pub fn extract_read_receipt_to(raw_mime: &[u8]) -> Option<String> {
     }
 }
 
+fn collect_raw_headers(raw_mime: &[u8], header_name: &str) -> Vec<String> {
+    let text = String::from_utf8_lossy(raw_mime);
+    let head = if let Some(idx) = text.find("\r\n\r\n") {
+        &text[..idx]
+    } else if let Some(idx) = text.find("\n\n") {
+        &text[..idx]
+    } else {
+        &text
+    };
+    let mut results = Vec::new();
+    let mut current: Option<String> = None;
+    for line in head.lines() {
+        let line = line.trim_end_matches('\r');
+        if line.starts_with(' ') || line.starts_with('\t') {
+            if let Some(ref mut buf) = current {
+                buf.push(' ');
+                buf.push_str(line.trim());
+            }
+            continue;
+        }
+        if let Some(buf) = current.take() {
+            if !buf.is_empty() {
+                results.push(buf);
+            }
+        }
+        if let Some((name, val)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case(header_name) {
+                current = Some(val.trim().to_string());
+            }
+        }
+    }
+    if let Some(buf) = current {
+        if !buf.is_empty() {
+            results.push(buf);
+        }
+    }
+    results
+}
+
+fn email_domain(raw_addr: &str) -> Option<String> {
+    let bare = crate::compose::extract_bare_email(raw_addr);
+    let (_, dom) = bare.rsplit_once('@')?;
+    let clean = dom
+        .trim()
+        .trim_end_matches(['>', '.', ';', ',', ')'])
+        .to_ascii_lowercase();
+    if clean.is_empty() || !clean.contains('.') {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
+fn registrable_domain(domain: &str) -> String {
+    let parts: Vec<&str> = domain.split('.').filter(|s| !s.is_empty()).collect();
+    if parts.len() >= 3 {
+        let last2 = format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1]);
+        if matches!(
+            last2.as_str(),
+            "co.uk" | "org.uk" | "com.au" | "co.nz" | "co.jp" | "com.br" | "co.in"
+        ) {
+            return format!(
+                "{}.{}.{}",
+                parts[parts.len() - 3],
+                parts[parts.len() - 2],
+                parts[parts.len() - 1]
+            );
+        }
+    }
+    if parts.len() >= 2 {
+        format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1])
+    } else {
+        domain.to_string()
+    }
+}
+
+fn extract_auth_token(clause: &str, key: &str) -> Option<String> {
+    let lower = clause.to_ascii_lowercase();
+    let needle = format!("{key}=");
+    let mut search_from = 0usize;
+    while let Some(rel) = lower[search_from..].find(&needle) {
+        let pos = search_from + rel;
+        let boundary_ok = pos == 0
+            || !lower.as_bytes()[pos - 1].is_ascii_alphanumeric()
+                && lower.as_bytes()[pos - 1] != b'-'
+                && lower.as_bytes()[pos - 1] != b'.';
+        if boundary_ok {
+            let val_start = pos + needle.len();
+            let rest = &lower[val_start..];
+            let token: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '.' || *c == '_')
+                .collect();
+            if !token.is_empty() {
+                return Some(token);
+            }
+        }
+        search_from = pos + needle.len();
+    }
+    None
+}
+
+fn detect_display_name_spoof(from_header: &str, from_reg: &str) -> bool {
+    let Some(lt_idx) = from_header.find('<') else {
+        return false;
+    };
+    let display = from_header[..lt_idx].trim().trim_matches('"');
+    if !display.contains('@') {
+        return false;
+    }
+    for tok in display.split(|c: char| {
+        c.is_whitespace() || matches!(c, '(' | ')' | '<' | '>' | ',' | ';' | '"' | '\'')
+    }) {
+        if let Some((_, dom_raw)) = tok.rsplit_once('@') {
+            let dom = dom_raw.trim().trim_end_matches('.').to_ascii_lowercase();
+            if dom.contains('.') && registrable_domain(&dom) != from_reg {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Parse `Authentication-Results`, `From`, `Reply-To`, and `Return-Path` into
+/// structured sender verification and spoofing warnings.
+pub fn extract_sender_trust(raw_mime: &[u8]) -> Option<SenderTrust> {
+    let auth_headers = collect_raw_headers(raw_mime, "authentication-results");
+    let mut spf: Option<String> = None;
+    let mut dkim: Option<String> = None;
+    let mut dmarc: Option<String> = None;
+    let mut dkim_domain: Option<String> = None;
+
+    for hdr in &auth_headers {
+        for clause in hdr.split(';') {
+            let c = clause.trim();
+            if spf.is_none() {
+                if let Some(v) = extract_auth_token(c, "spf") {
+                    spf = Some(v);
+                }
+            }
+            if dkim.is_none() {
+                if let Some(v) = extract_auth_token(c, "dkim") {
+                    dkim = Some(v);
+                    if dkim_domain.is_none() {
+                        dkim_domain = extract_auth_token(c, "header.d");
+                    }
+                }
+            }
+            if dmarc.is_none() {
+                if let Some(v) = extract_auth_token(c, "dmarc") {
+                    dmarc = Some(v);
+                }
+            }
+        }
+    }
+
+    let from_hdr = extract_raw_header(raw_mime, "from");
+    let from_dom = from_hdr.as_deref().and_then(email_domain);
+    let from_reg = from_dom.as_deref().map(registrable_domain);
+
+    let reply_to_dom = extract_raw_header(raw_mime, "reply-to")
+        .as_deref()
+        .and_then(email_domain);
+    let return_path_dom = extract_raw_header(raw_mime, "return-path")
+        .as_deref()
+        .and_then(email_domain);
+
+    let dkim_pass = dkim.as_deref() == Some("pass");
+    let spf_pass = spf.as_deref() == Some("pass");
+    let dmarc_pass = matches!(dmarc.as_deref(), Some("pass" | "bestguesspass"));
+
+    let display_name_spoof = match (from_hdr.as_deref(), from_reg.as_deref()) {
+        (Some(fh), Some(fr)) => detect_display_name_spoof(fh, fr),
+        _ => false,
+    };
+
+    let reply_to_mismatch = match (from_reg.as_deref(), reply_to_dom.as_deref()) {
+        (Some(fr), Some(rd)) => registrable_domain(rd) != fr,
+        _ => false,
+    };
+
+    // Normal ESPs (SendGrid, Mailgun, etc.) use their own bounce Return-Path while
+    // signing the From domain via DKIM/DMARC. Only flag Return-Path mismatch when
+    // neither DKIM nor DMARC passed.
+    let return_path_mismatch = match (from_reg.as_deref(), return_path_dom.as_deref()) {
+        (Some(fr), Some(rp)) if !dkim_pass && !dmarc_pass => registrable_domain(rp) != fr,
+        _ => false,
+    };
+
+    let mut warnings = Vec::new();
+    let mut hard_warn = false;
+
+    if matches!(spf.as_deref(), Some("fail" | "softfail")) {
+        hard_warn = true;
+        warnings.push(format!(
+            "SPF check failed ({})",
+            spf.as_deref().unwrap_or("fail")
+        ));
+    }
+    if dkim.as_deref() == Some("fail") {
+        hard_warn = true;
+        warnings.push("DKIM signature verification failed".to_string());
+    }
+    if dmarc.as_deref() == Some("fail") {
+        hard_warn = true;
+        warnings.push("DMARC alignment check failed".to_string());
+    }
+    if display_name_spoof {
+        hard_warn = true;
+        warnings.push("Sender display name contains a different email domain".to_string());
+    }
+    if reply_to_mismatch {
+        warnings.push(format!(
+            "Reply-To domain ({}) differs from sender domain ({})",
+            reply_to_dom.as_deref().unwrap_or("unknown"),
+            from_dom.as_deref().unwrap_or("unknown")
+        ));
+    }
+    if return_path_mismatch {
+        warnings.push(format!(
+            "Return-Path ({}) differs from sender domain without DKIM/DMARC verification",
+            return_path_dom.as_deref().unwrap_or("unknown")
+        ));
+    }
+
+    let has_any_signal = spf.is_some() || dkim.is_some() || dmarc.is_some() || !warnings.is_empty();
+    if !has_any_signal {
+        return None;
+    }
+
+    let status = if hard_warn {
+        "warning"
+    } else if !warnings.is_empty() {
+        "caution"
+    } else if dmarc_pass || (spf_pass && dkim_pass) {
+        "verified"
+    } else {
+        "unknown"
+    };
+
+    let summary = match status {
+        "verified" => {
+            if let Some(dom) = dkim_domain.as_deref() {
+                format!("Authenticated sender ({dom})")
+            } else {
+                "Authenticated sender (SPF/DKIM/DMARC passed)".to_string()
+            }
+        }
+        "warning" => warnings.join(" · "),
+        "caution" => warnings.join(" · "),
+        _ => "Sender authentication unverified".to_string(),
+    };
+
+    Some(SenderTrust {
+        status: status.to_string(),
+        spf,
+        dkim,
+        dmarc,
+        dkim_domain,
+        reply_to_mismatch,
+        return_path_mismatch,
+        display_name_spoof,
+        warnings,
+        summary,
+    })
+}
+
 /// Enqueue a user-approved RFC 3798 Message Disposition Notification (read receipt).
 pub fn send_read_receipt(
     conn: &rusqlite::Connection,
@@ -2016,9 +2306,24 @@ pub fn preview_attachment(
     }
 
     if let Some(extract_kind) = lm_extract::Kind::of(&mime, Some(&filename)) {
-        if extract_kind == lm_extract::Kind::Pdf {
+        if matches!(
+            extract_kind,
+            lm_extract::Kind::Pdf | lm_extract::Kind::Docx | lm_extract::Kind::Odt
+        ) {
+            let label = match extract_kind {
+                lm_extract::Kind::Pdf => "PDF",
+                lm_extract::Kind::Docx => "DOCX",
+                lm_extract::Kind::Odt => "ODT",
+                _ => "document",
+            };
+            let kind_str = match extract_kind {
+                lm_extract::Kind::Pdf => "pdf",
+                lm_extract::Kind::Docx => "docx",
+                lm_extract::Kind::Odt => "odt",
+                _ => "text",
+            };
             let text = lm_extract::extract(extract_kind, &bytes)
-                .map_err(|e| format!("could not extract PDF text: {e}"))?;
+                .map_err(|e| format!("could not extract {label} text: {e}"))?;
             let mut clipped = text;
             if clipped.len() > MAX_PREVIEW_TEXT_BYTES {
                 let mut end = MAX_PREVIEW_TEXT_BYTES;
@@ -2029,7 +2334,7 @@ pub fn preview_attachment(
                 clipped.push_str("\n\n[… truncated at 256 KiB …]");
             }
             return Ok(AttachmentPreviewDto {
-                kind: "pdf".to_string(),
+                kind: kind_str.to_string(),
                 filename,
                 mime_type: mime,
                 size_bytes,
@@ -2886,5 +3191,37 @@ Please confirm.\r\n";
         // Disallowed scheme -> rejected
         let bad_scheme = b"From: bot@firm.example\r\nX-Amalgative-Kind: huddle\r\nX-Amalgative-Server: https://collab.firm.example\r\nX-Amalgative-Open-Uri: javascript://alert(1)?server=https%3A%2F%2Fcollab.firm.example\r\n\r\nBad";
         assert!(extract_amalgative_banner(bad_scheme, &trusted).is_none());
+    }
+
+    #[test]
+    fn extract_sender_trust_handles_verified_failed_spoof_and_esp_cases() {
+        let verified = b"Authentication-Results: mx.google.com;\r\n dkim=pass header.i=@github.com header.d=github.com;\r\n spf=pass (google.com: domain of noreply@github.com);\r\n dmarc=pass (p=REJECT)\r\nFrom: GitHub <noreply@github.com>\r\nReturn-Path: <bounce@sg.sendgrid.net>\r\n\r\nHi";
+        let t1 = extract_sender_trust(verified).expect("verified trust");
+        assert_eq!(t1.status, "verified");
+        assert_eq!(t1.spf.as_deref(), Some("pass"));
+        assert_eq!(t1.dkim.as_deref(), Some("pass"));
+        assert_eq!(t1.dmarc.as_deref(), Some("pass"));
+        assert_eq!(t1.dkim_domain.as_deref(), Some("github.com"));
+        // ESP bounce Return-Path should NOT trigger false alarm when DKIM/DMARC pass
+        assert!(!t1.return_path_mismatch);
+        assert!(t1.warnings.is_empty());
+
+        let failed = b"Authentication-Results: mx.example.org; spf=fail; dkim=fail; dmarc=fail\r\nFrom: Alerts <alerts@bank.example>\r\n\r\nUrgent";
+        let t2 = extract_sender_trust(failed).expect("failed trust");
+        assert_eq!(t2.status, "warning");
+        assert!(t2.warnings.len() >= 3);
+
+        let spoof = b"Authentication-Results: mx.example.org; spf=pass; dkim=pass header.d=evil.xyz\r\nFrom: \"billing@paypal.com\" <scam@evil.xyz>\r\n\r\nVerify";
+        let t3 = extract_sender_trust(spoof).expect("spoof trust");
+        assert_eq!(t3.status, "warning");
+        assert!(t3.display_name_spoof);
+
+        let reply_mismatch = b"Authentication-Results: mx.example.org; spf=pass; dkim=pass header.d=vendor.com; dmarc=pass\r\nFrom: Billing <invoices@vendor.com>\r\nReply-To: pay@other-domain.net\r\n\r\nInvoice";
+        let t4 = extract_sender_trust(reply_mismatch).expect("reply mismatch");
+        assert_eq!(t4.status, "caution");
+        assert!(t4.reply_to_mismatch);
+
+        let plain = b"From: alice@example.com\r\nSubject: Local note\r\n\r\nHello";
+        assert!(extract_sender_trust(plain).is_none());
     }
 }

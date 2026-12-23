@@ -378,14 +378,8 @@ jobs:
           retention-days: 14
 
   build-macos:
-    name: Build macOS (${{ matrix.arch }})
+    name: Build macOS (aarch64 + x64)
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { target: aarch64-apple-darwin, arch: aarch64 }
-          - { target: x86_64-apple-darwin,  arch: x64 }
     steps:
       - uses: actions/checkout@v4
 
@@ -395,13 +389,15 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: cargo-macos-${{ matrix.arch }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: cargo-macos-${{ matrix.arch }}-
+          key: cargo-macos-all-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-macos-all-
+            cargo-macos-aarch64-
 
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.90.0"
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -417,31 +413,54 @@ jobs:
           npm run build
 
       - name: Run workspace tests (macOS native)
-        if: matrix.arch == 'aarch64'
         run: cargo test --workspace --locked
 
-      - name: Build macOS .dmg
+      - name: Build macOS .dmg (aarch64)
         working-directory: crates/lm-app
         env:
           LM_MAIL_OAUTH_CLIENT_ID_GOOGLE: ${{ secrets.LM_MAIL_OAUTH_CLIENT_ID_GOOGLE }}
           LM_MAIL_OAUTH_CLIENT_ID_MICROSOFT: ${{ secrets.LM_MAIL_OAUTH_CLIENT_ID_MICROSOFT }}
         run: |
           unset APPLE_SIGNING_IDENTITY
-          npx --yes @tauri-apps/cli@2 build --target "${{ matrix.target }}" --bundles dmg
+          npx --yes @tauri-apps/cli@2 build --target aarch64-apple-darwin --bundles dmg
 
-      - name: Stage macOS artifact
+      - name: Stage macOS artifact (aarch64)
         run: |
           VER=$(node -p "require('./crates/lm-app/tauri.conf.json').version")
-          mkdir -p dist
-          DMG=$(find target crates/lm-app/target -type f -name '*.dmg' 2>/dev/null | head -n 1)
+          mkdir -p dist/macos-aarch64
+          DMG=$(find target/aarch64-apple-darwin crates/lm-app/target/aarch64-apple-darwin -type f -name '*.dmg' 2>/dev/null | head -n 1)
           test -n "$DMG"
-          cp "$DMG" "dist/Amalgative-Mail-${VER}-macos-${{ matrix.arch }}.dmg"
-          ls -lh "dist/Amalgative-Mail-${VER}-macos-${{ matrix.arch }}.dmg"
+          cp "$DMG" "dist/macos-aarch64/Amalgative-Mail-${VER}-macos-aarch64.dmg"
+          ls -lh "dist/macos-aarch64/Amalgative-Mail-${VER}-macos-aarch64.dmg"
+
+      - name: Build macOS .dmg (x64)
+        working-directory: crates/lm-app
+        env:
+          LM_MAIL_OAUTH_CLIENT_ID_GOOGLE: ${{ secrets.LM_MAIL_OAUTH_CLIENT_ID_GOOGLE }}
+          LM_MAIL_OAUTH_CLIENT_ID_MICROSOFT: ${{ secrets.LM_MAIL_OAUTH_CLIENT_ID_MICROSOFT }}
+        run: |
+          unset APPLE_SIGNING_IDENTITY
+          npx --yes @tauri-apps/cli@2 build --target x86_64-apple-darwin --bundles dmg
+
+      - name: Stage macOS artifact (x64)
+        run: |
+          VER=$(node -p "require('./crates/lm-app/tauri.conf.json').version")
+          mkdir -p dist/macos-x64
+          DMG=$(find target/x86_64-apple-darwin crates/lm-app/target/x86_64-apple-darwin -type f -name '*.dmg' 2>/dev/null | head -n 1)
+          test -n "$DMG"
+          cp "$DMG" "dist/macos-x64/Amalgative-Mail-${VER}-macos-x64.dmg"
+          ls -lh "dist/macos-x64/Amalgative-Mail-${VER}-macos-x64.dmg"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: macos-${{ matrix.arch }}
-          path: dist/*.dmg
+          name: macos-aarch64
+          path: dist/macos-aarch64/*.dmg
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-x64
+          path: dist/macos-x64/*.dmg
           retention-days: 14
 
   build-windows:

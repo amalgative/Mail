@@ -81,6 +81,25 @@ pub struct GraphCreateContactRequest {
     pub organization: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct GraphUpdateContactRequest {
+    pub display_name: String,
+    pub given_name: Option<String>,
+    pub family_name: Option<String>,
+    pub organization: Option<String>,
+    pub title: Option<String>,
+    pub emails: Vec<String>,
+    pub phones: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct GraphFolderDeltaResult {
+    pub messages: Vec<Value>,
+    pub deleted_ids: Vec<String>,
+    pub next_delta_link: Option<String>,
+    pub reset_needed: bool,
+}
+
 fn build_graph_http() -> Result<HttpClient, String> {
     let policy = EgressPolicy::new(EgressMode::Configured)
         .with(GRAPH_HOST, HostKind::Service)
@@ -256,6 +275,213 @@ pub fn fetch_graph_folder_messages(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default())
+}
+
+const MAX_GRAPH_DELTA_PAGES: usize = 4;
+
+pub fn is_valid_graph_url(url: &str) -> bool {
+    url.starts_with("https://graph.microsoft.com/")
+}
+
+pub fn graph_delta_kv_key(account_id: i64, folder_id: &str) -> String {
+    format!("graph_delta:{account_id}:{folder_id}")
+}
+
+pub fn load_graph_delta_links(
+    conn: &Connection,
+    account_id: i64,
+) -> std::collections::HashMap<String, String> {
+    let prefix = format!("graph_delta:{account_id}:");
+    let like = format!("{prefix}%");
+    let mut map = std::collections::HashMap::new();
+    let Ok(mut stmt) = conn.prepare("SELECT key, value FROM app_kv WHERE key LIKE ?1") else {
+        return map;
+    };
+    if let Ok(rows) = stmt.query_map([like], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    }) {
+        for (k, v) in rows.flatten() {
+            if let Some(fid) = k.strip_prefix(&prefix) {
+                if !fid.is_empty() && is_valid_graph_url(&v) {
+                    map.insert(fid.to_owned(), v);
+                }
+            }
+        }
+    }
+    map
+}
+
+pub fn save_graph_delta_link(
+    conn: &Connection,
+    account_id: i64,
+    folder_id: &str,
+    link: &str,
+    now_utc: i64,
+) -> Result<(), String> {
+    if !is_valid_graph_url(link) {
+        return Err("invalid Microsoft Graph delta link".into());
+    }
+    let key = graph_delta_kv_key(account_id, folder_id);
+    conn.execute(
+        "INSERT INTO app_kv (key, value, updated_at)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        params![key, link, now_utc],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn clear_graph_delta_link(
+    conn: &Connection,
+    account_id: i64,
+    folder_id: &str,
+) -> Result<(), String> {
+    let key = graph_delta_kv_key(account_id, folder_id);
+    conn.execute("DELETE FROM app_kv WHERE key = ?1", [key])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Split a Graph delta response page into `(upserts, removed_ids, next_link, delta_link)`.
+pub fn parse_graph_delta_page(
+    parsed: &Value,
+) -> (Vec<Value>, Vec<String>, Option<String>, Option<String>) {
+    let mut upserts = Vec::new();
+    let mut removed = Vec::new();
+    if let Some(arr) = parsed.get("value").and_then(Value::as_array) {
+        for item in arr {
+            if item.get("@removed").is_some() {
+                if let Some(gid) = item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    removed.push(gid.to_owned());
+                }
+            } else {
+                upserts.push(item.clone());
+            }
+        }
+    }
+    let next_link = parsed
+        .get("@odata.nextLink")
+        .and_then(Value::as_str)
+        .filter(|u| is_valid_graph_url(u))
+        .map(ToOwned::to_owned);
+    let delta_link = parsed
+        .get("@odata.deltaLink")
+        .and_then(Value::as_str)
+        .filter(|u| is_valid_graph_url(u))
+        .map(ToOwned::to_owned);
+    (upserts, removed, next_link, delta_link)
+}
+
+pub fn fetch_graph_folder_delta(
+    http: &HttpClient,
+    access_token: &str,
+    folder_id: &str,
+    saved_delta_link: Option<&str>,
+) -> Result<GraphFolderDeltaResult, String> {
+    let auth = format!("Bearer {access_token}");
+    let base_url = format!(
+        "{GRAPH_BASE}/me/mailFolders/{folder_id}/messages/delta?$top=50&$select=id,internetMessageId,subject,bodyPreview,body,from,toRecipients,ccRecipients,receivedDateTime,sentDateTime,isRead,isDraft,flag,hasAttachments"
+    );
+    let using_saved = saved_delta_link.is_some_and(is_valid_graph_url);
+    let mut current_url = if let Some(saved) = saved_delta_link.filter(|u| is_valid_graph_url(u)) {
+        saved.to_owned()
+    } else {
+        base_url.clone()
+    };
+
+    let mut out = GraphFolderDeltaResult::default();
+    let mut retried_after_410 = false;
+
+    for _page in 0..MAX_GRAPH_DELTA_PAGES {
+        let resp = http
+            .get_json(&current_url, &[("Authorization", auth.as_str())])
+            .map_err(|e| format!("Microsoft Graph delta request failed: {e}"))?;
+        if resp.status == 410 && using_saved && !retried_after_410 {
+            out.reset_needed = true;
+            retried_after_410 = true;
+            current_url = base_url.clone();
+            continue;
+        }
+        if resp.status >= 400 {
+            return Err(format!(
+                "Microsoft Graph delta error (HTTP {}): {}",
+                resp.status,
+                resp.body.chars().take(240).collect::<String>()
+            ));
+        }
+        let parsed: Value = serde_json::from_str(&resp.body)
+            .map_err(|e| format!("invalid Graph delta JSON: {e}"))?;
+        let (upserts, removed, next_link, delta_link) = parse_graph_delta_page(&parsed);
+        out.messages.extend(upserts);
+        out.deleted_ids.extend(removed);
+        if let Some(dl) = delta_link {
+            out.next_delta_link = Some(dl);
+            break;
+        }
+        if let Some(nl) = next_link {
+            current_url = nl;
+        } else {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+pub fn apply_graph_removed_messages(
+    conn: &Connection,
+    account_id: i64,
+    folder_id: &str,
+    removed_ids: &[String],
+) -> Result<usize, String> {
+    if removed_ids.is_empty() {
+        return Ok(0);
+    }
+    let path = format!("graph:{folder_id}");
+    let Some(mailbox_id): Option<i64> = conn
+        .query_row(
+            "SELECT id FROM mailboxes WHERE account_id = ?1 AND path = ?2",
+            params![account_id, path],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+    else {
+        return Ok(0);
+    };
+    let mut removed_count = 0usize;
+    for gid in removed_ids {
+        let mid: Option<i64> = conn
+            .query_row(
+                "SELECT message_id FROM message_remote_ids WHERE mailbox_id = ?1 AND remote_id = ?2 LIMIT 1",
+                params![mailbox_id, gid],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if let Some(message_id) = mid {
+            let _ = conn.execute(
+                "DELETE FROM message_remote_ids WHERE mailbox_id = ?1 AND remote_id = ?2",
+                params![mailbox_id, gid],
+            );
+            let remaining: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM message_remote_ids WHERE message_id = ?1",
+                    [message_id],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            if remaining == 0 {
+                let _ = conn.execute("DELETE FROM messages WHERE id = ?1", [message_id]);
+            }
+            removed_count += 1;
+        }
+    }
+    Ok(removed_count)
 }
 
 fn recipients_to_json(val: Option<&Value>) -> Option<String> {
@@ -1230,6 +1456,146 @@ pub fn create_graph_contact_blocking(
     Ok(gid)
 }
 
+/// Build the JSON payload for `PATCH /v1.0/me/contacts/{id}` from local contact fields.
+pub fn build_graph_contact_payload(req: &GraphUpdateContactRequest) -> Value {
+    let mut obj = serde_json::Map::new();
+    obj.insert("displayName".into(), json!(req.display_name));
+    obj.insert(
+        "givenName".into(),
+        req.given_name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| json!(s))
+            .unwrap_or(Value::Null),
+    );
+    obj.insert(
+        "surname".into(),
+        req.family_name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| json!(s))
+            .unwrap_or(Value::Null),
+    );
+    obj.insert(
+        "companyName".into(),
+        req.organization
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| json!(s))
+            .unwrap_or(Value::Null),
+    );
+    obj.insert(
+        "jobTitle".into(),
+        req.title
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| json!(s))
+            .unwrap_or(Value::Null),
+    );
+    let email_arr: Vec<Value> = req
+        .emails
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|addr| json!({ "address": addr, "name": req.display_name }))
+        .collect();
+    obj.insert("emailAddresses".into(), Value::Array(email_arr));
+    let clean_phones: Vec<&str> = req
+        .phones
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if let Some((first, rest)) = clean_phones.split_first() {
+        obj.insert("mobilePhone".into(), json!(*first));
+        obj.insert(
+            "businessPhones".into(),
+            Value::Array(rest.iter().map(|p| json!(*p)).collect()),
+        );
+    } else {
+        obj.insert("mobilePhone".into(), Value::Null);
+        obj.insert("businessPhones".into(), Value::Array(Vec::new()));
+    }
+    Value::Object(obj)
+}
+
+/// Resolve `(account_id, graph_contact_id)` for a contact stored in a Microsoft Graph address book.
+pub fn graph_contact_meta(conn: &Connection, contact_id: i64) -> Option<(i64, String)> {
+    let (uid, ab_url): (String, Option<String>) = conn
+        .query_row(
+            "SELECT c.uid, ab.url
+             FROM contacts c
+             JOIN address_books ab ON ab.id = c.address_book_id
+             WHERE c.id = ?1",
+            [contact_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok()?;
+    let gid = uid.strip_prefix("msgraph:")?.trim();
+    if gid.is_empty() {
+        return None;
+    }
+    let url = ab_url?;
+    let acct_str = url.strip_prefix("https://graph.microsoft.com/v1.0/me/contacts#acct=")?;
+    let account_id: i64 = acct_str.trim().parse().ok()?;
+    Some((account_id, gid.to_owned()))
+}
+
+/// Update an existing contact in Exchange Online via Microsoft Graph (`PATCH /v1.0/me/contacts/{id}`).
+pub fn update_graph_contact_blocking(
+    writer: &lm_store::Writer,
+    account_id: i64,
+    graph_contact_id: &str,
+    req: &GraphUpdateContactRequest,
+    now_utc: i64,
+) -> Result<(), String> {
+    let (_email, access_token) = load_graph_access_token(writer, account_id, now_utc)?;
+    let http = build_graph_http()?;
+    let auth = format!("Bearer {access_token}");
+    let payload = build_graph_contact_payload(req).to_string();
+    let resp = http
+        .patch_json(
+            &format!("{GRAPH_BASE}/me/contacts/{graph_contact_id}"),
+            &[("Authorization", auth.as_str())],
+            &payload,
+        )
+        .map_err(|e| format!("Microsoft Graph update contact failed: {e}"))?;
+    if resp.status >= 400 {
+        return Err(format!(
+            "Microsoft Graph update contact error (HTTP {}): {}",
+            resp.status,
+            resp.body.chars().take(240).collect::<String>()
+        ));
+    }
+    Ok(())
+}
+
+/// Delete a contact in Exchange Online via Microsoft Graph (`DELETE /v1.0/me/contacts/{id}`).
+pub fn delete_graph_contact_blocking(
+    writer: &lm_store::Writer,
+    account_id: i64,
+    graph_contact_id: &str,
+    now_utc: i64,
+) -> Result<(), String> {
+    let (_email, access_token) = load_graph_access_token(writer, account_id, now_utc)?;
+    let http = build_graph_http()?;
+    let auth = format!("Bearer {access_token}");
+    let resp = http
+        .delete_json(
+            &format!("{GRAPH_BASE}/me/contacts/{graph_contact_id}"),
+            &[("Authorization", auth.as_str())],
+        )
+        .map_err(|e| format!("Microsoft Graph delete contact failed: {e}"))?;
+    if resp.status >= 400 && resp.status != 404 {
+        return Err(format!(
+            "Microsoft Graph delete contact error (HTTP {}): {}",
+            resp.status,
+            resp.body.chars().take(240).collect::<String>()
+        ));
+    }
+    Ok(())
+}
+
 const MAX_GRAPH_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
 const MAX_GRAPH_ATTACH_FETCH_PER_FOLDER: usize = 15;
 
@@ -1408,7 +1774,20 @@ pub fn sync_account_blocking(
     let (email, access_token) = load_graph_access_token(writer, account_id, now_utc)?;
     let http = build_graph_http()?;
 
-    let mut folder_batches: Vec<(String, String, Vec<Value>)> = Vec::new();
+    let saved_delta_links = writer
+        .write_blocking(move |conn| Ok(load_graph_delta_links(conn, account_id)))
+        .map_err(|e| e.to_string())?;
+
+    struct GraphFolderBatch {
+        fid: String,
+        name: String,
+        messages: Vec<Value>,
+        deleted_ids: Vec<String>,
+        next_delta_link: Option<String>,
+        reset_needed: bool,
+    }
+
+    let mut folder_batches: Vec<GraphFolderBatch> = Vec::new();
     let mut inbox_checked = false;
     let mut inbox_messages_seen = 0usize;
     if let Ok(folders) = fetch_graph_mail_folders(&http, &access_token) {
@@ -1426,11 +1805,28 @@ pub fn sync_account_blocking(
                 .and_then(Value::as_str)
                 .unwrap_or("Folder")
                 .to_owned();
-            let msgs = fetch_graph_folder_messages(&http, &access_token, fid).unwrap_or_default();
+            let saved_link = saved_delta_links.get(fid).map(String::as_str);
+            let delta = match fetch_graph_folder_delta(&http, &access_token, fid, saved_link) {
+                Ok(d) => d,
+                Err(_) => GraphFolderDeltaResult {
+                    messages: fetch_graph_folder_messages(&http, &access_token, fid)
+                        .unwrap_or_default(),
+                    deleted_ids: Vec::new(),
+                    next_delta_link: None,
+                    reset_needed: false,
+                },
+            };
             if map_graph_folder_role(&name) == Some("inbox") {
-                inbox_messages_seen = msgs.len();
+                inbox_messages_seen = delta.messages.len();
             }
-            folder_batches.push((fid.to_owned(), name, msgs));
+            folder_batches.push(GraphFolderBatch {
+                fid: fid.to_owned(),
+                name,
+                messages: delta.messages,
+                deleted_ids: delta.deleted_ids,
+                next_delta_link: delta.next_delta_link,
+                reset_needed: delta.reset_needed,
+            });
         }
     }
 
@@ -1439,9 +1835,9 @@ pub fn sync_account_blocking(
 
     // Collect candidate messages needing attachment download (no `att:%` rows yet).
     let mut attach_candidates: Vec<(String, String)> = Vec::new();
-    for (fid, _name, msgs) in &folder_batches {
+    for fb in &folder_batches {
         let mut count = 0usize;
-        for msg in msgs {
+        for msg in &fb.messages {
             if count >= MAX_GRAPH_ATTACH_FETCH_PER_FOLDER {
                 break;
             }
@@ -1459,7 +1855,7 @@ pub fn sync_account_blocking(
             else {
                 continue;
             };
-            attach_candidates.push((fid.clone(), gid.to_owned()));
+            attach_candidates.push((fb.fid.clone(), gid.to_owned()));
             count += 1;
         }
     }
@@ -1478,17 +1874,24 @@ pub fn sync_account_blocking(
             let res = (|| -> Result<GraphSyncBatch, String> {
                 let folders_synced = folder_batches.len();
                 let mut messages_synced = 0usize;
-                for (fid, name, msgs) in folder_batches {
+                for fb in folder_batches {
                     let (_mb_id, n) = upsert_graph_mail(
                         conn,
                         &blobs_clone,
                         account_id,
-                        &fid,
-                        &name,
-                        &msgs,
+                        &fb.fid,
+                        &fb.name,
+                        &fb.messages,
                         now_utc,
                     )?;
                     messages_synced += n;
+                    let _ =
+                        apply_graph_removed_messages(conn, account_id, &fb.fid, &fb.deleted_ids);
+                    if let Some(dl) = fb.next_delta_link.as_deref() {
+                        let _ = save_graph_delta_link(conn, account_id, &fb.fid, dl, now_utc);
+                    } else if fb.reset_needed {
+                        let _ = clear_graph_delta_link(conn, account_id, &fb.fid);
+                    }
                 }
                 let mut need_attach: Vec<(i64, String)> = Vec::new();
                 for (_fid, gid) in attach_candidates {
@@ -1823,5 +2226,122 @@ mod tests {
             graph_dest_folder_id(conn, trash_id).as_deref(),
             Some("deleteditems")
         );
+    }
+
+    #[test]
+    fn builds_graph_contact_update_payload_and_resolves_meta() {
+        let payload = build_graph_contact_payload(&GraphUpdateContactRequest {
+            display_name: "Ada Lovelace".into(),
+            given_name: Some("Ada".into()),
+            family_name: Some("Lovelace".into()),
+            organization: Some("Analytical Co".into()),
+            title: Some("Chief Architect".into()),
+            emails: vec!["ada@analytical.test".into()],
+            phones: vec!["+1-555-0100".into(), "+1-555-0199".into()],
+        });
+        assert_eq!(payload["displayName"], "Ada Lovelace");
+        assert_eq!(payload["surname"], "Lovelace");
+        assert_eq!(payload["companyName"], "Analytical Co");
+        assert_eq!(payload["jobTitle"], "Chief Architect");
+        assert_eq!(
+            payload["emailAddresses"][0]["address"],
+            "ada@analytical.test"
+        );
+        assert_eq!(payload["mobilePhone"], "+1-555-0100");
+        assert_eq!(payload["businessPhones"][0], "+1-555-0199");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = lm_store::Store::open(dir.path().join("s.db")).expect("store");
+        let conn = store.conn();
+        conn.execute(
+            "INSERT INTO accounts (uuid, display_name, email, kind, protocol_config, secret_handle, sync_policy, state, created_at, updated_at)
+             VALUES ('u-gc-1', 'Work', 'me@corp.test', 'imap', '{}', 'h1', '{}', '{}', 1000, 1000)",
+            [],
+        )
+        .expect("acct");
+        let acct = conn.last_insert_rowid();
+        upsert_graph_contacts(
+            conn,
+            acct,
+            "me@corp.test",
+            vec![json!({
+                "id": "g-contact-99",
+                "displayName": "Ada Lovelace",
+                "emailAddresses": [{ "address": "ada@analytical.test" }]
+            })],
+        )
+        .expect("upsert contact");
+        let cid: i64 = conn
+            .query_row("SELECT id FROM contacts LIMIT 1", [], |r| r.get(0))
+            .expect("cid");
+        assert_eq!(
+            graph_contact_meta(conn, cid),
+            Some((acct, "g-contact-99".to_string()))
+        );
+    }
+
+    #[test]
+    fn parses_graph_delta_page_and_persists_delta_links_and_removals() {
+        let page = json!({
+            "value": [
+                { "id": "m-1", "subject": "New" },
+                { "id": "m-2", "@removed": { "reason": "deleted" } }
+            ],
+            "@odata.deltaLink": "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta?$deltatoken=abc123"
+        });
+        let (upserts, removed, next_link, delta_link) = parse_graph_delta_page(&page);
+        assert_eq!(upserts.len(), 1);
+        assert_eq!(removed, vec!["m-2".to_string()]);
+        assert!(next_link.is_none());
+        assert_eq!(
+            delta_link.as_deref(),
+            Some("https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta?$deltatoken=abc123")
+        );
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = lm_store::Store::open(dir.path().join("s.db")).expect("store");
+        let blobs = Blobs::open(dir.path().join("blobs")).expect("blobs");
+        let conn = store.conn();
+        conn.execute(
+            "INSERT INTO accounts (uuid, display_name, email, kind, protocol_config, secret_handle, sync_policy, state, created_at, updated_at)
+             VALUES ('u-dl-1', 'Work', 'me@corp.test', 'imap', '{}', 'h1', '{}', '{}', 1000, 1000)",
+            [],
+        )
+        .expect("acct");
+        let acct = conn.last_insert_rowid();
+        let dl = delta_link.unwrap();
+        save_graph_delta_link(conn, acct, "inbox-id", &dl, 1000).expect("save delta");
+        let loaded = load_graph_delta_links(conn, acct);
+        assert_eq!(
+            loaded.get("inbox-id").map(String::as_str),
+            Some(dl.as_str())
+        );
+
+        upsert_graph_mail(
+            conn,
+            &blobs,
+            acct,
+            "inbox-id",
+            "Inbox",
+            &[json!({
+                "id": "m-2",
+                "subject": "To Remove",
+                "bodyPreview": "bye",
+                "body": { "contentType": "text", "content": "bye" },
+                "from": { "emailAddress": { "address": "a@corp.test" } }
+            })],
+            1000,
+        )
+        .expect("upsert");
+        let removed_n = apply_graph_removed_messages(conn, acct, "inbox-id", &["m-2".to_string()])
+            .expect("apply removed");
+        assert_eq!(removed_n, 1);
+        let remaining: i64 = conn
+            .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))
+            .expect("count");
+        assert_eq!(remaining, 0);
+
+        clear_graph_delta_link(conn, acct, "inbox-id").expect("clear delta");
+        assert!(load_graph_delta_links(conn, acct).is_empty());
     }
 }
