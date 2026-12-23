@@ -19,6 +19,7 @@ export type ContextMessageAction =
   | "reply"
   | "replyAll"
   | "forward"
+  | "forwardAsAttachment"
   | "toggleRead"
   | "toggleFlag"
   | "archive"
@@ -475,6 +476,7 @@ export function MessageList(p: Props) {
               ["reply", "Reply"],
               ["replyAll", "Reply All"],
               ["forward", "Forward"],
+              ["forwardAsAttachment", "Forward as Attachment (.eml)"],
             ] as const
           ).map(([act, label]) => (
             <button

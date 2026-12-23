@@ -881,6 +881,18 @@ export function Compose() {
             bodyRef.current.innerText = parsed.body;
           }
         }
+        const preEml = localStorage.getItem("lm-mail:compose-eml-forward");
+        if (preEml) {
+          localStorage.removeItem("lm-mail:compose-eml-forward");
+          const parsed = JSON.parse(preEml) as {
+            subject?: string;
+            attachment?: AttachedFile;
+          };
+          if (typeof parsed.subject === "string" && parsed.subject) setSubject(parsed.subject);
+          if (parsed.attachment && parsed.attachment.filename && parsed.attachment.dataBase64) {
+            setAttachments((prev) => [...prev, parsed.attachment!]);
+          }
+        }
         const preTo = localStorage.getItem("lm-mail:compose-to");
         if (preTo) {
           localStorage.removeItem("lm-mail:compose-to");

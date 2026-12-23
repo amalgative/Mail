@@ -19,6 +19,7 @@ import {
   getNotificationsPref,
   getAutoCheckUpdatesPref,
   getAutoDownloadUpdatesPref,
+  getQuietHoursPref,
   getShowAvatarsPref,
   getSkippedUpdateVersionPref,
   getUndoHoldSecs,
@@ -32,8 +33,10 @@ import {
   setComposeDefaultsPref,
   setCryptoPrefs,
   setDateGroupsPref,
+  setQuietHoursPref,
   setShowAvatarsPref,
   setSkippedUpdateVersionPref,
+  type QuietHoursPref,
   type CryptoPrefs,
   type EmailTemplate,
   type NamedSignature,
@@ -86,13 +89,17 @@ import {
   syncCarddavSource,
   deleteDavSource,
   changeLocalVaultPassphrase,
+  compactStorageDb,
   getLocalVaultStatus,
   getMicrosoftGraphAutoReplies,
   getOAuthProviderConfig,
+  getStorageBreakdown,
   lockLocalVault,
   setMicrosoftGraphAutoReplies,
+  sweepOrphanBlobs,
   unlockLocalVault,
   type GraphAutoRepliesDto,
+  type StorageBreakdownDto,
   type VaultStatusDto,
   listDavSources,
   loadCryptoStatus,
@@ -139,6 +146,7 @@ interface Props {
   readonly onSettingsRestored?: () => void;
   readonly onShowAvatarsChange?: (on: boolean) => void;
   readonly onDateGroupsChange?: (on: boolean) => void;
+  readonly onQuietHoursChange?: (pref: QuietHoursPref) => void;
   readonly onAmalgativeConnectionChanged?: (connected: boolean) => void;
 }
 
@@ -198,6 +206,7 @@ export function Settings({
   onSettingsRestored,
   onShowAvatarsChange,
   onDateGroupsChange,
+  onQuietHoursChange,
   onAmalgativeConnectionChanged,
 }: Props) {
   const [oauthCfg, setOauthCfg] = useState<OAuthProviderConfigDto | null>(null);
@@ -311,6 +320,10 @@ export function Settings({
   const [skippedVersion, setSkippedVersion] = useState<string>(() => getSkippedUpdateVersionPref());
   const [showAvatars, setShowAvatars] = useState<boolean>(() => getShowAvatarsPref());
   const [showDateGroups, setShowDateGroups] = useState<boolean>(() => getDateGroupsPref());
+  const [quietHours, setQuietHours] = useState<QuietHoursPref>(() => getQuietHoursPref());
+  const [storageInfo, setStorageInfo] = useState<StorageBreakdownDto | null>(null);
+  const [storageBusy, setStorageBusy] = useState(false);
+  const [storageNote, setStorageNote] = useState("");
   const [composeDef, setComposeDef] = useState(() => getComposeDefaultsPref());
   const [oofAcctId, setOofAcctId] = useState<number>(() =>
     accounts && accounts.length > 0 ? Number(accounts[0]!.id) : 0,
@@ -357,6 +370,19 @@ export function Settings({
   const [desktopStatus, setDesktopStatus] = useState<DesktopIntegrationStatusDto | null>(null);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResultDto | null>(null);
   const [updateErr, setUpdateErr] = useState("");
+
+  useEffect(() => {
+    if (tab !== "data") return;
+    let alive = true;
+    void getStorageBreakdown()
+      .then((info) => {
+        if (alive) setStorageInfo(info);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [tab]);
 
   useEffect(() => {
     const first = accounts?.[0];
@@ -810,6 +836,72 @@ export function Settings({
                   />
                   <span>Group message list by date (Today, Yesterday, This Week…)</span>
                 </label>
+                <label className="prefs-check">
+                  <input
+                    type="checkbox"
+                    checked={quietHours.enabled}
+                    onChange={(e) => {
+                      const next = { ...quietHours, enabled: e.target.checked };
+                      setQuietHours(next);
+                      setQuietHoursPref(next);
+                      onQuietHoursChange?.(next);
+                    }}
+                  />
+                  <span>Enable Quiet Hours (Do Not Disturb)</span>
+                </label>
+                {quietHours.enabled && (
+                  <div className="prefs-quiet-row">
+                    <label>
+                      From{" "}
+                      <select
+                        value={quietHours.startHour}
+                        onChange={(e) => {
+                          const next = { ...quietHours, startHour: Number(e.target.value) };
+                          setQuietHours(next);
+                          setQuietHoursPref(next);
+                          onQuietHoursChange?.(next);
+                        }}
+                      >
+                        {Array.from({ length: 24 }, (_, h) => (
+                          <option key={h} value={h}>
+                            {String(h).padStart(2, "0")}:00
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      to{" "}
+                      <select
+                        value={quietHours.endHour}
+                        onChange={(e) => {
+                          const next = { ...quietHours, endHour: Number(e.target.value) };
+                          setQuietHours(next);
+                          setQuietHoursPref(next);
+                          onQuietHoursChange?.(next);
+                        }}
+                      >
+                        {Array.from({ length: 24 }, (_, h) => (
+                          <option key={h} value={h}>
+                            {String(h).padStart(2, "0")}:00
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="prefs-check">
+                      <input
+                        type="checkbox"
+                        checked={quietHours.allowVip}
+                        onChange={(e) => {
+                          const next = { ...quietHours, allowVip: e.target.checked };
+                          setQuietHours(next);
+                          setQuietHoursPref(next);
+                          onQuietHoursChange?.(next);
+                        }}
+                      />
+                      <span>Allow VIP senders</span>
+                    </label>
+                  </div>
+                )}
               </div>
 
               <label className="prefs-label" htmlFor="pref-mark-read">
@@ -2244,6 +2336,104 @@ export function Settings({
 
           {tab === "data" && (
             <>
+              <h3 className="prefs-subhead">Local Storage &amp; Maintenance</h3>
+              <div className="settings-stack storage-section">
+                {storageInfo ? (
+                  <>
+                    <div className="storage-grid">
+                      <div className="storage-card">
+                        <span className="storage-lbl">Total Disk Usage</span>
+                        <strong>{(storageInfo.totalBytes / (1024 * 1024)).toFixed(2)} MB</strong>
+                      </div>
+                      <div className="storage-card">
+                        <span className="storage-lbl">SQLite DB + WAL</span>
+                        <strong>
+                          {((storageInfo.dbBytes + storageInfo.walBytes) / (1024 * 1024)).toFixed(2)} MB
+                        </strong>
+                      </div>
+                      <div className="storage-card">
+                        <span className="storage-lbl">Blob Store ({storageInfo.blobFiles} files)</span>
+                        <strong>{(storageInfo.blobBytes / (1024 * 1024)).toFixed(2)} MB</strong>
+                      </div>
+                      <div className="storage-card">
+                        <span className="storage-lbl">Items</span>
+                        <strong>
+                          {storageInfo.messageCount} mail · {storageInfo.attachmentCount} att ·{" "}
+                          {storageInfo.eventCount} cal · {storageInfo.contactCount} ppl
+                        </strong>
+                      </div>
+                    </div>
+                    {storageInfo.accounts.length > 0 && (
+                      <div className="storage-accts">
+                        {storageInfo.accounts.map((a) => (
+                          <div key={a.accountId} className="prefs-list-row">
+                            <span>
+                              <strong>{a.displayName}</strong> ({a.email})
+                            </span>
+                            <span>
+                              {a.messageCount} msgs · {(a.attachmentBytes / (1024 * 1024)).toFixed(1)} MB
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <p className="prefs-note">Calculating local storage usage…</p>
+                )}
+                <div className="settings-inline-form">
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={storageBusy}
+                    onClick={() => {
+                      setStorageBusy(true);
+                      setStorageNote("");
+                      void compactStorageDb()
+                        .then((r) => {
+                          setStorageNote(r.detail);
+                          return getStorageBreakdown();
+                        })
+                        .then((info) => setStorageInfo(info))
+                        .catch((e) => setStorageNote(`Error: ${String(e)}`))
+                        .finally(() => setStorageBusy(false));
+                    }}
+                  >
+                    Compact Database (VACUUM)
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={storageBusy}
+                    onClick={() => {
+                      setStorageBusy(true);
+                      setStorageNote("");
+                      void sweepOrphanBlobs()
+                        .then((r) => {
+                          setStorageNote(r.detail);
+                          return getStorageBreakdown();
+                        })
+                        .then((info) => setStorageInfo(info))
+                        .catch((e) => setStorageNote(`Error: ${String(e)}`))
+                        .finally(() => setStorageBusy(false));
+                    }}
+                  >
+                    Sweep Orphan Blobs
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={storageBusy}
+                    onClick={() => {
+                      void getStorageBreakdown().then((info) => setStorageInfo(info));
+                    }}
+                  >
+                    Refresh
+                  </button>
+                </div>
+                {storageNote && <p className="prefs-note">{storageNote}</p>}
+              </div>
+
               <h3 className="prefs-subhead">{t("settings-import-export")}</h3>
               <div className="settings-stack">
                 <div className="settings-inline-form">

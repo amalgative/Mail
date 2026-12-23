@@ -2986,6 +2986,50 @@ async fn get_connection_doctor(
 }
 
 #[tauri::command]
+async fn get_storage_breakdown(
+    state: tauri::State<'_, StoreHandles>,
+) -> Result<diagnostics::StorageBreakdownDto, String> {
+    let token = tokio_util::sync::CancellationToken::new();
+    let db_path = store_path();
+    let blobs_root = state.blobs.root().to_path_buf();
+    state
+        .reader
+        .read(&token, move |conn| {
+            Ok(diagnostics::collect_storage_breakdown(
+                conn,
+                &db_path,
+                &blobs_root,
+            ))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn compact_storage_db(
+    state: tauri::State<'_, StoreHandles>,
+) -> Result<diagnostics::StorageMaintenanceResultDto, String> {
+    let db_path = store_path();
+    state
+        .writer
+        .write(move |conn| Ok(diagnostics::compact_storage_db(conn, &db_path)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn sweep_orphan_blobs(
+    state: tauri::State<'_, StoreHandles>,
+) -> Result<diagnostics::StorageMaintenanceResultDto, String> {
+    let blobs = state.blobs.clone();
+    state
+        .writer
+        .write(move |conn| Ok(diagnostics::sweep_orphan_blobs(conn, &blobs)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn retry_failed_operations(state: tauri::State<'_, StoreHandles>) -> Result<usize, String> {
     let now = unix_now();
     let reset = state
@@ -5491,6 +5535,22 @@ async fn export_message_eml(
 }
 
 #[tauri::command]
+async fn get_message_eml_attachment(
+    state: tauri::State<'_, StoreHandles>,
+    message_id: i64,
+) -> Result<body::EmlAttachmentDto, String> {
+    let token = tokio_util::sync::CancellationToken::new();
+    let blobs = state.blobs.clone();
+    state
+        .reader
+        .read(&token, move |conn| {
+            Ok(body::build_eml_attachment(conn, &blobs, message_id))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn apply_appimage_update(
     state: tauri::State<'_, StoreHandles>,
     version: String,
@@ -7107,6 +7167,10 @@ fn main() {
             get_microsoft_graph_auto_replies,
             set_microsoft_graph_auto_replies,
             set_window_title,
+            get_storage_breakdown,
+            compact_storage_db,
+            sweep_orphan_blobs,
+            get_message_eml_attachment,
             sync_caldav_source,
             sync_carddav_source,
             export_message_eml,

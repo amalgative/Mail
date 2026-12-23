@@ -251,6 +251,208 @@ pub fn retry_failed_operations(conn: &Connection, now: i64) -> Result<usize, Str
     .map_err(|e| e.to_string())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
+#[serde(rename_all = "camelCase")]
+pub struct AccountStorageDto {
+    pub account_id: i64,
+    pub display_name: String,
+    pub email: String,
+    pub message_count: i64,
+    pub attachment_bytes: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
+#[serde(rename_all = "camelCase")]
+pub struct StorageBreakdownDto {
+    pub db_bytes: u64,
+    pub wal_bytes: u64,
+    pub blob_bytes: u64,
+    pub blob_files: u64,
+    pub total_bytes: u64,
+    pub message_count: i64,
+    pub attachment_count: i64,
+    pub event_count: i64,
+    pub contact_count: i64,
+    pub accounts: Vec<AccountStorageDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
+#[serde(rename_all = "camelCase")]
+pub struct StorageMaintenanceResultDto {
+    pub action: String,
+    pub bytes_freed: u64,
+    pub blobs_removed: u64,
+    pub detail: String,
+}
+
+fn dir_usage(root: &std::path::Path) -> (u64, u64) {
+    let mut bytes = 0u64;
+    let mut files = 0u64;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_dir() {
+                stack.push(entry.path());
+            } else if ft.is_file() {
+                files += 1;
+                if let Ok(meta) = entry.metadata() {
+                    bytes = bytes.saturating_add(meta.len());
+                }
+            }
+        }
+    }
+    (bytes, files)
+}
+
+fn db_and_wal_bytes(db_path: &std::path::Path) -> (u64, u64) {
+    let db = std::fs::metadata(db_path).map(|m| m.len()).unwrap_or(0);
+    let mut wal_os = db_path.as_os_str().to_os_string();
+    wal_os.push("-wal");
+    let wal = std::fs::metadata(std::path::PathBuf::from(wal_os))
+        .map(|m| m.len())
+        .unwrap_or(0);
+    (db, wal)
+}
+
+pub fn collect_storage_breakdown(
+    conn: &Connection,
+    db_path: &std::path::Path,
+    blobs_root: &std::path::Path,
+) -> Result<StorageBreakdownDto, String> {
+    let (db_bytes, wal_bytes) = db_and_wal_bytes(db_path);
+    let (blob_bytes, blob_files) = dir_usage(blobs_root);
+    let message_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))
+        .unwrap_or(0);
+    let attachment_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM message_parts WHERE disposition = 'attachment' OR filename IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let event_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
+        .unwrap_or(0);
+    let contact_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM contacts", [], |r| r.get(0))
+        .unwrap_or(0);
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT a.id, a.display_name, a.email,
+                    (SELECT COUNT(*) FROM messages m WHERE m.account_id = a.id) AS msg_cnt,
+                    COALESCE((
+                        SELECT SUM(mp.size_bytes)
+                        FROM message_parts mp
+                        JOIN messages m ON m.id = mp.message_id
+                        WHERE m.account_id = a.id AND mp.blob_hash IS NOT NULL
+                    ), 0) AS att_bytes
+             FROM accounts a
+             ORDER BY a.id ASC",
+        )
+        .map_err(|e| e.to_string())?;
+    let accounts: Vec<AccountStorageDto> = stmt
+        .query_map([], |r| {
+            Ok(AccountStorageDto {
+                account_id: r.get(0)?,
+                display_name: r.get(1)?,
+                email: r.get(2)?,
+                message_count: r.get(3)?,
+                attachment_bytes: r.get(4)?,
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .collect();
+
+    Ok(StorageBreakdownDto {
+        db_bytes,
+        wal_bytes,
+        blob_bytes,
+        blob_files,
+        total_bytes: db_bytes
+            .saturating_add(wal_bytes)
+            .saturating_add(blob_bytes),
+        message_count,
+        attachment_count,
+        event_count,
+        contact_count,
+        accounts,
+    })
+}
+
+pub fn compact_storage_db(
+    conn: &Connection,
+    db_path: &std::path::Path,
+) -> Result<StorageMaintenanceResultDto, String> {
+    let (db_before, wal_before) = db_and_wal_bytes(db_path);
+    let before = db_before.saturating_add(wal_before);
+    let _ = conn.execute(
+        "INSERT INTO messages_fts(messages_fts) VALUES('optimize')",
+        [],
+    );
+    let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;");
+    let (db_after, wal_after) = db_and_wal_bytes(db_path);
+    let after = db_after.saturating_add(wal_after);
+    let freed = before.saturating_sub(after);
+    Ok(StorageMaintenanceResultDto {
+        action: "compact".into(),
+        bytes_freed: freed,
+        blobs_removed: 0,
+        detail: if freed > 0 {
+            format!(
+                "Compacted SQLite database & FTS index (reclaimed {} KB).",
+                freed / 1024
+            )
+        } else {
+            "Database & FTS5 index optimized (already compact).".into()
+        },
+    })
+}
+
+pub fn sweep_orphan_blobs(
+    conn: &Connection,
+    blobs: &lm_blob::Blobs,
+) -> Result<StorageMaintenanceResultDto, String> {
+    let report = blobs
+        .sweep(conn, std::time::SystemTime::now())
+        .map_err(|e| e.to_string())?;
+    let detail = if report.removed > 0 {
+        format!(
+            "Removed {} orphan blob(s), reclaiming {} KB ({} examined).",
+            report.removed,
+            report.bytes_freed / 1024,
+            report.examined
+        )
+    } else if report.too_young > 0 {
+        format!(
+            "Checked {} blob(s): 0 expired orphans ({} recent orphan(s) held in safety window).",
+            report.examined, report.too_young
+        )
+    } else {
+        format!(
+            "Checked {} blob(s): no orphan blobs found.",
+            report.examined
+        )
+    };
+    Ok(StorageMaintenanceResultDto {
+        action: "sweep".into(),
+        bytes_freed: report.bytes_freed,
+        blobs_removed: report.removed as u64,
+        detail,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -287,5 +489,28 @@ mod tests {
         let after = collect_connection_doctor(conn, 260).expect("doctor after");
         assert_eq!(after.total_failed_ops, 0);
         assert_eq!(after.total_pending_ops, 1);
+    }
+
+    #[test]
+    fn collects_storage_breakdown_compacts_db_and_sweeps_blobs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("s.db");
+        let blobs_dir = dir.path().join("blobs");
+        let store = lm_store::Store::open(&db_path).expect("store");
+        let blobs = lm_blob::Blobs::open(&blobs_dir).expect("blobs");
+        let _ = blobs.put(b"orphan-data-sample").expect("put");
+        let conn = store.conn();
+
+        let breakdown = collect_storage_breakdown(conn, &db_path, blobs.root()).expect("breakdown");
+        assert!(breakdown.db_bytes > 0);
+        assert_eq!(breakdown.blob_files, 1);
+        assert!(breakdown.blob_bytes >= 18);
+
+        let compact = compact_storage_db(conn, &db_path).expect("compact");
+        assert_eq!(compact.action, "compact");
+
+        let swept = sweep_orphan_blobs(conn, &blobs).expect("sweep");
+        assert_eq!(swept.action, "sweep");
+        assert!(swept.detail.contains("Checked 1 blob(s)"));
     }
 }

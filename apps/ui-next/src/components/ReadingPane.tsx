@@ -77,6 +77,7 @@ interface Props {
   readonly onExportEml?: (messageId: number) => Promise<string>;
   readonly onViewSource?: (messageId: number) => void;
   readonly onPreviewAttachment?: (messageId: number, partId: number) => void;
+  readonly onForwardAsAttachment?: (messageId: number) => void;
   readonly onCreateEventFromMessage?: (message: Message) => void;
   readonly darkTheme?: boolean;
   readonly findOpenTick?: number;
@@ -112,7 +113,7 @@ export function ReadingPane({
   onSetFlagColour, onBlockSender, onUnsubscribe, onOneClickUnsubscribe, threadMembers, activeThreadMsgId, onSelectThreadMessage,
   onSnooze, onSetFollowUp, onMoveTo, moveTargets,
   onSaveAttachment, onSaveAllAttachments, onOpenAttachment, onQuickReply, onPopOutReply, onReply, onReplyAll, onForward, onExportEml, onViewSource,
-  onPreviewAttachment, onCreateEventFromMessage, darkTheme = true, findOpenTick = 0, onCreateRuleFromMessage, onFilterFromSender, onComposeToAddr, onAddContactFromSender, contactLookup, storeBacked,
+  onPreviewAttachment, onForwardAsAttachment, onCreateEventFromMessage, darkTheme = true, findOpenTick = 0, onCreateRuleFromMessage, onFilterFromSender, onComposeToAddr, onAddContactFromSender, contactLookup, storeBacked,
   isMuted, onToggleMuteThread, mailTags, activeTagIds, onToggleTag,
 }: Props) {
   const [zoom, setZoom] = useState<number>(() => getReaderZoomPref());
@@ -839,6 +840,16 @@ export function ReadingPane({
               onClick={() => onCreateEventFromMessage(m)}
             >
               <Icon name="calendar" size={12} /> Event
+            </button>
+          )}
+          {onForwardAsAttachment && storeBacked && (
+            <button
+              type="button"
+              className="rp-act-btn"
+              title="Forward original message as .eml attachment"
+              onClick={() => onForwardAsAttachment(body ? Number(body.messageId) : m.id)}
+            >
+              <Icon name="paperclip" size={12} /> Fwd .eml
             </button>
           )}
           <button

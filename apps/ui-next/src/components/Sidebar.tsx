@@ -178,6 +178,8 @@ interface Props {
   readonly onEmptyMailbox?: (mailboxId: number) => Promise<void>;
   readonly onExportMailbox?: (mailboxId: number) => Promise<void>;
   readonly onRunRulesMailbox?: (mailboxId: number) => Promise<void>;
+  readonly pinnedFolderIds?: readonly number[];
+  readonly onTogglePinFolder?: (mailboxId: number) => void;
   readonly mailTags?: readonly MailTag[];
   readonly msgTagsMap?: Readonly<Record<string, readonly string[]>>;
   readonly activeTagId?: string | null;
@@ -732,6 +734,43 @@ export function Sidebar(p: Props) {
             )}
           </div>,
         );
+      }
+      if (p.pinnedFolderIds && p.pinnedFolderIds.length > 0) {
+        for (const pid of p.pinnedFolderIds) {
+          const b = p.boxes.find((x) => x.id === pid);
+          if (!b) continue;
+          out.push(
+            <div
+              key={`pin-mb-${b.id}`}
+              className="row"
+              role="button"
+              tabIndex={0}
+              title={`${b.accountName}: ${b.name}`}
+              aria-selected={p.selected === b.name}
+              onClick={() => p.onSelect?.(b.id, b.name)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setMbMenu({
+                  id: b.id,
+                  name: b.name,
+                  role: b.role,
+                  x: Math.min(e.clientX, window.innerWidth - 190),
+                  y: Math.min(e.clientY, window.innerHeight - 150),
+                });
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  p.onSelect?.(b.id, b.name);
+                }
+              }}
+            >
+              <Icon name={mailboxIcon(b.role, b.name)} />
+              <span className="lbl">{b.name}</span>
+              <span className="count">{b.unread > 0 ? b.unread : ""}</span>
+            </div>,
+          );
+        }
       }
     }
     const smartRows = p.smart ?? [];
@@ -1367,6 +1406,25 @@ export function Sidebar(p: Props) {
             style={{ left: mbMenu.x, top: mbMenu.y }}
             onPointerDown={(e) => e.stopPropagation()}
           >
+            {p.onTogglePinFolder && (
+              <button
+                type="button"
+                role="menuitem"
+                className="mi ctx-item"
+                onClick={() => {
+                  p.onTogglePinFolder!(mbMenu.id);
+                  setMbMenu(null);
+                }}
+              >
+                <span className="mcheck" />
+                <span>
+                  {p.pinnedFolderIds?.includes(mbMenu.id)
+                    ? "Unpin from Favourites"
+                    : "Pin to Favourites"}
+                </span>
+                <span className="maccel" />
+              </button>
+            )}
             {p.onMarkAllReadMailbox && (
               <button
                 type="button"

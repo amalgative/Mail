@@ -2305,3 +2305,63 @@ export async function setWindowTitle(title: string): Promise<void> {
     // ignore in non-tauri / headless contexts
   }
 }
+
+export interface AccountStorageDto {
+  readonly accountId: number;
+  readonly displayName: string;
+  readonly email: string;
+  readonly messageCount: number;
+  readonly attachmentBytes: number;
+}
+
+export interface StorageBreakdownDto {
+  readonly dbBytes: number;
+  readonly walBytes: number;
+  readonly blobBytes: number;
+  readonly blobFiles: number;
+  readonly totalBytes: number;
+  readonly messageCount: number;
+  readonly attachmentCount: number;
+  readonly eventCount: number;
+  readonly contactCount: number;
+  readonly accounts: readonly AccountStorageDto[];
+}
+
+export interface StorageMaintenanceResultDto {
+  readonly action: string;
+  readonly bytesFreed: number;
+  readonly blobsRemoved: number;
+  readonly detail: string;
+}
+
+export async function getStorageBreakdown(): Promise<StorageBreakdownDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("get_storage_breakdown")) as StorageBreakdownDto;
+}
+
+export async function compactStorageDb(): Promise<StorageMaintenanceResultDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("compact_storage_db")) as StorageMaintenanceResultDto;
+}
+
+export async function sweepOrphanBlobs(): Promise<StorageMaintenanceResultDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("sweep_orphan_blobs")) as StorageMaintenanceResultDto;
+}
+
+export interface EmlAttachmentDto {
+  readonly subject: string;
+  readonly filename: string;
+  readonly mimeType: string;
+  readonly bytesB64: string;
+  readonly sizeBytes: number;
+}
+
+export async function getMessageEmlAttachment(messageId: number): Promise<EmlAttachmentDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("get_message_eml_attachment", { messageId })) as EmlAttachmentDto;
+}

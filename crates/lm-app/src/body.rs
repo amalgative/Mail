@@ -2653,6 +2653,60 @@ pub fn preview_attachment(
 }
 
 /// Export one message as a sanitized `.eml` file inside `target_dir` (non-executable).
+#[derive(Serialize, Debug, Clone, PartialEq, Eq, ts_rs::TS)]
+#[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
+#[serde(rename_all = "camelCase")]
+pub struct EmlAttachmentDto {
+    pub subject: String,
+    pub filename: String,
+    pub mime_type: String,
+    pub bytes_b64: String,
+    pub size_bytes: usize,
+}
+
+/// Build an RFC 5322 `.eml` attachment payload for "Forward as Attachment".
+pub fn build_eml_attachment(
+    conn: &rusqlite::Connection,
+    blobs: &lm_blob::Blobs,
+    message_id: i64,
+) -> Result<EmlAttachmentDto, String> {
+    let (subject_opt, eml) = build_synthesized_eml(conn, blobs, message_id)?;
+    let subject = subject_opt
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Forwarded Message")
+        .to_string();
+    let base_stem = subject
+        .chars()
+        .take(64)
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == ' ' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>()
+        .trim()
+        .to_string();
+    let stem = if base_stem.is_empty() {
+        format!("message-{message_id}")
+    } else {
+        base_stem
+    };
+    let filename = format!("{}.eml", safe_download_filename(&stem));
+    let raw_bytes = eml.as_bytes();
+    let bytes_b64 = crate::compose::encode_base64_mime(raw_bytes).replace("\r\n", "");
+    Ok(EmlAttachmentDto {
+        subject,
+        filename,
+        mime_type: "message/rfc822".to_string(),
+        bytes_b64,
+        size_bytes: raw_bytes.len(),
+    })
+}
+
 pub fn export_eml_to_dir(
     conn: &rusqlite::Connection,
     blobs: &lm_blob::Blobs,

@@ -990,3 +990,95 @@ export function setComposeDefaultsPref(next: ComposeDefaultsPref): void {
     // ignore
   }
 }
+
+export interface QuietHoursPref {
+  readonly enabled: boolean;
+  readonly startHour: number;
+  readonly endHour: number;
+  readonly allowVip: boolean;
+  readonly pausedUntilUtc: number;
+}
+
+const QUIET_HOURS_KEY = "lm-mail:quiet-hours:v1";
+
+export function getQuietHoursPref(): QuietHoursPref {
+  try {
+    const raw = localStorage.getItem(QUIET_HOURS_KEY);
+    if (raw) {
+      const p = JSON.parse(raw) as Partial<QuietHoursPref>;
+      const startHour =
+        typeof p.startHour === "number" && p.startHour >= 0 && p.startHour <= 23
+          ? Math.trunc(p.startHour)
+          : 22;
+      const endHour =
+        typeof p.endHour === "number" && p.endHour >= 0 && p.endHour <= 23
+          ? Math.trunc(p.endHour)
+          : 7;
+      return {
+        enabled: Boolean(p.enabled),
+        startHour,
+        endHour,
+        allowVip: p.allowVip !== false,
+        pausedUntilUtc:
+          typeof p.pausedUntilUtc === "number" && Number.isFinite(p.pausedUntilUtc)
+            ? p.pausedUntilUtc
+            : 0,
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return { enabled: false, startHour: 22, endHour: 7, allowVip: true, pausedUntilUtc: 0 };
+}
+
+export function setQuietHoursPref(next: QuietHoursPref): void {
+  try {
+    localStorage.setItem(QUIET_HOURS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+}
+
+export function isNotificationsQuietNow(pref: QuietHoursPref, isVipSender = false): boolean {
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (pref.pausedUntilUtc > nowSec) {
+    return true;
+  }
+  if (!pref.enabled) return false;
+  if (isVipSender && pref.allowVip) return false;
+  const hour = new Date().getHours();
+  if (pref.startHour === pref.endHour) return true;
+  if (pref.startHour < pref.endHour) {
+    return hour >= pref.startHour && hour < pref.endHour;
+  }
+  return hour >= pref.startHour || hour < pref.endHour;
+}
+
+const PINNED_FOLDERS_KEY = "lm-mail:pinned-folders:v1";
+
+export function getPinnedFoldersPref(): number[] {
+  try {
+    const raw = localStorage.getItem(PINNED_FOLDERS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((v): v is number => typeof v === "number" && Number.isInteger(v) && v > 0);
+  } catch {
+    return [];
+  }
+}
+
+export function setPinnedFoldersPref(ids: readonly number[]): void {
+  try {
+    localStorage.setItem(PINNED_FOLDERS_KEY, JSON.stringify([...new Set(ids)]));
+  } catch {
+    // ignore
+  }
+}
+
+export function togglePinnedFolderPref(id: number): number[] {
+  const cur = getPinnedFoldersPref();
+  const next = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id];
+  setPinnedFoldersPref(next);
+  return next;
+}

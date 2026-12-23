@@ -2079,6 +2079,79 @@ export function CalendarView({
                 onChange={(e) => setEventDraft({ ...eventDraft, endLocal: e.target.value })}
               />
             </label>
+            {!eventDraft.isAllDay && (() => {
+              const startSec = fromLocalInputValue(eventDraft.startLocal);
+              const endSec = Math.max(startSec + 900, fromLocalInputValue(eventDraft.endLocal));
+              const durationSec = endSec - startSec;
+              const timedOccs = visibleOccurrences.filter(
+                (o) => !o.isAllDay && Number(o.eventId) !== eventDraft.id,
+              );
+              const conflicts = timedOccs.filter(
+                (o) => Number(o.startUtc) < endSec && Number(o.endUtc) > startSec,
+              );
+              if (conflicts.length === 0) return null;
+
+              const dayEnd = startOfDay(new Date(startSec * 1000));
+              dayEnd.setHours(22, 0, 0, 0);
+              const dayEndSec = Math.floor(dayEnd.getTime() / 1000);
+              const latestConflictEnd = Math.max(...conflicts.map((c) => Number(c.endUtc)));
+              const slots: { start: number; end: number }[] = [];
+              let cursor = Math.ceil(latestConflictEnd / 900) * 900;
+              while (slots.length < 2 && cursor + durationSec <= dayEndSec) {
+                const candidateEnd = cursor + durationSec;
+                const hits = timedOccs.some(
+                  (o) => Number(o.startUtc) < candidateEnd && Number(o.endUtc) > cursor,
+                );
+                if (!hits) {
+                  slots.push({ start: cursor, end: candidateEnd });
+                  cursor = candidateEnd + 900;
+                } else {
+                  const blocker = timedOccs.find(
+                    (o) => Number(o.startUtc) < candidateEnd && Number(o.endUtc) > cursor,
+                  );
+                  cursor = blocker
+                    ? Math.ceil(Number(blocker.endUtc) / 900) * 900
+                    : cursor + 900;
+                }
+              }
+
+              return (
+                <div className="cal-conflict-bar" role="status">
+                  <div className="cal-conflict-msg">
+                    <strong>⚠ Schedule conflict:</strong>{" "}
+                    {conflicts
+                      .slice(0, 2)
+                      .map(
+                        (c) =>
+                          `"${c.summary}" (${formatTimeShort(Number(c.startUtc))}–${formatTimeShort(Number(c.endUtc))})`,
+                      )
+                      .join(", ")}
+                    {conflicts.length > 2 ? ` +${conflicts.length - 2} more` : ""}
+                  </div>
+                  {!eventDraft.readOnly && slots.length > 0 && (
+                    <div className="cal-conflict-slots">
+                      <span>Next free:</span>
+                      {slots.map((sl) => (
+                        <button
+                          key={sl.start}
+                          type="button"
+                          className="btn cal-slot-btn"
+                          onClick={() =>
+                            setEventDraft({
+                              ...eventDraft,
+                              startLocal: toLocalInputValue(sl.start),
+                              endLocal: toLocalInputValue(sl.end),
+                            })
+                          }
+                        >
+                          {formatTimeShort(sl.start)}–{formatTimeShort(sl.end)}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
             <label className="cal-f">
               <span>Time Zone</span>
               <select

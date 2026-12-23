@@ -4,9 +4,9 @@ import { MESSAGES } from "./lib/messages";
 import type { MessageBody } from "./ipc/MessageBody";
 import type { ImipInvite } from "./ipc/ImipInvite";
 import type { LinkClick } from "./ipc/LinkClick";
-import { allowRemoteFrom, amalgativeConfigSyncPull, amalgativeConfigSyncPush, amalgativeGetConfig, amalgativeListMentions, applyAppimageUpdate, archiveMessages, archiveSubscriptionSender, autoArchiveSubscriptionSender, cancelSubmission, checkForUpdates, composeAndQueue, createMailbox, deleteMailbox, deleteMessages, discardSubmission, dismissFollowUp, emptyMailbox, exportMailboxMbox, exportMessageEml, fetchMessageRawSource, getLocalVaultStatus, listFollowUps, listSavedDrafts, listSnoozed, listSubscriptions, loadAccountStatus, loadAiSettings, loadBody, loadContacts, loadMailboxes, loadMessageImip, loadMessages, loadOccurrences, loadOutbox, loadSmartMailboxes, loadThreadMessages, loadUnifiedMessages, markAllRead, markMessagesJunk, moveMessages, notifyDesktop, oneClickUnsubscribe, openAttachment, openExternalUrl, openMessageWindow, parseNaturalEventText, previewAttachment, readEmlFilePreview, reconsentAccount, removeSavedDraft, removeSmartMailbox, renameMailbox, reportReady, rescheduleSubmission, resolveAmalgativeMailLink, respondToImip, restartIntoUpdate, retrySubmission, runRulesOnMailbox, runRulesOnMessages, saveAttachment, saveContactEntry, saveSmartMailbox, searchCalendarEvents, searchMessages, sendSubmissionNow, setFollowUp, setMessageFlagColour, setMessagesFlags, setWindowTitle, snoozeFollowUp, snoozeMessages, syncNow, takeLaunchAction, unlockLocalVault, unsnoozeMessages, type AttachmentPreviewDto, type CalendarSearchHit, type FollowUpItemDto, type Loaded, type SubscriptionSenderDto, type UnifiedKind, type UpdateInstallResultDto } from "./lib/store";
+import { allowRemoteFrom, amalgativeConfigSyncPull, amalgativeConfigSyncPush, amalgativeGetConfig, amalgativeListMentions, applyAppimageUpdate, archiveMessages, archiveSubscriptionSender, autoArchiveSubscriptionSender, cancelSubmission, checkForUpdates, composeAndQueue, createMailbox, deleteMailbox, deleteMessages, discardSubmission, dismissFollowUp, emptyMailbox, exportMailboxMbox, exportMessageEml, fetchMessageRawSource, getLocalVaultStatus, getMessageEmlAttachment, listFollowUps, listSavedDrafts, listSnoozed, listSubscriptions, loadAccountStatus, loadAiSettings, loadBody, loadContacts, loadMailboxes, loadMessageImip, loadMessages, loadOccurrences, loadOutbox, loadSmartMailboxes, loadThreadMessages, loadUnifiedMessages, markAllRead, markMessagesJunk, moveMessages, notifyDesktop, oneClickUnsubscribe, openAttachment, openExternalUrl, openMessageWindow, parseNaturalEventText, previewAttachment, readEmlFilePreview, reconsentAccount, removeSavedDraft, removeSmartMailbox, renameMailbox, reportReady, rescheduleSubmission, resolveAmalgativeMailLink, respondToImip, restartIntoUpdate, retrySubmission, runRulesOnMailbox, runRulesOnMessages, saveAttachment, saveContactEntry, saveSmartMailbox, searchCalendarEvents, searchMessages, sendSubmissionNow, setFollowUp, setMessageFlagColour, setMessagesFlags, setWindowTitle, snoozeFollowUp, snoozeMessages, syncNow, takeLaunchAction, unlockLocalVault, unsnoozeMessages, type AttachmentPreviewDto, type CalendarSearchHit, type FollowUpItemDto, type Loaded, type SubscriptionSenderDto, type UnifiedKind, type UpdateInstallResultDto } from "./lib/store";
 import type { UpdateCheckResultDto } from "./ipc/UpdateCheckResultDto";
-import { exportAppPrefsSnapshot, formatHoldDuration, getAiEnabledPref, getAutoCheckUpdatesPref, getAutoDownloadUpdatesPref, getDateGroupsPref, getMailTags, getMarkReadDelayMs, getMessageTagsMap, getMinimizeOnClosePref, getMutedThreads, getNotificationsPref, getShowAvatarsPref, getSkippedUpdateVersionPref, getUndoHoldSecs, hasAiEnabledPref, importAppPrefsSnapshot, removeTagFromAllMessages, saveMailTags, setAiEnabledPref, setSkippedUpdateVersionPref, toggleMessageTag, toggleThreadMuted, type AppPrefsSnapshot, type MailTag } from "./lib/prefs";
+import { exportAppPrefsSnapshot, formatHoldDuration, getAiEnabledPref, getAutoCheckUpdatesPref, getAutoDownloadUpdatesPref, getDateGroupsPref, getMailTags, getMarkReadDelayMs, getMessageTagsMap, getMinimizeOnClosePref, getMutedThreads, getNotificationsPref, getPinnedFoldersPref, getQuietHoursPref, getShowAvatarsPref, getSkippedUpdateVersionPref, getUndoHoldSecs, hasAiEnabledPref, importAppPrefsSnapshot, isNotificationsQuietNow, removeTagFromAllMessages, saveMailTags, setAiEnabledPref, setQuietHoursPref, setSkippedUpdateVersionPref, toggleMessageTag, togglePinnedFolderPref, toggleThreadMuted, type AppPrefsSnapshot, type MailTag, type QuietHoursPref } from "./lib/prefs";
 import type { ComposeSeed } from "./ipc/ComposeSeed";
 import type { OutboxEntry } from "./ipc/OutboxEntry";
 import type { SnoozedItem } from "./ipc/SnoozedItem";
@@ -572,6 +572,17 @@ export function App() {
   const [activeTagId, setActiveTagId] = useState<string | null>(null);
   const [showAvatars, setShowAvatars] = useState<boolean>(() => getShowAvatarsPref());
   const [showDateGroups, setShowDateGroups] = useState<boolean>(() => getDateGroupsPref());
+  const [quietHours, setQuietHours] = useState<QuietHoursPref>(() => getQuietHoursPref());
+  const [dndPopOpen, setDndPopOpen] = useState(false);
+  const [pinnedFolderIds, setPinnedFolderIds] = useState<number[]>(() => getPinnedFoldersPref());
+  const quietHoursRef = useRef(quietHours);
+  quietHoursRef.current = quietHours;
+  const shouldNotifyDesktop = useCallback((isVipSender = false) => {
+    return getNotificationsPref() && !isNotificationsQuietNow(quietHoursRef.current, isVipSender);
+  }, []);
+  const onTogglePinFolder = useCallback((mailboxId: number) => {
+    setPinnedFolderIds(togglePinnedFolderPref(mailboxId));
+  }, []);
   const [updateBanner, setUpdateBanner] = useState<UpdateCheckResultDto | null>(null);
   const [updateStaged, setUpdateStaged] = useState<UpdateInstallResultDto | null>(null);
   const [updateBannerBusy, setUpdateBannerBusy] = useState(false);
@@ -711,7 +722,9 @@ export function App() {
               ? "All day"
               : new Date(start * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
             const bodyText = o.location ? `${when} · ${o.location}` : when;
-            void notifyDesktop(`Reminder: ${o.summary}`, bodyText);
+            if (shouldNotifyDesktop(false)) {
+              void notifyDesktop(`Reminder: ${o.summary}`, bodyText);
+            }
           }
         }
       });
@@ -857,7 +870,7 @@ export function App() {
         });
         if (e.payload.phase.kind === "finished" && e.payload.phase.stored > 0) {
           void reloadStore(false);
-          if (getNotificationsPref()) {
+          if (shouldNotifyDesktop(false)) {
             const n = e.payload.phase.stored;
             void notifyDesktop(
               "Amalgative Mail",
@@ -1240,7 +1253,7 @@ export function App() {
   const refreshFollowUps = useCallback(async () => {
     const items = await listFollowUps();
     setFollowUpItems(items);
-    if (getNotificationsPref()) {
+    if (shouldNotifyDesktop(false)) {
       for (const item of items) {
         const id = Number(item.messageId);
         if (item.isDue && !notifiedFollowUpsRef.current.has(id)) {
@@ -2064,6 +2077,34 @@ export function App() {
     openCompose({ mode: "forward", messageId: viewingId });
   }, [source, viewingId, openCompose]);
 
+  const onForwardAsAttachment = useCallback(
+    (messageId: number) => {
+      if (source !== "store") return;
+      void getMessageEmlAttachment(messageId)
+        .then((dto) => {
+          try {
+            localStorage.setItem(
+              "lm-mail:compose-eml-forward",
+              JSON.stringify({
+                subject: `Fwd: ${dto.subject}`,
+                attachment: {
+                  filename: dto.filename,
+                  mimeType: dto.mimeType,
+                  dataBase64: dto.bytesB64,
+                  size: dto.sizeBytes,
+                },
+              }),
+            );
+          } catch {
+            // ignore storage errors
+          }
+          openCompose();
+        })
+        .catch((e) => setActionError(String(e)));
+    },
+    [source, openCompose],
+  );
+
   const handleLaunchAction = useCallback(
     (arg: string) => {
       if (!arg) return;
@@ -2425,7 +2466,7 @@ export function App() {
       const latestMuted = latestUnread
         ? mutedThreads.has(latestUnread.parent ?? latestUnread.id)
         : false;
-      if (!latestMuted) {
+      if (!latestMuted && shouldNotifyDesktop(false)) {
         void notifyDesktop(
           "Amalgative Mail",
           diff === 1 ? "1 new unread message." : `${String(diff)} new unread messages.`,
@@ -2579,6 +2620,10 @@ export function App() {
       if (action === "reply") onReplySelected();
       else if (action === "replyAll") onReplyAllSelected();
       else if (action === "forward") onForwardSelected();
+      else if (action === "forwardAsAttachment") {
+        const id = viewingId ?? selectedId;
+        if (id !== undefined) onForwardAsAttachment(id);
+      }
       else if (action === "toggleRead") onToggleReadSelected();
       else if (action === "toggleFlag") onToggleFlagSelected();
       else if (action === "archive") onArchiveSelected();
@@ -3718,6 +3763,8 @@ export function App() {
                 onMarkAllReadMailbox,
                 onRenameMailbox,
                 onDeleteMailbox,
+                pinnedFolderIds,
+                onTogglePinFolder,
                 onEmptyMailbox,
                 onExportMailbox,
                 onRunRulesMailbox,
@@ -4039,6 +4086,7 @@ export function App() {
               }
             : {})}
           onCreateEventFromMessage={onCreateEventFromMessage}
+          onForwardAsAttachment={source === "store" ? onForwardAsAttachment : undefined}
           darkTheme={theme !== "light"}
           findOpenTick={rpFindTick}
           onReply={onReplySelected}
@@ -4324,6 +4372,74 @@ export function App() {
             happen. Nobody asked for a self-test, so the status bar says
             nothing about one. */}
         <span className="right">
+          <span className="status-dnd-anchor">
+            <button
+              type="button"
+              className={`status-dnd-pill${quietHours.pausedUntilUtc > Math.floor(Date.now() / 1000) || isNotificationsQuietNow(quietHours, false) ? " is-quiet" : ""}`}
+              title="Notifications / Do Not Disturb"
+              onClick={() => setDndPopOpen((v) => !v)}
+            >
+              <span
+                className={`status ${quietHours.pausedUntilUtc > Math.floor(Date.now() / 1000) || isNotificationsQuietNow(quietHours, false) ? "status-warn" : "status-idle"}`}
+                aria-hidden="true"
+              />
+              {quietHours.pausedUntilUtc > Math.floor(Date.now() / 1000)
+                ? "Paused"
+                : isNotificationsQuietNow(quietHours, false)
+                  ? "Quiet"
+                  : "Alerts"}
+            </button>
+            {dndPopOpen && (
+              <div className="status-dnd-pop" role="menu" aria-label="Pause notifications">
+                <button
+                  type="button"
+                  className="mi ctx-item"
+                  onClick={() => {
+                    const next = {
+                      ...quietHours,
+                      pausedUntilUtc: Math.floor(Date.now() / 1000) + 3600,
+                    };
+                    setQuietHours(next);
+                    setQuietHoursPref(next);
+                    setDndPopOpen(false);
+                  }}
+                >
+                  Pause for 1 hour
+                </button>
+                <button
+                  type="button"
+                  className="mi ctx-item"
+                  onClick={() => {
+                    const tmr = new Date();
+                    tmr.setDate(tmr.getDate() + 1);
+                    tmr.setHours(9, 0, 0, 0);
+                    const next = {
+                      ...quietHours,
+                      pausedUntilUtc: Math.floor(tmr.getTime() / 1000),
+                    };
+                    setQuietHours(next);
+                    setQuietHoursPref(next);
+                    setDndPopOpen(false);
+                  }}
+                >
+                  Pause until tomorrow 9 AM
+                </button>
+                <button
+                  type="button"
+                  className="mi ctx-item"
+                  onClick={() => {
+                    const next = { ...quietHours, pausedUntilUtc: 0 };
+                    setQuietHours(next);
+                    setQuietHoursPref(next);
+                    setDndPopOpen(false);
+                  }}
+                >
+                  Resume notifications
+                </button>
+              </div>
+            )}
+          </span>
+          {" · "}
           {source === "store" && (
             <>
               <button
@@ -4375,6 +4491,7 @@ export function App() {
           }}
           onShowAvatarsChange={setShowAvatars}
           onDateGroupsChange={setShowDateGroups}
+          onQuietHoursChange={setQuietHours}
           onAmalgativeConnectionChanged={(connected) => {
             setAmalgativeConnected(connected);
             void refreshAmalgativeState();
