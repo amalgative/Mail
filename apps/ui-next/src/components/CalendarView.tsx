@@ -33,6 +33,14 @@ const HOUR_PX = 44;
 
 export type CalendarSpan = "day" | "week" | "month" | "year" | "agenda";
 
+export interface CalendarEventSeed {
+  readonly summary: string;
+  readonly description: string;
+  readonly attendees: readonly string[];
+  readonly startUtc?: number;
+  readonly endUtc?: number;
+}
+
 interface EventDraft {
   id: number | null;
   calendarId: number;
@@ -255,6 +263,10 @@ export function CalendarView({
   onConsumedNewEvent,
   pendingImportIcsPath = null,
   onConsumedImportIcs,
+  pendingEventSeed = null,
+  onConsumedEventSeed,
+  pendingFocusEventId = null,
+  onConsumedFocusEvent,
   showRail = true,
   onOpenContacts,
   refreshTick,
@@ -268,6 +280,10 @@ export function CalendarView({
   readonly onConsumedNewEvent?: () => void;
   readonly pendingImportIcsPath?: string | null;
   readonly onConsumedImportIcs?: () => void;
+  readonly pendingEventSeed?: CalendarEventSeed | null;
+  readonly onConsumedEventSeed?: () => void;
+  readonly pendingFocusEventId?: number | null;
+  readonly onConsumedFocusEvent?: () => void;
   readonly showRail?: boolean;
   readonly onOpenContacts?: () => void;
   readonly refreshTick?: number;
@@ -823,6 +839,56 @@ export function CalendarView({
   useEffect(() => {
     if (!eventDraft) setEventModalState("normal");
   }, [eventDraft]);
+
+  useEffect(() => {
+    if (!pendingEventSeed) return;
+    const now = new Date();
+    const fallbackStart = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate(),
+      now.getHours() + 1,
+      0,
+      0,
+    );
+    const startSec = pendingEventSeed.startUtc ?? Math.floor(fallbackStart.getTime() / 1000);
+    const endSec = pendingEventSeed.endUtc ?? startSec + 3600;
+    setNlText("");
+    setNlPreview(null);
+    setEventModalState("normal");
+    setEventDraft({
+      id: null,
+      calendarId: defaultWritableCalId,
+      summary: pendingEventSeed.summary,
+      location: "",
+      description: pendingEventSeed.description,
+      startLocal: toLocalInputValue(startSec),
+      endLocal: toLocalInputValue(endSec),
+      isAllDay: false,
+      rrule: "",
+      alarmOffsetSecs: 900,
+      readOnly: false,
+      attendees: [...pendingEventSeed.attendees],
+      sendInvites: pendingEventSeed.attendees.length > 0,
+      isRecurringSeries: false,
+      isOverride: false,
+      origStartUtc: startSec,
+      tzid: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+    });
+    setInviteInput("");
+    setInviteSuggestions([]);
+    setSeriesScope("all");
+    setConfirmRecurringDelete(false);
+    onConsumedEventSeed?.();
+  }, [pendingEventSeed, defaultWritableCalId, onConsumedEventSeed]);
+
+  useEffect(() => {
+    if (pendingFocusEventId === null) return;
+    const hit = occurrences.find((o) => Number(o.eventId) === pendingFocusEventId);
+    if (!hit) return;
+    openOccurrence(hit);
+    onConsumedFocusEvent?.();
+  }, [pendingFocusEventId, occurrences, openOccurrence, onConsumedFocusEvent]);
 
   const occsForDay = useCallback(
     (day: Date) => {

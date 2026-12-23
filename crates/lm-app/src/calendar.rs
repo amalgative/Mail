@@ -641,6 +641,82 @@ pub fn delete_local_calendar(conn: &Connection, calendar_id: i64) -> Result<(), 
     Ok(())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarSearchHit {
+    pub event_id: i64,
+    pub calendar_id: i64,
+    pub calendar_name: String,
+    pub calendar_colour: String,
+    pub summary: String,
+    pub location: Option<String>,
+    pub description: Option<String>,
+    pub start_utc: i64,
+    pub end_utc: i64,
+    pub is_all_day: bool,
+    pub is_recurring: bool,
+}
+
+/// Search calendar events across all dates by title, location, description, or raw iCal attendees.
+pub fn search_events(
+    conn: &Connection,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<CalendarSearchHit>, String> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pattern = format!("%{}%", trimmed.to_lowercase());
+    let cap = limit.clamp(1, 100) as i64;
+    let mut stmt = conn
+        .prepare(
+            "SELECT e.id, e.calendar_id, c.name, c.colour, COALESCE(e.summary, '(No title)'),
+                    e.location, e.description, e.dtstart_utc, COALESCE(e.dtend_utc, e.dtstart_utc),
+                    e.is_all_day, e.rrule
+             FROM events e
+             JOIN calendars c ON c.id = e.calendar_id
+             WHERE c.visible = 1
+               AND (
+                    lower(COALESCE(e.summary, '')) LIKE ?1
+                 OR lower(COALESCE(e.location, '')) LIKE ?1
+                 OR lower(COALESCE(e.description, '')) LIKE ?1
+                 OR EXISTS (
+                      SELECT 1 FROM event_attendees a
+                      WHERE a.event_id = e.id
+                        AND (lower(a.addr) LIKE ?1 OR lower(COALESCE(a.name, '')) LIKE ?1)
+                    )
+               )
+             ORDER BY e.dtstart_utc DESC
+             LIMIT ?2",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![pattern, cap], |r| {
+            let rrule: Option<String> = r.get(10)?;
+            Ok(CalendarSearchHit {
+                event_id: r.get(0)?,
+                calendar_id: r.get(1)?,
+                calendar_name: r.get(2)?,
+                calendar_colour: r.get(3)?,
+                summary: r.get(4)?,
+                location: r.get(5)?,
+                description: r.get(6)?,
+                start_utc: r.get(7)?,
+                end_utc: r.get(8)?,
+                is_all_day: r.get::<_, i64>(9)? != 0,
+                is_recurring: rrule.as_deref().is_some_and(|s| !s.trim().is_empty()),
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row.map_err(|e| e.to_string())?);
+    }
+    Ok(out)
+}
+
 pub fn export_calendar_ics(conn: &Connection, calendar_id: i64) -> Result<String, String> {
     let cal_name: String = conn
         .query_row(
@@ -2841,5 +2917,58 @@ mod tests {
         assert!(ics.contains("SUMMARY:Event Two"));
         let parsed = parse_calendar(&ics).unwrap();
         assert_eq!(parsed.events.len(), 2);
+    }
+
+    #[test]
+    fn search_events_matches_title_location_description_and_attendees() {
+        let (_d, store, _blobs) = test_env();
+        let conn = store.conn();
+        let cal_id = ensure_default_calendars(conn).unwrap();
+        let t0 = 1_770_000_000i64;
+        save_event(
+            conn,
+            EventInput {
+                id: None,
+                calendar_id: cal_id,
+                summary: "Structural Plan Review".into(),
+                description: Some("Discuss truss loads".into()),
+                location: Some("Boardroom B".into()),
+                start_utc: t0,
+                end_utc: t0 + 3600,
+                tzid: None,
+                is_all_day: false,
+                rrule: None,
+                alarm_offset_secs: None,
+                attendees: vec!["architect@studio.example".into()],
+            },
+            t0,
+        )
+        .unwrap();
+        save_event(
+            conn,
+            EventInput {
+                id: None,
+                calendar_id: cal_id,
+                summary: "Dentist".into(),
+                description: None,
+                location: None,
+                start_utc: t0 + 86400,
+                end_utc: t0 + 90000,
+                tzid: None,
+                is_all_day: false,
+                rrule: None,
+                alarm_offset_secs: None,
+                attendees: Vec::new(),
+            },
+            t0,
+        )
+        .unwrap();
+        assert_eq!(search_events(conn, "truss", 20).unwrap().len(), 1);
+        assert_eq!(search_events(conn, "boardroom", 20).unwrap().len(), 1);
+        assert_eq!(
+            search_events(conn, "architect@studio", 20).unwrap().len(),
+            1
+        );
+        assert_eq!(search_events(conn, "nonexistent", 20).unwrap().len(), 0);
     }
 }

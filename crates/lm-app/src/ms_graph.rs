@@ -1340,6 +1340,128 @@ pub fn update_graph_event_blocking(
     Ok(())
 }
 
+/// Resolve `(account_id, graph_folder_id)` for a local mailbox synced via Microsoft Graph.
+pub fn graph_mailbox_meta(conn: &Connection, mailbox_id: i64) -> Option<(i64, String)> {
+    let (account_id, path): (i64, String) = conn
+        .query_row(
+            "SELECT account_id, path FROM mailboxes WHERE id = ?1",
+            [mailbox_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok()?;
+    let fid = path.strip_prefix("graph:")?.trim();
+    if fid.is_empty() {
+        return None;
+    }
+    Some((account_id, fid.to_owned()))
+}
+
+/// True when `account_id` is an Exchange/Microsoft 365 account using Microsoft Graph.
+pub fn is_graph_account(conn: &Connection, account_id: i64) -> bool {
+    list_graph_account_ids(conn).contains(&account_id)
+}
+
+/// Create a mail folder in Exchange Online (`POST /v1.0/me/mailFolders`) and update
+/// the local mailbox's `path` to `graph:<remote_id>` so subsequent moves/renames sync.
+pub fn create_graph_mail_folder_blocking(
+    writer: &lm_store::Writer,
+    account_id: i64,
+    local_mailbox_id: i64,
+    display_name: &str,
+    now_utc: i64,
+) -> Result<String, String> {
+    let (_email, access_token) = load_graph_access_token(writer, account_id, now_utc)?;
+    let http = build_graph_http()?;
+    let auth = format!("Bearer {access_token}");
+    let payload = json!({ "displayName": display_name }).to_string();
+    let resp = http
+        .post_json(
+            &format!("{GRAPH_BASE}/me/mailFolders"),
+            &[("Authorization", auth.as_str())],
+            &payload,
+        )
+        .map_err(|e| format!("Microsoft Graph create mailFolder failed: {e}"))?;
+    if resp.status >= 400 {
+        return Err(format!(
+            "Microsoft Graph create mailFolder error (HTTP {}): {}",
+            resp.status,
+            resp.body.chars().take(240).collect::<String>()
+        ));
+    }
+    let parsed: Value = serde_json::from_str(&resp.body)
+        .map_err(|e| format!("invalid Graph create mailFolder JSON: {e}"))?;
+    let fid = parsed
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Graph create mailFolder response missing id".to_string())?
+        .to_owned();
+    let remote_path = format!("graph:{fid}");
+    let _ = writer.write_blocking(move |conn| {
+        let _ = conn.execute(
+            "UPDATE mailboxes SET path = ?2 WHERE id = ?1",
+            params![local_mailbox_id, remote_path],
+        );
+        Ok(())
+    });
+    Ok(fid)
+}
+
+/// Rename a mail folder in Exchange Online (`PATCH /v1.0/me/mailFolders/{id}`).
+pub fn rename_graph_mail_folder_blocking(
+    writer: &lm_store::Writer,
+    account_id: i64,
+    graph_folder_id: &str,
+    new_display_name: &str,
+    now_utc: i64,
+) -> Result<(), String> {
+    let (_email, access_token) = load_graph_access_token(writer, account_id, now_utc)?;
+    let http = build_graph_http()?;
+    let auth = format!("Bearer {access_token}");
+    let payload = json!({ "displayName": new_display_name }).to_string();
+    let resp = http
+        .patch_json(
+            &format!("{GRAPH_BASE}/me/mailFolders/{graph_folder_id}"),
+            &[("Authorization", auth.as_str())],
+            &payload,
+        )
+        .map_err(|e| format!("Microsoft Graph rename mailFolder failed: {e}"))?;
+    if resp.status >= 400 {
+        return Err(format!(
+            "Microsoft Graph rename mailFolder error (HTTP {}): {}",
+            resp.status,
+            resp.body.chars().take(240).collect::<String>()
+        ));
+    }
+    Ok(())
+}
+
+/// Delete a mail folder in Exchange Online (`DELETE /v1.0/me/mailFolders/{id}`).
+pub fn delete_graph_mail_folder_blocking(
+    writer: &lm_store::Writer,
+    account_id: i64,
+    graph_folder_id: &str,
+    now_utc: i64,
+) -> Result<(), String> {
+    let (_email, access_token) = load_graph_access_token(writer, account_id, now_utc)?;
+    let http = build_graph_http()?;
+    let auth = format!("Bearer {access_token}");
+    let resp = http
+        .delete_json(
+            &format!("{GRAPH_BASE}/me/mailFolders/{graph_folder_id}"),
+            &[("Authorization", auth.as_str())],
+        )
+        .map_err(|e| format!("Microsoft Graph delete mailFolder failed: {e}"))?;
+    if resp.status >= 400 && resp.status != 404 {
+        return Err(format!(
+            "Microsoft Graph delete mailFolder error (HTTP {}): {}",
+            resp.status,
+            resp.body.chars().take(240).collect::<String>()
+        ));
+    }
+    Ok(())
+}
+
 /// Resolve a local destination mailbox ID to a Graph folder ID or well-known folder name.
 pub fn graph_dest_folder_id(conn: &Connection, dest_mailbox_id: i64) -> Option<String> {
     let (path, role): (String, Option<String>) = conn
@@ -2343,5 +2465,36 @@ mod tests {
 
         clear_graph_delta_link(conn, acct, "inbox-id").expect("clear delta");
         assert!(load_graph_delta_links(conn, acct).is_empty());
+    }
+
+    #[test]
+    fn resolves_graph_mailbox_meta_only_for_graph_paths() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = lm_store::Store::open(dir.path().join("s.db")).expect("store");
+        let conn = store.conn();
+        conn.execute(
+            "INSERT INTO accounts (uuid, display_name, email, kind, protocol_config, secret_handle, sync_policy, state, created_at, updated_at)
+             VALUES ('u-gm-1', 'Work', 'me@corp.test', 'imap', '{}', 'h1', '{}', '{}', 1000, 1000)",
+            [],
+        )
+        .expect("acct");
+        let acct = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO mailboxes (account_id, name, path, subscribed) VALUES (?1, 'Clients', 'graph:fld-77', 1)",
+            [acct],
+        )
+        .expect("graph mb");
+        let g_id = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO mailboxes (account_id, name, path, subscribed) VALUES (?1, 'Local', 'Local', 1)",
+            [acct],
+        )
+        .expect("local mb");
+        let l_id = conn.last_insert_rowid();
+        assert_eq!(
+            graph_mailbox_meta(conn, g_id),
+            Some((acct, "fld-77".into()))
+        );
+        assert_eq!(graph_mailbox_meta(conn, l_id), None);
     }
 }

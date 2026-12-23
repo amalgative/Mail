@@ -14,6 +14,7 @@ import {
   amalgativeListFiledForMessage,
   amalgativeSaveAttachment,
   decryptMessageCrypto,
+  findInMessage,
   openAmalgativeUri,
   sendReadReceipt,
   verifyMessageCrypto,
@@ -76,6 +77,9 @@ interface Props {
   readonly onExportEml?: (messageId: number) => Promise<string>;
   readonly onViewSource?: (messageId: number) => void;
   readonly onPreviewAttachment?: (messageId: number, partId: number) => void;
+  readonly onCreateEventFromMessage?: (message: Message) => void;
+  readonly darkTheme?: boolean;
+  readonly findOpenTick?: number;
   readonly onCreateRuleFromMessage?: (senderAddr: string, subject: string) => void;
   readonly onFilterFromSender?: (senderAddr: string) => void;
   readonly onComposeToAddr?: (addr: string) => void;
@@ -108,7 +112,7 @@ export function ReadingPane({
   onSetFlagColour, onBlockSender, onUnsubscribe, onOneClickUnsubscribe, threadMembers, activeThreadMsgId, onSelectThreadMessage,
   onSnooze, onSetFollowUp, onMoveTo, moveTargets,
   onSaveAttachment, onSaveAllAttachments, onOpenAttachment, onQuickReply, onPopOutReply, onReply, onReplyAll, onForward, onExportEml, onViewSource,
-  onPreviewAttachment, onCreateRuleFromMessage, onFilterFromSender, onComposeToAddr, onAddContactFromSender, contactLookup, storeBacked,
+  onPreviewAttachment, onCreateEventFromMessage, darkTheme = true, findOpenTick = 0, onCreateRuleFromMessage, onFilterFromSender, onComposeToAddr, onAddContactFromSender, contactLookup, storeBacked,
   isMuted, onToggleMuteThread, mailTags, activeTagIds, onToggleTag,
 }: Props) {
   const [zoom, setZoom] = useState<number>(() => getReaderZoomPref());
@@ -124,6 +128,12 @@ export function ReadingPane({
   const [senderPopOpen, setSenderPopOpen] = useState(false);
   const [senderNote, setSenderNote] = useState("");
   const [trustPopOpen, setTrustPopOpen] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findCount, setFindCount] = useState(0);
+  const [findIndex, setFindIndex] = useState(0);
+  const [findFrameUrl, setFindFrameUrl] = useState<string | null>(null);
+  const findInputRef = useRef<HTMLInputElement | null>(null);
   const [cryptoState, setCryptoState] = useState<CryptoVerifyResult | null>(null);
   const [decrypted, setDecrypted] = useState<CryptoDecryptResult | null>(null);
   const [decryptErr, setDecryptErr] = useState<string | null>(null);
@@ -172,7 +182,40 @@ export function ReadingPane({
 
   useEffect(() => {
     setTrustPopOpen(false);
+    setFindOpen(false);
+    setFindQuery("");
+    setFindCount(0);
+    setFindIndex(0);
+    setFindFrameUrl(null);
   }, [body?.messageId]);
+
+  useEffect(() => {
+    if (findOpenTick > 0) {
+      setFindOpen(true);
+      window.setTimeout(() => findInputRef.current?.focus(), 0);
+    }
+  }, [findOpenTick]);
+
+  const runFind = (q: string, idx: number) => {
+    if (!body || !storeBacked) return;
+    void findInMessage(Number(body.messageId), q, idx, darkTheme).then((res) => {
+      if (!res) return;
+      setFindCount(res.count);
+      setFindIndex(res.activeIndex);
+      setFindFrameUrl(q.trim() ? res.frameUrl : null);
+    });
+  };
+
+  const closeFind = () => {
+    setFindOpen(false);
+    if (findQuery.trim() && body && storeBacked) {
+      void findInMessage(Number(body.messageId), "", 0, darkTheme);
+    }
+    setFindQuery("");
+    setFindCount(0);
+    setFindIndex(0);
+    setFindFrameUrl(null);
+  };
 
   useEffect(() => {
     if (!storeBacked || !activeContactId) {
@@ -786,6 +829,33 @@ export function ReadingPane({
               )}
             </span>
           )}
+          {onCreateEventFromMessage && (
+            <button
+              type="button"
+              className="rp-act-btn"
+              title="Create calendar event from this email"
+              onClick={() => onCreateEventFromMessage(m)}
+            >
+              <Icon name="calendar" size={12} /> Event
+            </button>
+          )}
+          {storeBacked && body && !body.error && (
+            <button
+              type="button"
+              className={`rp-act-btn${findOpen ? " is-active" : ""}`}
+              title="Find in message (Ctrl+Shift+F)"
+              onClick={() => {
+                if (findOpen) {
+                  closeFind();
+                } else {
+                  setFindOpen(true);
+                  window.setTimeout(() => findInputRef.current?.focus(), 0);
+                }
+              }}
+            >
+              <Icon name="search" size={12} /> Find
+            </button>
+          )}
           <span className="rp-act-spacer" />
           <button
             type="button"
@@ -1304,12 +1374,83 @@ export function ReadingPane({
               )}
             </div>
           )}
+          {findOpen && storeBacked && (
+            <div className="rp-find-bar" role="search" aria-label="Find in message">
+              <Icon name="search" size={13} />
+              <input
+                ref={findInputRef}
+                type="search"
+                className="rp-find-input"
+                placeholder="Find in message…"
+                value={findQuery}
+                onChange={(e) => {
+                  const val = e.currentTarget.value;
+                  setFindQuery(val);
+                  runFind(val, 0);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    closeFind();
+                  } else if (e.key === "Enter" && findQuery.trim()) {
+                    e.preventDefault();
+                    const nextIdx =
+                      findCount > 0
+                        ? e.shiftKey
+                          ? (findIndex - 1 + findCount) % findCount
+                          : (findIndex + 1) % findCount
+                        : 0;
+                    runFind(findQuery, nextIdx);
+                  }
+                }}
+              />
+              <span className="rp-find-count">
+                {findQuery.trim()
+                  ? findCount > 0
+                    ? `${findIndex + 1} of ${findCount}`
+                    : "No matches"
+                  : ""}
+              </span>
+              <button
+                type="button"
+                className="rp-act-btn"
+                disabled={findCount === 0}
+                title="Previous match (Shift+Enter)"
+                onClick={() => {
+                  if (findCount === 0) return;
+                  runFind(findQuery, (findIndex - 1 + findCount) % findCount);
+                }}
+              >
+                ↑
+              </button>
+              <button
+                type="button"
+                className="rp-act-btn"
+                disabled={findCount === 0}
+                title="Next match (Enter)"
+                onClick={() => {
+                  if (findCount === 0) return;
+                  runFind(findQuery, (findIndex + 1) % findCount);
+                }}
+              >
+                ↓
+              </button>
+              <button
+                type="button"
+                className="rp-act-btn"
+                title="Close find bar (Esc)"
+                onClick={closeFind}
+              >
+                ×
+              </button>
+            </div>
+          )}
           <iframe
             ref={frameRef}
-            key={`${body.messageId}:${body.frameUrl}`}
+            key={`${body.messageId}:${findFrameUrl ?? body.frameUrl}`}
             className="body-frame"
             title="Message body"
-            src={body.frameUrl}
+            src={findFrameUrl ?? body.frameUrl}
             style={zoom !== 100 ? { zoom: `${String(zoom)}%` } : undefined}
             sandbox="allow-same-origin"
             referrerPolicy="no-referrer"

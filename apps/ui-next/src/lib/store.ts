@@ -2206,3 +2206,61 @@ export async function amalgativeMarkMentionRead(id: string): Promise<void> {
   if (!invoke) return;
   await invoke("amalgative_mark_mention_read", { id });
 }
+
+export interface FindInMessageResult {
+  readonly count: number;
+  readonly activeIndex: number;
+  readonly frameUrl: string;
+}
+
+export async function findInMessage(
+  messageId: number,
+  query: string,
+  matchIndex: number,
+  dark: boolean,
+): Promise<FindInMessageResult | null> {
+  const invoke = invoker();
+  if (!invoke) return null;
+  try {
+    return (await invoke("find_in_message", {
+      messageId,
+      query,
+      matchIndex,
+      dark,
+    })) as FindInMessageResult;
+  } catch {
+    return null;
+  }
+}
+
+export interface CalendarSearchHit {
+  readonly eventId: bigint;
+  readonly calendarId: bigint;
+  readonly calendarName: string;
+  readonly calendarColour: string;
+  readonly summary: string;
+  readonly location: string | null;
+  readonly description: string | null;
+  readonly startUtc: bigint;
+  readonly endUtc: bigint;
+  readonly isAllDay: boolean;
+  readonly isRecurring: boolean;
+}
+
+export async function searchCalendarEvents(
+  query: string,
+  limit = 30,
+): Promise<readonly CalendarSearchHit[]> {
+  const invoke = invoker();
+  if (!invoke) return [];
+  const trimmed = query.trim();
+  if (!trimmed) return [];
+  try {
+    return (await invoke("search_calendar_events", {
+      query: trimmed,
+      limit,
+    })) as CalendarSearchHit[];
+  } catch {
+    return [];
+  }
+}

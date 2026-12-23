@@ -18,4 +18,12 @@ unicodeHost: string | null,
  * show, because `аpple.test` with a Cyrillic а is pixel-identical to
  * `apple.test` and only the punycode says otherwise.
  */
-isInternationalised: boolean, };
+isInternationalised: boolean, 
+/**
+ * URL with known tracking query parameters (`utm_*`, `fbclid`, `gclid`, etc.) stripped.
+ */
+cleanUrl: string, 
+/**
+ * Number of tracking query parameters removed from `url` to produce `clean_url`.
+ */
+strippedParams: number, };

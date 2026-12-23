@@ -703,6 +703,8 @@ pub fn frame_document(body_html: &str, dark: bool) -> String {
          details.lm-quote>.lm-quote-body{{margin-top:6px;padding-left:10px;\
          border-left:2px solid {qborder};opacity:.86}}\
          details.lm-quote[open]>summary{{margin-bottom:4px}}\
+         mark.lm-find-hit{{background:rgba(255,210,60,0.42);color:inherit;border-radius:2px;padding:0 1px}}\
+         mark.lm-find-cur{{background:#ff9500;color:#111;border-radius:2px;padding:0 2px;box-shadow:0 0 0 1px rgba(255,149,0,0.6)}}\
          </style></head><body>{body_html}</body></html>"
     )
 }

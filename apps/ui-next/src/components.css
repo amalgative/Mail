@@ -5859,3 +5859,118 @@
   font-weight: 400;
   color: var(--text-tertiary);
 }
+
+/* --- v0.2.24: In-Message Find Bar, Calendar Global Search, Link Cleaner Badge --- */
+.rp-find-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  margin-bottom: 8px;
+  border-radius: 7px;
+  border: 1px solid var(--separator);
+  background: var(--bg-chrome);
+  color: var(--text-secondary);
+}
+
+.rp-find-input {
+  flex: 1 1 auto;
+  min-width: 140px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 0.78rem;
+}
+
+.rp-find-count {
+  font-size: 0.72rem;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.cal-search-wrap {
+  position: relative;
+}
+
+.cal-search-pop {
+  position: absolute;
+  top: calc(100% + 6px);
+  inset-inline-end: 0;
+  width: 340px;
+  max-height: 360px;
+  overflow-y: auto;
+  z-index: 60;
+  border-radius: 8px;
+  border: 1px solid var(--separator);
+  background: var(--bg-raised);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.3);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cal-search-empty {
+  padding: 10px 12px;
+  font-size: 0.75rem;
+  color: var(--text-tertiary);
+}
+
+.cal-search-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: start;
+  cursor: pointer;
+  font: inherit;
+}
+
+.cal-search-item:hover {
+  background: var(--fill-hover);
+}
+
+.cal-search-item .cal-dot {
+  margin-top: 4px;
+  flex: none;
+}
+
+.cal-search-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.cal-search-main strong {
+  font-size: 0.78rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cal-search-meta {
+  font-size: 0.7rem;
+  color: var(--text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.linkbar-clean-badge {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, #28CD41 18%, transparent);
+  color: #22a736;
+  white-space: nowrap;
+}

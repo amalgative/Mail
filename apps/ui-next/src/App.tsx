@@ -4,7 +4,7 @@ import { MESSAGES } from "./lib/messages";
 import type { MessageBody } from "./ipc/MessageBody";
 import type { ImipInvite } from "./ipc/ImipInvite";
 import type { LinkClick } from "./ipc/LinkClick";
-import { allowRemoteFrom, amalgativeConfigSyncPull, amalgativeConfigSyncPush, amalgativeGetConfig, amalgativeListMentions, applyAppimageUpdate, archiveMessages, archiveSubscriptionSender, autoArchiveSubscriptionSender, cancelSubmission, checkForUpdates, composeAndQueue, createMailbox, deleteMailbox, deleteMessages, discardSubmission, dismissFollowUp, emptyMailbox, exportMailboxMbox, exportMessageEml, fetchMessageRawSource, getLocalVaultStatus, listFollowUps, listSavedDrafts, listSnoozed, listSubscriptions, loadAccountStatus, loadAiSettings, loadBody, loadContacts, loadMailboxes, loadMessageImip, loadMessages, loadOccurrences, loadOutbox, loadSmartMailboxes, loadThreadMessages, loadUnifiedMessages, markAllRead, markMessagesJunk, moveMessages, notifyDesktop, oneClickUnsubscribe, openAttachment, openExternalUrl, openMessageWindow, previewAttachment, readEmlFilePreview, reconsentAccount, removeSavedDraft, removeSmartMailbox, renameMailbox, reportReady, rescheduleSubmission, resolveAmalgativeMailLink, respondToImip, restartIntoUpdate, retrySubmission, runRulesOnMailbox, runRulesOnMessages, saveAttachment, saveContactEntry, saveSmartMailbox, searchMessages, sendSubmissionNow, setFollowUp, setMessageFlagColour, setMessagesFlags, snoozeFollowUp, snoozeMessages, syncNow, takeLaunchAction, unlockLocalVault, unsnoozeMessages, type AttachmentPreviewDto, type FollowUpItemDto, type Loaded, type SubscriptionSenderDto, type UnifiedKind, type UpdateInstallResultDto } from "./lib/store";
+import { allowRemoteFrom, amalgativeConfigSyncPull, amalgativeConfigSyncPush, amalgativeGetConfig, amalgativeListMentions, applyAppimageUpdate, archiveMessages, archiveSubscriptionSender, autoArchiveSubscriptionSender, cancelSubmission, checkForUpdates, composeAndQueue, createMailbox, deleteMailbox, deleteMessages, discardSubmission, dismissFollowUp, emptyMailbox, exportMailboxMbox, exportMessageEml, fetchMessageRawSource, getLocalVaultStatus, listFollowUps, listSavedDrafts, listSnoozed, listSubscriptions, loadAccountStatus, loadAiSettings, loadBody, loadContacts, loadMailboxes, loadMessageImip, loadMessages, loadOccurrences, loadOutbox, loadSmartMailboxes, loadThreadMessages, loadUnifiedMessages, markAllRead, markMessagesJunk, moveMessages, notifyDesktop, oneClickUnsubscribe, openAttachment, openExternalUrl, openMessageWindow, parseNaturalEventText, previewAttachment, readEmlFilePreview, reconsentAccount, removeSavedDraft, removeSmartMailbox, renameMailbox, reportReady, rescheduleSubmission, resolveAmalgativeMailLink, respondToImip, restartIntoUpdate, retrySubmission, runRulesOnMailbox, runRulesOnMessages, saveAttachment, saveContactEntry, saveSmartMailbox, searchCalendarEvents, searchMessages, sendSubmissionNow, setFollowUp, setMessageFlagColour, setMessagesFlags, snoozeFollowUp, snoozeMessages, syncNow, takeLaunchAction, unlockLocalVault, unsnoozeMessages, type AttachmentPreviewDto, type CalendarSearchHit, type FollowUpItemDto, type Loaded, type SubscriptionSenderDto, type UnifiedKind, type UpdateInstallResultDto } from "./lib/store";
 import type { UpdateCheckResultDto } from "./ipc/UpdateCheckResultDto";
 import { exportAppPrefsSnapshot, formatHoldDuration, getAiEnabledPref, getAutoCheckUpdatesPref, getAutoDownloadUpdatesPref, getMailTags, getMarkReadDelayMs, getMessageTagsMap, getMinimizeOnClosePref, getMutedThreads, getNotificationsPref, getShowAvatarsPref, getSkippedUpdateVersionPref, getUndoHoldSecs, hasAiEnabledPref, importAppPrefsSnapshot, removeTagFromAllMessages, saveMailTags, setAiEnabledPref, setSkippedUpdateVersionPref, toggleMessageTag, toggleThreadMuted, type AppPrefsSnapshot, type MailTag } from "./lib/prefs";
 import type { ComposeSeed } from "./ipc/ComposeSeed";
@@ -12,7 +12,7 @@ import type { OutboxEntry } from "./ipc/OutboxEntry";
 import type { SnoozedItem } from "./ipc/SnoozedItem";
 import type { ThreadMember } from "./ipc/ThreadMember";
 import { AssistantPanel } from "./components/AssistantPanel";
-import { CalendarView, type CalendarSpan } from "./components/CalendarView";
+import { CalendarView, type CalendarEventSeed, type CalendarSpan } from "./components/CalendarView";
 import { ContactsView } from "./components/ContactsView";
 import { OutboxView } from "./components/OutboxView";
 import { SnoozedView } from "./components/SnoozedView";
@@ -27,7 +27,7 @@ import type { AccountStatus } from "./ipc/AccountStatus";
 import { startFrameProbe } from "./lib/frames";
 import type { SyncProgress } from "./ipc/SyncProgress";
 import type { StoreBox } from "./components/Sidebar";
-import type { LayoutMode, SortKey } from "./lib/types";
+import type { LayoutMode, Message, SortKey } from "./lib/types";
 import { Icon } from "./components/Icon";
 import { AccountError } from "./components/AccountError";
 import { Sidebar } from "./components/Sidebar";
@@ -513,6 +513,11 @@ export function App() {
     return new Date(d.getFullYear(), d.getMonth(), d.getDate());
   });
   const [calSearch, setCalSearch] = useState("");
+  const [calSearchHits, setCalSearchHits] = useState<readonly CalendarSearchHit[]>([]);
+  const [calSearchOpen, setCalSearchOpen] = useState(false);
+  const [calEventSeed, setCalEventSeed] = useState<CalendarEventSeed | null>(null);
+  const [calFocusEventId, setCalFocusEventId] = useState<number | null>(null);
+  const [rpFindTick, setRpFindTick] = useState(0);
   const [calNewEventTick, setCalNewEventTick] = useState(0);
   const [calJumpOpen, setCalJumpOpen] = useState(false);
   const [quickFilter, setQuickFilter] = useState<ListQuickFilter>("all");
@@ -2537,6 +2542,8 @@ export function App() {
           asciiHost: host,
           unicodeHost: host,
           isInternationalised: false,
+          cleanUrl: url,
+          strippedParams: 0,
         });
         return;
       }
@@ -2744,6 +2751,19 @@ export function App() {
       if (paletteOpen && e.key === "Escape") {
         e.preventDefault();
         setPaletteOpen(false);
+        return;
+      }
+      if (
+        mode === "mail" &&
+        (e.ctrlKey || e.metaKey) &&
+        e.shiftKey &&
+        e.key.toLowerCase() === "f" &&
+        !settingsOpen &&
+        !paletteOpen &&
+        !quickLook
+      ) {
+        e.preventDefault();
+        setRpFindTick((t) => t + 1);
         return;
       }
       const cmd = matchShortcut(e, modifier);
@@ -2986,6 +3006,74 @@ export function App() {
     });
   }, [frameProbe]);
 
+  useEffect(() => {
+    if (mode !== "calendar" || source !== "store") return;
+    const q = calSearch.trim();
+    if (!q) {
+      setCalSearchHits([]);
+      return;
+    }
+    let live = true;
+    const t = window.setTimeout(() => {
+      void searchCalendarEvents(q, 25).then((hits) => {
+        if (live) setCalSearchHits(hits);
+      });
+    }, 180);
+    return () => {
+      live = false;
+      window.clearTimeout(t);
+    };
+  }, [mode, source, calSearch]);
+
+  const onCreateEventFromMessage = useCallback(
+    (m: Message) => {
+      const attendeeSet = new Set<string>();
+      if (m.from.addr) attendeeSet.add(m.from.addr.trim());
+      for (const r of [...m.to, ...(m.cc ?? [])]) {
+        if (r.addr) attendeeSet.add(r.addr.trim());
+      }
+      const cleanSubject = m.subject.replace(/^(?:re|fwd|fw):\s*/i, "").trim() || "(No title)";
+      const descParts = [
+        m.preview ? m.preview.trim() : "",
+        `From: ${m.from.name ? `${m.from.name} <${m.from.addr}>` : m.from.addr}`,
+        `Original email: amalgative-mail://open?messageId=${m.id}`,
+      ].filter(Boolean);
+      const seedBase: CalendarEventSeed = {
+        summary: cleanSubject,
+        description: descParts.join("\n\n"),
+        attendees: [...attendeeSet].slice(0, 15),
+      };
+      const openSeed = (seed: CalendarEventSeed) => {
+        if (seed.startUtc) {
+          setCalAnchor(new Date(seed.startUtc * 1000));
+        }
+        setCalEventSeed(seed);
+        setMode("calendar");
+      };
+      if (source === "store") {
+        void parseNaturalEventText(`${cleanSubject} ${m.preview ?? ""}`.slice(0, 240))
+          .then((parsed) => {
+            if (parsed && Number(parsed.startUtc) > 0) {
+              openSeed({
+                ...seedBase,
+                startUtc: Number(parsed.startUtc),
+                endUtc:
+                  Number(parsed.endUtc) > Number(parsed.startUtc)
+                    ? Number(parsed.endUtc)
+                    : Number(parsed.startUtc) + 3600,
+              });
+            } else {
+              openSeed(seedBase);
+            }
+          })
+          .catch(() => openSeed(seedBase));
+      } else {
+        openSeed(seedBase);
+      }
+    },
+    [source],
+  );
+
   return (
     <div
       className="shell"
@@ -3206,15 +3294,85 @@ export function App() {
                 ▶
               </button>
             </div>
-            <div className="cal-tb-search">
+            <div className="cal-tb-search cal-search-wrap">
               <Icon name="search" size={14} />
               <input
                 type="search"
                 aria-label="Search calendar"
-                placeholder="Search"
+                placeholder="Search all events…"
                 value={calSearch}
-                onChange={(e) => setCalSearch(e.currentTarget.value)}
+                onFocus={() => setCalSearchOpen(true)}
+                onBlur={() => window.setTimeout(() => setCalSearchOpen(false), 180)}
+                onChange={(e) => {
+                  setCalSearch(e.currentTarget.value);
+                  setCalSearchOpen(true);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    setCalSearch("");
+                    setCalSearchHits([]);
+                    setCalSearchOpen(false);
+                  }
+                }}
               />
+              {calSearchOpen && calSearch.trim().length > 0 && (
+                <div className="cal-search-pop" role="listbox" aria-label="Matching calendar events">
+                  {calSearchHits.length === 0 ? (
+                    <div className="cal-search-empty">No matching events across your calendars.</div>
+                  ) : (
+                    calSearchHits.map((hit) => {
+                      const startDate = new Date(Number(hit.startUtc) * 1000);
+                      const when = hit.isAllDay
+                        ? startDate.toLocaleDateString(undefined, {
+                            year: "numeric",
+                            month: "short",
+                            day: "numeric",
+                          })
+                        : startDate.toLocaleString(undefined, {
+                            year: "numeric",
+                            month: "short",
+                            day: "numeric",
+                            hour: "numeric",
+                            minute: "2-digit",
+                          });
+                      return (
+                        <button
+                          key={`${String(hit.eventId)}-${String(hit.startUtc)}`}
+                          type="button"
+                          className="cal-search-item"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => {
+                            setCalAnchor(
+                              new Date(
+                                startDate.getFullYear(),
+                                startDate.getMonth(),
+                                startDate.getDate(),
+                              ),
+                            );
+                            if (calSpan === "year") setCalSpan("month");
+                            setCalFocusEventId(Number(hit.eventId));
+                            setCalSearchOpen(false);
+                          }}
+                        >
+                          <span
+                            className="cal-dot"
+                            style={{ background: hit.calendarColour }}
+                            aria-hidden="true"
+                          />
+                          <span className="cal-search-main">
+                            <strong>{hit.summary}</strong>
+                            <span className="cal-search-meta">
+                              {when}
+                              {hit.location ? ` · ${hit.location}` : ""}
+                              {` · ${hit.calendarName}`}
+                            </span>
+                          </span>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              )}
             </div>
           </>
         ) : mode === "contacts" ? (
@@ -3450,6 +3608,10 @@ export function App() {
             onConsumedNewEvent={() => setCalNewEventTick(0)}
             pendingImportIcsPath={pendingImportIcsPath}
             onConsumedImportIcs={() => setPendingImportIcsPath(null)}
+            pendingEventSeed={calEventSeed}
+            onConsumedEventSeed={() => setCalEventSeed(null)}
+            pendingFocusEventId={calFocusEventId}
+            onConsumedFocusEvent={() => setCalFocusEventId(null)}
             showRail={sidebar}
             refreshTick={syncRefreshTick}
             onOpenContacts={() => setMode("contacts")}
@@ -3853,6 +4015,9 @@ export function App() {
                 storeBacked: true,
               }
             : {})}
+          onCreateEventFromMessage={onCreateEventFromMessage}
+          darkTheme={theme !== "light"}
+          findOpenTick={rpFindTick}
           onReply={onReplySelected}
           onReplyAll={onReplyAllSelected}
           onForward={onForwardSelected}
@@ -4010,7 +4175,15 @@ export function App() {
 
       {linkClick && (
         <div className="linkbar" role="alertdialog">
-          <div className="linkbar-url">{linkClick.url}</div>
+          <div className="linkbar-url">
+            {linkClick.strippedParams > 0 ? linkClick.cleanUrl : linkClick.url}
+          </div>
+          {linkClick.strippedParams > 0 && (
+            <span className="linkbar-clean-badge">
+              Stripped {linkClick.strippedParams} tracking param
+              {linkClick.strippedParams === 1 ? "" : "s"}
+            </span>
+          )}
           {linkClick.isInternationalised && (
             <div className="linkbar-idn">
               This host is internationalised. It resolves to{" "}
@@ -4022,24 +4195,41 @@ export function App() {
               type="button"
               className="blocked-btn primary"
               onClick={() => {
+                const target =
+                  linkClick.strippedParams > 0 ? linkClick.cleanUrl : linkClick.url;
+                void openExternalUrl(target)
+                  .then(() => setLinkClick(null))
+                  .catch((e) => setActionError(String(e)));
+              }}
+            >
+              {linkClick.strippedParams > 0 ? "Open Clean Link" : "Open in Browser"}
+            </button>
+          )}
+          {linkClick.strippedParams > 0 && /^https?:\/\//i.test(linkClick.url.trim()) && (
+            <button
+              type="button"
+              className="blocked-btn"
+              onClick={() => {
                 const target = linkClick.url;
                 void openExternalUrl(target)
                   .then(() => setLinkClick(null))
                   .catch((e) => setActionError(String(e)));
               }}
             >
-              Open in Browser
+              Open Original
             </button>
           )}
           <button
             type="button"
             className="blocked-btn"
             onClick={() => {
-              void navigator.clipboard?.writeText(linkClick.url);
+              const target =
+                linkClick.strippedParams > 0 ? linkClick.cleanUrl : linkClick.url;
+              void navigator.clipboard?.writeText(target);
               setLinkClick(null);
             }}
           >
-            Copy Link
+            {linkClick.strippedParams > 0 ? "Copy Clean URL" : "Copy Link"}
           </button>
           <button type="button" className="blocked-btn" onClick={() => setLinkClick(null)}>
             Dismiss

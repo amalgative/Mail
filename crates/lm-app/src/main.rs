@@ -3705,7 +3705,7 @@ async fn create_mailbox(
         return Err("folder name is too long".into());
     }
     let now = unix_now();
-    let (mb_id, wake_imap) = state
+    let mb_res = state
         .writer
         .write(move |conn| {
             let kind: Option<String> = conn
@@ -3735,7 +3735,8 @@ async fn create_mailbox(
                 return Ok(Err(e.to_string()));
             }
             let mb_id = conn.last_insert_rowid();
-            let wake_imap = if kind == "imap" {
+            let is_graph = ms_graph::is_graph_account(conn, account_id);
+            let wake_imap = if kind == "imap" && !is_graph {
                 let _ = lm_store::operations::enqueue(
                     conn,
                     lm_store::operations::NewOperation {
@@ -3752,10 +3753,23 @@ async fn create_mailbox(
             } else {
                 false
             };
-            Ok(Ok((mb_id, wake_imap)))
+            Ok(Ok((mb_id, wake_imap, is_graph, trimmed)))
         })
         .await
         .map_err(|e| e.to_string())??;
+    let (mb_id, wake_imap, is_graph, folder_name) = mb_res;
+    if is_graph {
+        let writer = state.writer.clone();
+        tokio::task::spawn_blocking(move || {
+            let _ = ms_graph::create_graph_mail_folder_blocking(
+                &writer,
+                account_id,
+                mb_id,
+                &folder_name,
+                now,
+            );
+        });
+    }
     if wake_imap {
         sync_engine::notify_outbound(account_id, mb_id);
     }
@@ -4894,6 +4908,34 @@ async fn list_unified_messages(
 }
 
 #[tauri::command]
+async fn find_in_message(
+    body_state: tauri::State<'_, body::BodyState>,
+    message_id: i64,
+    query: String,
+    match_index: usize,
+    dark: bool,
+) -> Result<body::FindInMessageResult, String> {
+    body::find_in_current_body(&body_state.current, message_id, &query, match_index, dark)
+}
+
+#[tauri::command]
+async fn search_calendar_events(
+    state: tauri::State<'_, StoreHandles>,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<calendar::CalendarSearchHit>, String> {
+    let token = tokio_util::sync::CancellationToken::new();
+    let lim = limit.unwrap_or(30);
+    state
+        .reader
+        .read(&token, move |conn| {
+            Ok(calendar::search_events(conn, &query, lim))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn rename_mailbox(
     state: tauri::State<'_, StoreHandles>,
     mailbox_id: i64,
@@ -4903,7 +4945,8 @@ async fn rename_mailbox(
     if trimmed.is_empty() {
         return Err("folder name is required".into());
     }
-    state
+    let name_for_graph = trimmed.clone();
+    let graph_meta = state
         .writer
         .write(move |conn| {
             let role: Option<String> = conn
@@ -4920,16 +4963,39 @@ async fn rename_mailbox(
             ) {
                 return Ok(Err("cannot rename a system folder".to_string()));
             }
-            if let Err(e) = conn.execute(
-                "UPDATE mailboxes SET name = ?2, path = ?2 WHERE id = ?1",
-                rusqlite::params![mailbox_id, trimmed],
-            ) {
+            let graph_meta = ms_graph::graph_mailbox_meta(conn, mailbox_id);
+            let res = if graph_meta.is_some() {
+                conn.execute(
+                    "UPDATE mailboxes SET name = ?2 WHERE id = ?1",
+                    rusqlite::params![mailbox_id, trimmed],
+                )
+            } else {
+                conn.execute(
+                    "UPDATE mailboxes SET name = ?2, path = ?2 WHERE id = ?1",
+                    rusqlite::params![mailbox_id, trimmed],
+                )
+            };
+            if let Err(e) = res {
                 return Ok(Err(e.to_string()));
             }
-            Ok(Ok(()))
+            Ok(Ok(graph_meta))
         })
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())??;
+    if let Some((acct_id, fid)) = graph_meta {
+        let writer = state.writer.clone();
+        let now = unix_now();
+        tokio::task::spawn_blocking(move || {
+            let _ = ms_graph::rename_graph_mail_folder_blocking(
+                &writer,
+                acct_id,
+                &fid,
+                &name_for_graph,
+                now,
+            );
+        });
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -4937,7 +5003,7 @@ async fn delete_mailbox(
     state: tauri::State<'_, StoreHandles>,
     mailbox_id: i64,
 ) -> Result<(), String> {
-    state
+    let graph_meta = state
         .writer
         .write(move |conn| {
             let role: Option<String> = conn
@@ -4954,13 +5020,25 @@ async fn delete_mailbox(
             ) {
                 return Ok(Err("cannot delete a system folder".to_string()));
             }
+            let graph_meta = ms_graph::graph_mailbox_meta(conn, mailbox_id);
             if let Err(e) = conn.execute("DELETE FROM mailboxes WHERE id = ?1", [mailbox_id]) {
                 return Ok(Err(e.to_string()));
             }
-            Ok(Ok(()))
+            if let Some((acct_id, ref fid)) = graph_meta {
+                let _ = ms_graph::clear_graph_delta_link(conn, acct_id, fid);
+            }
+            Ok(Ok(graph_meta))
         })
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())??;
+    if let Some((acct_id, fid)) = graph_meta {
+        let writer = state.writer.clone();
+        let now = unix_now();
+        tokio::task::spawn_blocking(move || {
+            let _ = ms_graph::delete_graph_mail_folder_blocking(&writer, acct_id, &fid, now);
+        });
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -6944,6 +7022,8 @@ fn main() {
             list_unified_messages,
             rename_mailbox,
             delete_mailbox,
+            find_in_message,
+            search_calendar_events,
             sync_caldav_source,
             sync_carddav_source,
             export_message_eml,

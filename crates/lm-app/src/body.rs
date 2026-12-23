@@ -159,15 +159,20 @@ pub struct SavedAttachment {
 pub struct Rendered {
     pub message_id: i64,
     pub html: String,
-    /// The `lmmail-body:` URL the frame was last served from.
-    ///
-    /// ⚠⚠ Recorded rather than reconstructed, and the difference matters:
-    /// rebuilding it here would mean a second copy of the dark/light suffix
-    /// `body_target` parses, and the two would disagree the first time either
-    /// moved. `serve_link` sends the frame back to the URL it actually came
-    /// from, not to one this module believes it came from.
     pub frame_uri: String,
     pub remote_allowed: bool,
+    pub find_query: String,
+    pub find_index: usize,
+    pub find_rev: u64,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq, Eq, ts_rs::TS)]
+#[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
+#[serde(rename_all = "camelCase")]
+pub struct FindInMessageResult {
+    pub count: usize,
+    pub active_index: usize,
+    pub frame_url: String,
 }
 
 /// The one body currently rendered.
@@ -401,8 +406,183 @@ pub fn serve_body(current: &Current, uri: &str) -> Res {
         // the webview into.
         .header("X-Content-Type-Options", "nosniff")
         .header("Referrer-Policy", "no-referrer")
-        .body(lm_sanitize::frame_document(&rendered.html, dark).into_bytes())
+        .body({
+            let html_to_render = if rendered.find_query.is_empty() {
+                rendered.html.clone()
+            } else {
+                highlight_html_matches(&rendered.html, &rendered.find_query, rendered.find_index).0
+            };
+            lm_sanitize::frame_document(&html_to_render, dark).into_bytes()
+        })
         .expect("body response")
+}
+
+/// Case-insensitive text-node highlighter for sanitized message HTML.
+/// Never modifies HTML tags, attributes, or `&entity;` sequences.
+/// Returns `(highlighted_html, total_matches)`.
+pub fn highlight_html_matches(html: &str, query: &str, active_index: usize) -> (String, usize) {
+    let needle = query.trim();
+    if needle.is_empty() {
+        return (html.to_string(), 0);
+    }
+    let needle_lower = needle.to_lowercase();
+    let needle_chars: Vec<char> = needle_lower.chars().collect();
+    if needle_chars.is_empty() {
+        return (html.to_string(), 0);
+    }
+
+    let mut total = 0usize;
+    let mut in_tag = false;
+    let mut text_buf = String::new();
+    let flush_count = |buf: &mut String, total_acc: &mut usize| {
+        if buf.is_empty() {
+            return;
+        }
+        let orig_chars: Vec<char> = buf.chars().collect();
+        let lower_chars: Vec<char> = orig_chars
+            .iter()
+            .map(|c| c.to_lowercase().next().unwrap_or(*c))
+            .collect();
+        let n = needle_chars.len();
+        let mut i = 0;
+        while i < orig_chars.len() {
+            if orig_chars[i] == '&' {
+                if let Some(semi) = orig_chars[i..].iter().take(12).position(|&c| c == ';') {
+                    i += semi + 1;
+                    continue;
+                }
+            }
+            if i + n <= lower_chars.len() && lower_chars[i..i + n] == needle_chars[..] {
+                *total_acc += 1;
+                i += n;
+            } else {
+                i += 1;
+            }
+        }
+        buf.clear();
+    };
+    for ch in html.chars() {
+        if ch == '<' {
+            flush_count(&mut text_buf, &mut total);
+            in_tag = true;
+        } else if ch == '>' && in_tag {
+            in_tag = false;
+        } else if !in_tag {
+            text_buf.push(ch);
+        }
+    }
+    flush_count(&mut text_buf, &mut total);
+
+    if total == 0 {
+        return (html.to_string(), 0);
+    }
+    let clamped_active = active_index % total;
+
+    let mut out = String::with_capacity(html.len() + total * 40);
+    let mut match_idx = 0usize;
+    in_tag = false;
+    text_buf.clear();
+
+    let emit_text = |buf: &mut String, out_html: &mut String, cur_idx: &mut usize| {
+        if buf.is_empty() {
+            return;
+        }
+        let orig_chars: Vec<char> = buf.chars().collect();
+        let lower_chars: Vec<char> = orig_chars
+            .iter()
+            .map(|c| c.to_lowercase().next().unwrap_or(*c))
+            .collect();
+        let n = needle_chars.len();
+        let mut i = 0;
+        while i < orig_chars.len() {
+            if orig_chars[i] == '&' {
+                if let Some(semi) = orig_chars[i..].iter().take(12).position(|&c| c == ';') {
+                    for &c in &orig_chars[i..=i + semi] {
+                        out_html.push(c);
+                    }
+                    i += semi + 1;
+                    continue;
+                }
+            }
+            if i + n <= lower_chars.len() && lower_chars[i..i + n] == needle_chars[..] {
+                let is_cur = *cur_idx == clamped_active;
+                if is_cur {
+                    out_html
+                        .push_str("<mark class=\"lm-find-hit lm-find-cur\" id=\"lm-find-cur\">");
+                } else {
+                    out_html.push_str("<mark class=\"lm-find-hit\">");
+                }
+                for &c in &orig_chars[i..i + n] {
+                    out_html.push(c);
+                }
+                out_html.push_str("</mark>");
+                *cur_idx += 1;
+                i += n;
+            } else {
+                out_html.push(orig_chars[i]);
+                i += 1;
+            }
+        }
+        buf.clear();
+    };
+
+    for ch in html.chars() {
+        if ch == '<' {
+            emit_text(&mut text_buf, &mut out, &mut match_idx);
+            in_tag = true;
+            out.push(ch);
+        } else if ch == '>' && in_tag {
+            in_tag = false;
+            out.push(ch);
+        } else if in_tag {
+            out.push(ch);
+        } else {
+            text_buf.push(ch);
+        }
+    }
+    emit_text(&mut text_buf, &mut out, &mut match_idx);
+    (out, total)
+}
+
+pub fn find_in_current_body(
+    current: &Current,
+    message_id: i64,
+    query: &str,
+    match_index: usize,
+    dark: bool,
+) -> Result<FindInMessageResult, String> {
+    let mut rendered = current.lock().expect("body mutex");
+    if rendered.message_id != message_id || rendered.message_id == 0 {
+        return Err("message body is not currently loaded".into());
+    }
+    let trimmed = query.trim().to_string();
+    rendered.find_query = trimmed.clone();
+    rendered.find_rev = rendered.find_rev.wrapping_add(1);
+    let rev = rendered.find_rev;
+    let theme = if dark { "dark" } else { "light" };
+    if trimmed.is_empty() {
+        rendered.find_index = 0;
+        return Ok(FindInMessageResult {
+            count: 0,
+            active_index: 0,
+            frame_url: format!(
+                "{}://localhost/m{message_id}/{theme}",
+                lm_sanitize::BODY_SCHEME
+            ),
+        });
+    }
+    let (_, count) = highlight_html_matches(&rendered.html, &trimmed, match_index);
+    let active_index = if count > 0 { match_index % count } else { 0 };
+    rendered.find_index = active_index;
+    let hash = if count > 0 { "#lm-find-cur" } else { "" };
+    Ok(FindInMessageResult {
+        count,
+        active_index,
+        frame_url: format!(
+            "{}://localhost/m{message_id}/{theme}/f{rev}{hash}",
+            lm_sanitize::BODY_SCHEME
+        ),
+    })
 }
 
 /// Layer 5 — `lmmail-cid:`, which resolves only to parts of *this* message.
@@ -539,6 +719,7 @@ fn inline_resource(mime: &str, bytes: Vec<u8>) -> Res {
 /// would make a typo in the URL render every message in the wrong colours with
 /// nothing to indicate why.
 fn body_target(uri: &str) -> Option<(i64, bool)> {
+    let uri = uri.strip_suffix("#lm-find-cur").unwrap_or(uri);
     let rest = uri
         .strip_prefix(lm_sanitize::BODY_SCHEME)?
         .strip_prefix("://")?;
@@ -553,8 +734,11 @@ fn body_target(uri: &str) -> Option<(i64, bool)> {
         "light" => false,
         _ => return None,
     };
-    if segs.next().is_some() {
-        return None;
+    if let Some(extra) = segs.next() {
+        extra.strip_prefix('f')?.parse::<u64>().ok()?;
+        if segs.next().is_some() {
+            return None;
+        }
     }
     Some((id, dark))
 }
@@ -708,6 +892,9 @@ pub fn render(
         // is the honest state: no frame has been served yet.
         frame_uri: String::new(),
         remote_allowed: out.remote_allowed,
+        find_query: String::new(),
+        find_index: 0,
+        find_rev: 0,
     };
     Ok(out)
 }
@@ -898,6 +1085,81 @@ pub struct LinkClick {
     /// show, because `аpple.test` with a Cyrillic а is pixel-identical to
     /// `apple.test` and only the punycode says otherwise.
     pub is_internationalised: bool,
+    /// URL with known tracking query parameters (`utm_*`, `fbclid`, `gclid`, etc.) stripped.
+    pub clean_url: String,
+    /// Number of tracking query parameters removed from `url` to produce `clean_url`.
+    pub stripped_params: usize,
+}
+
+fn is_tracking_param(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    lower.starts_with("utm_")
+        || lower.starts_with("mc_")
+        || lower.starts_with("oly_")
+        || lower.starts_with("vero_")
+        || lower.starts_with("_hs")
+        || matches!(
+            lower.as_str(),
+            "fbclid"
+                | "gclid"
+                | "dclid"
+                | "gbraid"
+                | "wbraid"
+                | "msclkid"
+                | "yclid"
+                | "igshid"
+                | "mkt_tok"
+                | "trk"
+                | "trkcampaign"
+                | "si"
+                | "spm"
+                | "ref_src"
+                | "ref_url"
+                | "s_cid"
+                | "icid"
+                | "ncid"
+                | "srsltid"
+        )
+}
+
+/// Remove known email/ad tracking query parameters from an HTTP(S) URL.
+/// Returns `(cleaned_url, removed_param_count)`.
+pub fn strip_tracking_params(raw_url: &str) -> (String, usize) {
+    let Ok(mut parsed) = tauri::Url::parse(raw_url) else {
+        return (raw_url.to_string(), 0);
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return (raw_url.to_string(), 0);
+    }
+    let pairs: Vec<(String, String)> = parsed
+        .query_pairs()
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    if pairs.is_empty() {
+        return (raw_url.to_string(), 0);
+    }
+    let mut kept: Vec<(String, String)> = Vec::with_capacity(pairs.len());
+    let mut stripped = 0usize;
+    for (k, v) in pairs {
+        if is_tracking_param(&k) {
+            stripped += 1;
+        } else {
+            kept.push((k, v));
+        }
+    }
+    if stripped == 0 {
+        return (raw_url.to_string(), 0);
+    }
+    if kept.is_empty() {
+        parsed.set_query(None);
+    } else {
+        let mut ser = parsed.query_pairs_mut();
+        ser.clear();
+        for (k, v) in &kept {
+            ser.append_pair(k, v);
+        }
+    }
+    (parsed.to_string(), stripped)
 }
 
 /// Layer 6 — `lmmail-link:`.
@@ -950,6 +1212,7 @@ pub fn serve_link<R: tauri::Runtime>(
     };
 
     let d = lm_sanitize::describe_link(&want.url);
+    let (clean_url, stripped_params) = strip_tracking_params(&d.url);
 
     let _ = tauri::Emitter::emit(
         app,
@@ -960,6 +1223,8 @@ pub fn serve_link<R: tauri::Runtime>(
             ascii_host: d.ascii_host,
             unicode_host: d.unicode_host,
             is_internationalised: d.is_internationalised,
+            clean_url,
+            stripped_params,
         },
     );
 
@@ -2539,8 +2804,7 @@ mod tests {
         Current::new(std::sync::Mutex::new(Rendered {
             message_id: id,
             html: html.into(),
-            frame_uri: String::new(),
-            remote_allowed: false,
+            ..Rendered::default()
         }))
     }
 
@@ -3067,9 +3331,7 @@ mod tests {
 
         let cur: Current = std::sync::Arc::new(std::sync::Mutex::new(Rendered {
             message_id: 1,
-            html: String::new(),
-            frame_uri: String::new(),
-            remote_allowed: false,
+            ..Rendered::default()
         }));
         assert_eq!(serve_body(&cur, &url).status(), http::StatusCode::OK);
         assert_eq!(
@@ -3223,5 +3485,35 @@ Please confirm.\r\n";
 
         let plain = b"From: alice@example.com\r\nSubject: Local note\r\n\r\nHello";
         assert!(extract_sender_trust(plain).is_none());
+    }
+
+    #[test]
+    fn highlight_html_matches_wraps_text_only_and_tracks_active_index() {
+        let html = "<p class=\"hello\">Hello world, HELLO again &amp; hello!</p>";
+        let (out, count) = highlight_html_matches(html, "hello", 1);
+        assert_eq!(count, 3);
+        assert!(out.starts_with("<p class=\"hello\">"));
+        assert!(out.contains("<mark class=\"lm-find-hit\">Hello</mark>"));
+        assert!(
+            out.contains("<mark class=\"lm-find-hit lm-find-cur\" id=\"lm-find-cur\">HELLO</mark>")
+        );
+        assert!(out.contains("&amp; <mark class=\"lm-find-hit\">hello</mark>"));
+    }
+
+    #[test]
+    fn strip_tracking_params_removes_trackers_and_preserves_real_query() {
+        let (clean, n) = strip_tracking_params(
+            "https://example.com/item?id=42&utm_source=newsletter&utm_medium=email&fbclid=xyz123#top",
+        );
+        assert_eq!(n, 3);
+        assert_eq!(clean, "https://example.com/item?id=42#top");
+
+        let (clean2, n2) = strip_tracking_params("https://example.com/page?utm_campaign=launch");
+        assert_eq!(n2, 1);
+        assert_eq!(clean2, "https://example.com/page");
+
+        let (untouched, n3) = strip_tracking_params("https://example.com/doc?page=2&lang=en");
+        assert_eq!(n3, 0);
+        assert_eq!(untouched, "https://example.com/doc?page=2&lang=en");
     }
 }
