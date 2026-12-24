@@ -1339,7 +1339,7 @@ fn ingest_health_at(dir: std::path::PathBuf, locale: &str) -> IngestHealth {
 
 /// Runs the probe in a temporary directory and removes it afterwards.
 fn ingest_health(locale: &str) -> IngestHealth {
-    let dir = std::env::temp_dir().join(format!("lm-mail-ingest-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("amalgative-mail-ingest-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let out = ingest_health_at(dir.clone(), locale);
     let _ = std::fs::remove_dir_all(&dir);
@@ -2654,32 +2654,55 @@ async fn set_messages_flags(
     flagged: Option<bool>,
 ) -> Result<usize, String> {
     let writer = state.writer.clone();
-    let ids_for_graph = message_ids.clone();
-    let changed = run_message_batch(&state, message_ids, move |conn, id, now| {
-        imap_ops::set_message_flags(conn, id, mailbox_id, seen, flagged, now)
-            .map_err(|e| e.to_string())
-    })
-    .await?;
-    if changed > 0 && (seen.is_some() || flagged.is_some()) {
-        let targets = writer
-            .write(move |conn| {
-                Ok(ms_graph::graph_remote_targets_for_messages(
-                    conn,
-                    &ids_for_graph,
-                ))
-            })
-            .await
-            .unwrap_or_default();
-        if !targets.is_empty() {
-            let now = unix_now();
-            tauri::async_runtime::spawn_blocking(move || {
-                for (account_id, remote_id) in targets {
-                    let _ = ms_graph::update_graph_message_flags_blocking(
-                        &writer, account_id, &remote_id, seen, flagged, now,
-                    );
+    let now = unix_now();
+    let (changed, notify, targets) = writer
+        .write(move |conn| {
+            let targets = if seen.is_some() || flagged.is_some() {
+                ms_graph::graph_remote_targets_for_messages(conn, &message_ids)
+            } else {
+                Vec::new()
+            };
+            let mut changed = 0usize;
+            let mut notify_set = std::collections::HashSet::new();
+            for id in message_ids {
+                match imap_ops::set_message_flags(conn, id, mailbox_id, seen, flagged, now) {
+                    Ok(imap_ops::ActionOutcome::Queued {
+                        account_id,
+                        mailbox_id,
+                        ..
+                    }) => {
+                        changed += 1;
+                        notify_set.insert((account_id, mailbox_id));
+                    }
+                    Ok(imap_ops::ActionOutcome::LocalOnly) => changed += 1,
+                    Ok(imap_ops::ActionOutcome::NoOp) => {}
+                    Err(e) => {
+                        return Ok(Err::<(usize, Vec<(i64, i64)>, Vec<(i64, String)>), String>(
+                            e.to_string(),
+                        ))
+                    }
                 }
-            });
-        }
+            }
+            Ok(Ok((
+                changed,
+                notify_set.into_iter().collect::<Vec<_>>(),
+                targets,
+            )))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+    for (account_id, mb) in notify {
+        sync_engine::notify_outbound(account_id, mb);
+    }
+    if changed > 0 && (seen.is_some() || flagged.is_some()) && !targets.is_empty() {
+        let now = unix_now();
+        tauri::async_runtime::spawn_blocking(move || {
+            for (account_id, remote_id) in targets {
+                let _ = ms_graph::update_graph_message_flags_blocking(
+                    &writer, account_id, &remote_id, seen, flagged, now,
+                );
+            }
+        });
     }
     Ok(changed)
 }
@@ -2691,20 +2714,42 @@ async fn archive_messages(
     mailbox_id: Option<i64>,
 ) -> Result<usize, String> {
     let writer = state.writer.clone();
-    let ids_for_graph = message_ids.clone();
-    let targets = writer
+    let now = unix_now();
+    let (changed, notify, targets) = writer
         .write(move |conn| {
-            Ok(ms_graph::graph_remote_targets_for_messages(
-                conn,
-                &ids_for_graph,
-            ))
+            let targets = ms_graph::graph_remote_targets_for_messages(conn, &message_ids);
+            let mut changed = 0usize;
+            let mut notify_set = std::collections::HashSet::new();
+            for id in message_ids {
+                match imap_ops::archive_message(conn, id, mailbox_id, now) {
+                    Ok(imap_ops::ActionOutcome::Queued {
+                        account_id,
+                        mailbox_id,
+                        ..
+                    }) => {
+                        changed += 1;
+                        notify_set.insert((account_id, mailbox_id));
+                    }
+                    Ok(imap_ops::ActionOutcome::LocalOnly) => changed += 1,
+                    Ok(imap_ops::ActionOutcome::NoOp) => {}
+                    Err(e) => {
+                        return Ok(Err::<(usize, Vec<(i64, i64)>, Vec<(i64, String)>), String>(
+                            e.to_string(),
+                        ))
+                    }
+                }
+            }
+            Ok(Ok((
+                changed,
+                notify_set.into_iter().collect::<Vec<_>>(),
+                targets,
+            )))
         })
         .await
-        .unwrap_or_default();
-    let changed = run_message_batch(&state, message_ids, move |conn, id, now| {
-        imap_ops::archive_message(conn, id, mailbox_id, now).map_err(|e| e.to_string())
-    })
-    .await?;
+        .map_err(|e| e.to_string())??;
+    for (account_id, mb) in notify {
+        sync_engine::notify_outbound(account_id, mb);
+    }
     if changed > 0 && !targets.is_empty() {
         let now = unix_now();
         tauri::async_runtime::spawn_blocking(move || {
@@ -3774,20 +3819,45 @@ async fn move_messages(
     dest_mailbox_id: i64,
 ) -> Result<usize, String> {
     let writer = state.writer.clone();
-    let ids_for_graph = message_ids.clone();
-    let (targets, dest_folder) = writer
+    let now = unix_now();
+    let (changed, notify, targets, dest_folder) = writer
         .write(move |conn| {
-            let t = ms_graph::graph_remote_targets_for_messages(conn, &ids_for_graph);
-            let d = ms_graph::graph_dest_folder_id(conn, dest_mailbox_id);
-            Ok((t, d))
+            let targets = ms_graph::graph_remote_targets_for_messages(conn, &message_ids);
+            let dest_folder = ms_graph::graph_dest_folder_id(conn, dest_mailbox_id);
+            let mut changed = 0usize;
+            let mut notify_set = std::collections::HashSet::new();
+            for id in message_ids {
+                match imap_ops::move_message_to(conn, id, mailbox_id, dest_mailbox_id, now) {
+                    Ok(imap_ops::ActionOutcome::Queued {
+                        account_id,
+                        mailbox_id,
+                        ..
+                    }) => {
+                        changed += 1;
+                        notify_set.insert((account_id, mailbox_id));
+                    }
+                    Ok(imap_ops::ActionOutcome::LocalOnly) => changed += 1,
+                    Ok(imap_ops::ActionOutcome::NoOp) => {}
+                    Err(e) => {
+                        return Ok(Err::<
+                            (usize, Vec<(i64, i64)>, Vec<(i64, String)>, Option<String>),
+                            String,
+                        >(e.to_string()))
+                    }
+                }
+            }
+            Ok(Ok((
+                changed,
+                notify_set.into_iter().collect::<Vec<_>>(),
+                targets,
+                dest_folder,
+            )))
         })
         .await
-        .unwrap_or_default();
-    let changed = run_message_batch(&state, message_ids, move |conn, id, now| {
-        imap_ops::move_message_to(conn, id, mailbox_id, dest_mailbox_id, now)
-            .map_err(|e| e.to_string())
-    })
-    .await?;
+        .map_err(|e| e.to_string())??;
+    for (account_id, mb) in notify {
+        sync_engine::notify_outbound(account_id, mb);
+    }
     if changed > 0 && !targets.is_empty() {
         if let Some(dest) = dest_folder {
             let now = unix_now();

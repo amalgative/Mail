@@ -2133,6 +2133,25 @@ export function Compose() {
                     </select>
                   )}
                 </div>
+                {(() => {
+                  const matchingKeys = cryptoKeys.filter((k) => k.protocol === cryptoMode);
+                  if (cryptoSign && matchingKeys.length === 0) {
+                    return (
+                      <div className="msgopt-hint" role="note" style={{ fontSize: "0.72rem", opacity: 0.78, marginTop: 4 }}>
+                        No {cryptoMode.toUpperCase()} signing key detected in{" "}
+                        {cryptoMode === "smime" ? "gpgsm" : "gpg"}. Import one or configure it in Settings → Security.
+                      </div>
+                    );
+                  }
+                  if (cryptoEncrypt && recipients.length === 0 && cc.length === 0 && bcc.length === 0) {
+                    return (
+                      <div className="msgopt-hint" role="note" style={{ fontSize: "0.72rem", opacity: 0.78, marginTop: 4 }}>
+                        Add a recipient with a public key before sending encrypted mail.
+                      </div>
+                    );
+                  }
+                  return null;
+                })()}
               </div>
             )}
           </span>

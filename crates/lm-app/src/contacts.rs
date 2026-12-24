@@ -46,6 +46,8 @@ pub struct ContactInput {
     pub is_vip: bool,
     pub emails: Vec<String>,
     pub phones: Vec<String>,
+    #[serde(default)]
+    pub groups: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
@@ -685,6 +687,28 @@ pub fn save_contact(conn: &Connection, input: ContactInput) -> Result<ContactInf
         )
         .map_err(|e| e.to_string())?;
     }
+    if let Some(raw_groups) = input.groups {
+        tx.execute(
+            "DELETE FROM contact_addresses WHERE contact_id = ?1 AND kind = 'group'",
+            [contact_id],
+        )
+        .map_err(|e| e.to_string())?;
+        let mut seen_groups = std::collections::HashSet::new();
+        for g in raw_groups {
+            let trimmed = g.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if seen_groups.insert(trimmed.to_ascii_lowercase()) {
+                tx.execute(
+                    "INSERT INTO contact_addresses (contact_id, kind, value, is_preferred)
+                     VALUES (?1, 'group', ?2, 0)",
+                    params![contact_id, trimmed],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+    }
     tx.commit().map_err(|e| e.to_string())?;
 
     let uid: String = conn
@@ -902,6 +926,7 @@ pub fn merge_contacts(
             is_vip,
             emails,
             phones,
+            groups: None,
         },
     )?;
 
@@ -1220,6 +1245,7 @@ mod tests {
                 is_vip: true,
                 emails: vec!["alice@example.org".into()],
                 phones: vec!["+15550001".into()],
+                groups: None,
             },
         )
         .expect("save");
@@ -1253,6 +1279,7 @@ mod tests {
                 is_vip: false,
                 emails: vec!["alice.new@example.org".into()],
                 phones: vec![],
+                groups: None,
             },
         )
         .expect("update");
@@ -1313,6 +1340,7 @@ mod tests {
                 is_vip: true,
                 emails: vec!["vip@example.test".into()],
                 phones: vec![],
+                groups: None,
             },
         )
         .unwrap();
@@ -1363,6 +1391,7 @@ mod tests {
                 is_vip: false,
                 emails: vec!["alice@work.example".into()],
                 phones: vec!["+1 555-0100".into()],
+                groups: None,
             },
         )
         .unwrap();
@@ -1379,6 +1408,7 @@ mod tests {
                 is_vip: true,
                 emails: vec!["ALICE@work.example".into(), "alice@home.example".into()],
                 phones: vec!["+15550100".into(), "+1 555-0199".into()],
+                groups: None,
             },
         )
         .unwrap();

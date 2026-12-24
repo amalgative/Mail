@@ -728,6 +728,7 @@ export interface ContactDraftInput {
   readonly isVip: boolean;
   readonly emails: readonly string[];
   readonly phones: readonly string[];
+  readonly groups?: readonly string[];
 }
 
 export async function loadCalendars(): Promise<readonly CalendarInfo[] | undefined> {
@@ -1614,6 +1615,24 @@ export async function syncDavSourceNow(sourceId: number): Promise<string> {
   const invoke = invoker();
   if (!invoke) throw new Error("not running in the app");
   return String((await invoke("sync_dav_source_now", { sourceId })) as string);
+}
+
+export async function syncAllDavSources(
+  kindFilter?: "caldav" | "carddav",
+): Promise<{ synced: number; errors: string[] }> {
+  const sources = await listDavSources();
+  const targets = sources.filter((s) => s.enabled && (!kindFilter || s.kind === kindFilter));
+  let synced = 0;
+  const errors: string[] = [];
+  for (const s of targets) {
+    try {
+      await syncDavSourceNow(Number(s.id));
+      synced += 1;
+    } catch (e) {
+      errors.push(`${s.name}: ${String(e)}`);
+    }
+  }
+  return { synced, errors };
 }
 
 export async function loadCryptoStatus(): Promise<CryptoStatusDto | null> {

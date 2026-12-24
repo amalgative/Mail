@@ -614,6 +614,7 @@ pub fn import_contacts_vcard(conn: &Connection, vcard_text: &str) -> Result<i64,
                 is_vip: false,
                 emails: vc.emails.into_iter().map(|e| e.value).collect(),
                 phones: vc.phones.into_iter().map(|p| p.value).collect(),
+                groups: (!vc.categories.is_empty()).then_some(vc.categories),
             },
         )?;
         count += 1;

@@ -119,14 +119,14 @@ The milestones above assume 3–4 engineers. For a single developer working with
 
 ## Post-1.0
 
-| Version | Theme |
-| --- | --- |
-| 1.1 | Flatpak with a documented minimal permission set; `.deb`/`.rpm` |
-| 1.2 | PGP and S/MIME signing/encryption on send (verification ships in 1.0) |
-| 1.3 | Microsoft Graph backend for Exchange-only environments |
-| 1.4 | Tasks: `VTODO` support and a Reminders-equivalent surface |
-| 1.5 | Multi-window and multi-profile |
-| 2.0 | Optional encrypted sync of local-only data (rules, smart mailboxes, automations) across the user's machines |
+| Version | Theme | Status |
+| --- | --- | --- |
+| 1.1 | Flatpak with a documented minimal permission set; `.deb`/`.rpm`/`.pkg.tar.zst` | Shipped |
+| 1.2 | PGP and S/MIME signing/encryption on send (via system `gpg`/`gpgsm`/`openssl`) | Shipped |
+| 1.3 | Microsoft Graph backend for Exchange-only environments | Shipped |
+| 1.4 | Tasks: `VTODO` support and a Reminders-equivalent surface | Shipped |
+| 1.5 | Multi-window popouts shipped; multi-profile support planned | Partial |
+| 2.0 | Optional E2EE sync of local-only config (Amalgative Cloud) | Shipped |
 
 ## Risk register
 

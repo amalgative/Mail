@@ -2685,6 +2685,7 @@ mod tests {
                 is_vip: false,
                 emails: vec!["sam@example.org".into()],
                 phones: vec![],
+                groups: None,
             },
         )
         .unwrap();

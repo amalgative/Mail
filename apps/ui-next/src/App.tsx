@@ -1866,13 +1866,15 @@ export function App() {
       const srcMb = activeMailboxId;
       setActionError(null);
       if (action === "archive") {
+        if (srcMb !== null) optimisticRemoveFromList([messageId]);
         void archiveMessages([messageId], srcMb).then(async (res) => {
           if (!res.ok) {
             if (res.error) setActionError(res.error);
+            await refreshAfterAction();
             return;
           }
           showMailUndo("Archived 1 message", [messageId], srcMb);
-          await refreshAfterAction(srcMb !== null ? [messageId] : undefined);
+          await refreshAfterAction();
         });
       } else if (action === "delete") {
         optimisticRemoveFromList([messageId]);
@@ -1928,9 +1930,11 @@ export function App() {
     const ids = [...selection];
     const srcMb = activeMailboxId;
     setActionError(null);
+    if (srcMb !== null) optimisticRemoveFromList(ids);
     void archiveMessages(ids, srcMb).then(async (res) => {
       if (!res.ok) {
         if (res.error) setActionError(res.error);
+        await refreshAfterAction();
         return;
       }
       showMailUndo(
@@ -1938,9 +1942,9 @@ export function App() {
         ids,
         srcMb,
       );
-      await refreshAfterAction(srcMb !== null ? ids : undefined);
+      await refreshAfterAction();
     });
-  }, [source, selection, activeMailboxId, refreshAfterAction, showMailUndo]);
+  }, [source, selection, activeMailboxId, optimisticRemoveFromList, refreshAfterAction, showMailUndo]);
 
   const onDeleteSelected = useCallback(() => {
     if (source !== "store" || selection.size === 0) return;
@@ -2054,9 +2058,11 @@ export function App() {
       const ids = [...selection];
       const srcMb = activeMailboxId;
       setActionError(null);
+      optimisticRemoveFromList(ids);
       void markMessagesJunk(ids, srcMb, isJunk).then(async (res) => {
         if (!res.ok) {
           if (res.error) setActionError(res.error);
+          await refreshAfterAction();
           return;
         }
         showMailUndo(
@@ -2066,10 +2072,10 @@ export function App() {
           ids,
           srcMb,
         );
-        await refreshAfterAction(ids);
+        await refreshAfterAction();
       });
     },
-    [source, selection, activeMailboxId, refreshAfterAction, showMailUndo],
+    [source, selection, activeMailboxId, optimisticRemoveFromList, refreshAfterAction, showMailUndo],
   );
 
   const onApplyRulesSelected = useCallback(() => {
@@ -2536,9 +2542,11 @@ export function App() {
       if (source !== "store" || ids.length === 0) return;
       const srcMb = activeMailboxId;
       setActionError(null);
+      if (srcMb !== null) optimisticRemoveFromList(ids);
       void moveMessages(ids, srcMb, destMailboxId).then(async (res) => {
         if (!res.ok) {
           if (res.error) setActionError(res.error);
+          await refreshAfterAction();
           return;
         }
         showMailUndo(
@@ -2546,10 +2554,10 @@ export function App() {
           ids,
           srcMb,
         );
-        await refreshAfterAction(srcMb !== null ? ids : undefined);
+        await refreshAfterAction();
       });
     },
-    [source, activeMailboxId, refreshAfterAction, showMailUndo],
+    [source, activeMailboxId, optimisticRemoveFromList, refreshAfterAction, showMailUndo],
   );
 
   const onCreateMailbox = useCallback(

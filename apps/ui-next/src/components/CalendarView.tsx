@@ -20,6 +20,7 @@ import {
   sendEventInvites,
   setCalendarVisible,
   suggestRecipients,
+  syncAllDavSources,
   updateCalendar,
 } from "../lib/store";
 import { COMMON_TIMEZONES, getSecondaryTzPref, setSecondaryTzPref } from "../lib/prefs";
@@ -1085,6 +1086,30 @@ export function CalendarView({
           <div className="cal-list-head">
             <div className="s-label">Calendars</div>
             <div className="cal-head-acts">
+              <button
+                type="button"
+                className="cal-import-btn"
+                title="Sync CalDAV calendars now"
+                onClick={() => {
+                  setCalNotice("Syncing calendars…");
+                  void syncAllDavSources("caldav")
+                    .then(async (r) => {
+                      if (r.errors.length > 0) {
+                        setCalNotice(`Sync warning: ${r.errors[0]}`);
+                      } else {
+                        setCalNotice(
+                          r.synced > 0
+                            ? `Synced ${r.synced} source${r.synced === 1 ? "" : "s"}.`
+                            : "No enabled CalDAV sources.",
+                        );
+                      }
+                      await reload();
+                    })
+                    .catch((e) => setCalNotice(String(e)));
+                }}
+              >
+                Sync
+              </button>
               <button
                 type="button"
                 className="cal-import-btn"

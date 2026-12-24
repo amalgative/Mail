@@ -669,8 +669,69 @@ pub fn serve_cid(state: &BodyState, uri: &str) -> Res {
 /// Uses `lm_policy::HttpClient` with redirects refused and a strict 8 MiB
 /// response cap, wrapped via `inline_resource` so only safe non-SVG image
 /// MIME types can render inside the isolated frame.
+const REMOTE_IMG_CACHE_MAX_ENTRIES: usize = 256;
+const REMOTE_IMG_CACHE_MAX_BYTES: usize = 24 * 1024 * 1024;
+const REMOTE_IMG_MAX_ITEM_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Default)]
+struct RemoteImgCache {
+    order: std::collections::VecDeque<String>,
+    entries: std::collections::HashMap<String, (String, Vec<u8>)>,
+    total_bytes: usize,
+    max_entries: usize,
+    max_bytes: usize,
+}
+
+impl RemoteImgCache {
+    fn new(max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            order: std::collections::VecDeque::new(),
+            entries: std::collections::HashMap::new(),
+            total_bytes: 0,
+            max_entries,
+            max_bytes,
+        }
+    }
+
+    fn get(&mut self, url: &str) -> Option<(String, Vec<u8>)> {
+        let val = self.entries.get(url)?.clone();
+        if let Some(pos) = self.order.iter().position(|k| k == url) {
+            self.order.remove(pos);
+        }
+        self.order.push_back(url.to_string());
+        Some(val)
+    }
+
+    fn insert(&mut self, url: String, mime: String, bytes: Vec<u8>) {
+        if self.max_entries == 0 || bytes.len() > self.max_bytes {
+            return;
+        }
+        if let Some((_, old)) = self.entries.remove(&url) {
+            self.total_bytes = self.total_bytes.saturating_sub(old.len());
+            if let Some(pos) = self.order.iter().position(|k| k == &url) {
+                self.order.remove(pos);
+            }
+        }
+        while !self.order.is_empty()
+            && (self.entries.len() >= self.max_entries
+                || self.total_bytes.saturating_add(bytes.len()) > self.max_bytes)
+        {
+            if let Some(evict_key) = self.order.pop_front() {
+                if let Some((_, old)) = self.entries.remove(&evict_key) {
+                    self.total_bytes = self.total_bytes.saturating_sub(old.len());
+                }
+            }
+        }
+        self.total_bytes = self.total_bytes.saturating_add(bytes.len());
+        self.order.push_back(url.clone());
+        self.entries.insert(url, (mime, bytes));
+    }
+}
+
 pub fn serve_remote(state: &BodyState, uri: &str) -> Res {
     static REMOTE_HTTP_CLIENT: std::sync::OnceLock<Option<lm_policy::HttpClient>> =
+        std::sync::OnceLock::new();
+    static REMOTE_IMG_CACHE: std::sync::OnceLock<std::sync::Mutex<RemoteImgCache>> =
         std::sync::OnceLock::new();
     let Some(want) = lm_sanitize::RemoteRef::parse(uri) else {
         return nothing();
@@ -685,11 +746,22 @@ pub fn serve_remote(state: &BodyState, uri: &str) -> Res {
     if !(want.url.starts_with("https://") || want.url.starts_with("http://")) {
         return nothing();
     }
+    let cache = REMOTE_IMG_CACHE.get_or_init(|| {
+        std::sync::Mutex::new(RemoteImgCache::new(
+            REMOTE_IMG_CACHE_MAX_ENTRIES,
+            REMOTE_IMG_CACHE_MAX_BYTES,
+        ))
+    });
+    if let Ok(mut guard) = cache.lock() {
+        if let Some((mime, bytes)) = guard.get(&want.url) {
+            return inline_resource(&mime, bytes);
+        }
+    }
     let Some(client) = REMOTE_HTTP_CLIENT
         .get_or_init(|| {
             lm_policy::HttpClient::new(
                 lm_policy::EgressPolicy::new(lm_policy::EgressMode::Open),
-                std::time::Duration::from_secs(10),
+                std::time::Duration::from_secs(5),
             )
             .ok()
         })
@@ -700,6 +772,11 @@ pub fn serve_remote(state: &BodyState, uri: &str) -> Res {
     let Ok((mime, bytes)) = client.get_bytes(&want.url, 8 * 1024 * 1024) else {
         return nothing();
     };
+    if bytes.len() <= REMOTE_IMG_MAX_ITEM_BYTES {
+        if let Ok(mut guard) = cache.lock() {
+            guard.insert(want.url.clone(), mime.clone(), bytes.clone());
+        }
+    }
     inline_resource(&mime, bytes)
 }
 
@@ -3670,5 +3747,19 @@ Please confirm.\r\n";
         );
         assert_eq!(body.account_email.as_deref(), Some("me@e.test"));
         assert_eq!(body.account_name.as_deref(), Some("T"));
+    }
+
+    #[test]
+    fn remote_img_cache_evicts_lru_by_count_and_bytes() {
+        let mut cache = RemoteImgCache::new(2, 10);
+        cache.insert("a".into(), "image/png".into(), vec![1, 2, 3, 4]);
+        cache.insert("b".into(), "image/png".into(), vec![5, 6, 7, 8]);
+        // Touch "a" so "b" becomes least recently used.
+        assert!(cache.get("a").is_some());
+        cache.insert("c".into(), "image/png".into(), vec![9, 10, 11, 12]);
+        assert!(cache.get("a").is_some());
+        assert!(cache.get("b").is_none());
+        assert!(cache.get("c").is_some());
+        assert_eq!(cache.total_bytes, 8);
     }
 }

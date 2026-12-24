@@ -673,6 +673,9 @@ pub fn apply_outgoing_crypto(
         }
         let mut args = vec!["--batch", "--yes", "--armor"];
         if encrypt {
+            if recipients.is_empty() {
+                return Err("Add at least one recipient before encrypting.".into());
+            }
             args.push("--encrypt");
             if sign {
                 args.push("--sign");
@@ -719,6 +722,9 @@ pub fn apply_outgoing_crypto(
     }
     let mut args = vec!["--batch", "--yes", "--armor"];
     if encrypt {
+        if recipients.is_empty() {
+            return Err("Add at least one recipient before encrypting.".into());
+        }
         args.push("--encrypt");
         args.push("--trust-model");
         args.push("always");

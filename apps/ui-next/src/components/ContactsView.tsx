@@ -14,6 +14,7 @@ import {
   saveContactEntry,
   saveContactPhoto,
   searchMessages,
+  syncAllDavSources,
 } from "../lib/store";
 import type { Message } from "../lib/types";
 import {
@@ -34,6 +35,7 @@ interface Draft {
   title: string;
   email: string;
   phone: string;
+  groups: string;
   birthday: string;
   isVip: boolean;
 }
@@ -48,6 +50,7 @@ function emptyDraft(): Draft {
     title: "",
     email: "",
     phone: "",
+    groups: "",
     birthday: "",
     isVip: false,
   };
@@ -63,6 +66,7 @@ function draftFromContact(c: ContactInfo): Draft {
     title: c.title ?? "",
     email: c.emails.join(", "),
     phone: c.phones.join(", "),
+    groups: (c.groups ?? []).join(", "),
     birthday: c.birthday ?? "",
     isVip: c.isVip,
   };
@@ -465,6 +469,7 @@ export function ContactsView({
         isVip: draft.isVip,
         emails: splitCsv(draft.email),
         phones: splitCsv(draft.phone),
+        groups: splitCsv(draft.groups),
       });
       if (draft.id === null && saveToGraph && graphAccountId !== null) {
         await createMicrosoftGraphContact({
@@ -769,6 +774,33 @@ export function ContactsView({
             <button
               type="button"
               className="btn"
+              disabled={busy}
+              title="Sync CardDAV sources now"
+              onClick={() => {
+                setBusy(true);
+                setStatusError(null);
+                setStatusInfo("Syncing contacts…");
+                void syncAllDavSources("carddav")
+                  .then(async (r) => {
+                    if (r.errors.length > 0) {
+                      setStatusError(r.errors.join(" · "));
+                    }
+                    setStatusInfo(
+                      r.synced > 0
+                        ? `Synced ${r.synced} source${r.synced === 1 ? "" : "s"}.`
+                        : "No enabled CardDAV sources.",
+                    );
+                    await reload();
+                  })
+                  .catch((err) => setStatusError(String(err)))
+                  .finally(() => setBusy(false));
+              }}
+            >
+              {busy ? "Syncing…" : "Sync"}
+            </button>
+            <button
+              type="button"
+              className="btn"
               onClick={() => vcardInputRef.current?.click()}
             >
               Import vCard
@@ -1069,6 +1101,15 @@ export function ContactsView({
                   placeholder="+1 555-0100"
                   value={draft.phone}
                   onChange={(e) => setDraft({ ...draft, phone: e.target.value })}
+                />
+              </label>
+              <label className="cal-f contact-span-2">
+                <span>Groups (comma-separated)</span>
+                <input
+                  type="text"
+                  placeholder="Family, Friends, Work"
+                  value={draft.groups}
+                  onChange={(e) => setDraft({ ...draft, groups: e.target.value })}
                 />
               </label>
               <label className="cal-vip-chk contact-span-2">
