@@ -19,7 +19,7 @@ const AssistantPanel = lazy(() => import("./components/AssistantPanel").then((m)
 const CalendarView = lazy(() => import("./components/CalendarView").then((m) => ({ default: m.CalendarView })));
 const ContactsView = lazy(() => import("./components/ContactsView").then((m) => ({ default: m.ContactsView })));
 const OutboxView = lazy(() => import("./components/OutboxView").then((m) => ({ default: m.OutboxView })));
-const SnoozedView = lazy(() => import("./components/SnoozedView").then((m) => ({ default: m.SnoozedView })));
+import { SnoozedView } from "./components/SnoozedView";
 const FollowUpsView = lazy(() => import("./components/FollowUpsView").then((m) => ({ default: m.FollowUpsView })));
 const SubscriptionsView = lazy(() => import("./components/SubscriptionsView").then((m) => ({ default: m.SubscriptionsView })));
 const DraftsView = lazy(() => import("./components/DraftsView").then((m) => ({ default: m.DraftsView })));
@@ -465,6 +465,19 @@ export function App() {
     }
     await reloadStore(false);
   }, [mailUndoToast, reloadStore]);
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSettingsOpen(false);
+        setSettingsInitialTab("general");
+        setSyncRefreshTick((t) => t + 1);
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [settingsOpen]);
 
   useEffect(() => {
     if (!mailUndoToast) return;
@@ -4130,13 +4143,11 @@ export function App() {
           />
           </Suspense>
         ) : snoozedOpen && source === "store" ? (
-          <Suspense fallback={<div style={{ padding: 16, opacity: 0.65, fontSize: 13 }}>Loading Snoozed…</div>}>
           <SnoozedView
             items={snoozedItems}
             onUnsnooze={onUnsnoozeOne}
             onReschedule={onRescheduleSnooze}
           />
-          </Suspense>
         ) : followUpsOpen && source === "store" ? (
           <Suspense fallback={<div style={{ padding: 16, opacity: 0.65, fontSize: 13 }}>Loading Follow-Ups…</div>}>
           <FollowUpsView
