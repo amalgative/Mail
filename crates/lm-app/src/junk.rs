@@ -151,6 +151,51 @@ pub fn classify_bayes(
     }
 }
 
+fn not_junk_keys(conn: &Connection, message_id: i64) -> Vec<String> {
+    let row: Option<(Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT raw_blob, message_id_hdr FROM messages WHERE id = ?1",
+            [message_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok();
+    let Some((raw_blob, message_id_hdr)) = row else {
+        return Vec::new();
+    };
+    let mut keys = Vec::new();
+    if let Some(blob) = raw_blob.map(|s| s.trim().to_string()) {
+        if !blob.is_empty() {
+            keys.push(format!("not_junk:blob:{blob}"));
+        }
+    }
+    if let Some(mid) = message_id_hdr.map(|s| s.trim().to_ascii_lowercase()) {
+        if !mid.is_empty() {
+            keys.push(format!("not_junk:mid:{mid}"));
+        }
+    }
+    keys
+}
+
+pub fn is_marked_not_junk(conn: &Connection, message_id: i64) -> bool {
+    let keys = not_junk_keys(conn, message_id);
+    if keys.is_empty() {
+        return false;
+    }
+    for key in keys {
+        let found: Option<i64> = conn
+            .query_row("SELECT 1 FROM app_kv WHERE key = ?1 LIMIT 1", [&key], |r| {
+                r.get(0)
+            })
+            .optional()
+            .ok()
+            .flatten();
+        if found.is_some() {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn train(
     conn: &Connection,
     _blobs: &lm_blob::Blobs,
@@ -158,6 +203,11 @@ pub fn train(
     is_junk: bool,
 ) -> Result<(), lm_store::StoreError> {
     let tokens = message_tokens(conn, message_id)?;
+    let override_keys = not_junk_keys(conn, message_id);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
     let tx = conn.unchecked_transaction()?;
     tx.execute(
         "INSERT OR IGNORE INTO junk_stats (id, spam_docs, ham_docs, corrections) VALUES (1, 0, 0, 0)",
@@ -168,11 +218,20 @@ pub fn train(
             "UPDATE junk_stats SET spam_docs = spam_docs + 1, corrections = corrections + 1 WHERE id = 1",
             [],
         )?;
+        for key in &override_keys {
+            tx.execute("DELETE FROM app_kv WHERE key = ?1", [key])?;
+        }
     } else {
         tx.execute(
             "UPDATE junk_stats SET ham_docs = ham_docs + 1, corrections = corrections + 1 WHERE id = 1",
             [],
         )?;
+        for key in &override_keys {
+            tx.execute(
+                "INSERT OR REPLACE INTO app_kv (key, value, updated_at) VALUES (?1, '1', ?2)",
+                params![key, now],
+            )?;
+        }
     }
     let sql = if is_junk {
         "INSERT INTO junk_tokens (token, spam_count, ham_count) VALUES (?1, 1, 0)
@@ -199,6 +258,9 @@ pub fn evaluate_on_arrival(
     mailbox_id: i64,
     now: i64,
 ) -> Result<Option<(i64, i64)>, String> {
+    if is_marked_not_junk(conn, message_id) {
+        return Ok(None);
+    }
     let verdict = if server_verdict(conn, blobs, message_id) {
         JunkVerdict::ServerSpam
     } else {
@@ -427,5 +489,41 @@ mod tests {
             )
             .expect("moved to junk");
         assert_eq!(mb, 4);
+    }
+
+    #[test]
+    fn not_junk_override_prevents_server_spam_re_junking_after_re_ingest() {
+        let (_d, store, blobs) = seed();
+        let conn = store.conn();
+        let raw = b"From: a@b.test\r\nMessage-ID: <Rescued-1@b.test>\r\nX-Spam-Flag: YES\r\nSubject: Receipt\r\n\r\nOrder 123\r\n";
+        insert_message(conn, &blobs, 1, "Receipt", "Order 123", Some(raw));
+        conn.execute(
+            "UPDATE messages SET message_id_hdr = '<Rescued-1@b.test>' WHERE id = 1",
+            [],
+        )
+        .expect("set mid");
+
+        // User marks message as Not Junk.
+        train(conn, &blobs, 1, false).expect("train not junk");
+        assert!(is_marked_not_junk(conn, 1));
+
+        // Re-ingest as a new message row (same raw_blob / Message-ID) arriving in INBOX.
+        insert_message(conn, &blobs, 2, "Receipt", "Order 123", Some(raw));
+        conn.execute(
+            "UPDATE messages SET message_id_hdr = '<Rescued-1@b.test>' WHERE id = 2",
+            [],
+        )
+        .expect("set mid 2");
+        assert_eq!(
+            evaluate_on_arrival(conn, &blobs, 2, 1, NOW).expect("eval rescued"),
+            None
+        );
+
+        // Explicitly training as Junk clears the override.
+        train(conn, &blobs, 2, true).expect("train junk");
+        assert!(!is_marked_not_junk(conn, 2));
+        assert!(evaluate_on_arrival(conn, &blobs, 2, 1, NOW)
+            .expect("eval junk")
+            .is_some());
     }
 }

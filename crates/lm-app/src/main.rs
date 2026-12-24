@@ -7146,6 +7146,34 @@ async fn set_autostart(enabled: bool) -> Result<bool, String> {
     updater::set_autostart_enabled(enabled, &exe)
 }
 
+#[cfg(target_os = "linux")]
+fn set_linux_process_identity() {
+    use std::os::raw::{c_char, c_int, c_ulong};
+    const PR_SET_NAME: c_int = 15;
+    extern "C" {
+        fn prctl(
+            option: c_int,
+            arg2: c_ulong,
+            arg3: c_ulong,
+            arg4: c_ulong,
+            arg5: c_ulong,
+        ) -> c_int;
+    }
+    #[link(name = "glib-2.0")]
+    extern "C" {
+        fn g_set_prgname(prgname: *const c_char);
+        fn g_set_application_name(application_name: *const c_char);
+    }
+    let prgname = b"amalgative-mail\0";
+    let app_name = b"Amalgative Mail\0";
+    // SAFETY: static NUL-terminated ASCII/UTF-8 strings outlive the process.
+    unsafe {
+        prctl(PR_SET_NAME, prgname.as_ptr() as c_ulong, 0, 0, 0);
+        g_set_prgname(prgname.as_ptr().cast());
+        g_set_application_name(app_name.as_ptr().cast());
+    }
+}
+
 fn main() {
     // FIRST, before anything can move it. See HostInfo::startup_cwd.
     if let Ok(cwd) = std::env::current_dir() {
@@ -7169,6 +7197,8 @@ fn main() {
     // ⚠ SECOND, and before Tauri touches WebKit: this may replace the process.
     // ADR-0008 — see `relocate_or_exec`.
     relocate_or_exec();
+    #[cfg(target_os = "linux")]
+    set_linux_process_identity();
     stamp("relocate done");
 
     // ⚠ Before Tauri: this writes to the store and exits. It never starts a

@@ -1480,49 +1480,69 @@ export function CalendarView({
                 const rowDays = monthDays.slice(wIdx * 7, wIdx * 7 + 7);
                 const wStartSec = Math.floor(startOfDay(rowDays[0]!).getTime() / 1000);
                 const wEndSec = Math.floor(addDays(startOfDay(rowDays[6]!), 1).getTime() / 1000);
-                const spanning = visibleOccurrences
+                const spanningRaw = visibleOccurrences
                   .filter((o) => {
                     const [s, e] = effectiveRangeSec(o);
                     if (s >= wEndSec || e <= wStartSec) return false;
                     return o.isAllDay || e - s >= 86_400;
                   })
-                  .sort((a, b) => effectiveRangeSec(a)[0] - effectiveRangeSec(b)[0])
-                  .slice(0, 3);
+                  .sort((a, b) => effectiveRangeSec(a)[0] - effectiveRangeSec(b)[0]);
+                const laneEnds: number[] = [];
+                const daySpanLanes = [0, 0, 0, 0, 0, 0, 0];
+                const placedSpans: Array<{
+                  o: (typeof spanningRaw)[number];
+                  cStart: number;
+                  cEnd: number;
+                  lane: number;
+                }> = [];
+                for (const o of spanningRaw) {
+                  const [s, e] = effectiveRangeSec(o);
+                  let cStart = 0;
+                  let cEnd = 6;
+                  for (let i = 0; i < 7; i++) {
+                    const ds = Math.floor(startOfDay(rowDays[i]!).getTime() / 1000);
+                    const de = Math.floor(addDays(startOfDay(rowDays[i]!), 1).getTime() / 1000);
+                    if (s >= ds && s < de) cStart = i;
+                    if (e > ds && e <= de) cEnd = i;
+                  }
+                  if (s < wStartSec) cStart = 0;
+                  if (e > wEndSec) cEnd = 6;
+                  let lane = laneEnds.findIndex((endCol) => endCol < cStart);
+                  if (lane === -1) {
+                    if (laneEnds.length >= 3) continue;
+                    lane = laneEnds.length;
+                    laneEnds.push(cEnd);
+                  } else {
+                    laneEnds[lane] = cEnd;
+                  }
+                  for (let i = cStart; i <= cEnd; i++) {
+                    daySpanLanes[i] = Math.max(daySpanLanes[i]!, lane + 1);
+                  }
+                  placedSpans.push({ o, cStart, cEnd, lane });
+                }
                 return (
                   <div key={wIdx} className="cal-week-row">
-                    {spanning.length > 0 && (
+                    {placedSpans.length > 0 && (
                       <div className="cal-span-layer" aria-hidden="false">
-                        {spanning.map((o) => {
-                          const [s, e] = effectiveRangeSec(o);
-                          let cStart = 0;
-                          let cEnd = 6;
-                          for (let i = 0; i < 7; i++) {
-                            const ds = Math.floor(startOfDay(rowDays[i]!).getTime() / 1000);
-                            const de = Math.floor(addDays(startOfDay(rowDays[i]!), 1).getTime() / 1000);
-                            if (s >= ds && s < de) cStart = i;
-                            if (e > ds && e <= de) cEnd = i;
-                          }
-                          if (s < wStartSec) cStart = 0;
-                          if (e > wEndSec) cEnd = 6;
-                          return (
-                            <button
-                              key={`sp-${wIdx}-${o.eventId}:${o.startUtc}`}
-                              type="button"
-                              className="cal-span-bar"
-                              style={{
-                                gridColumn: `${cStart + 1} / ${cEnd + 2}`,
-                                background: `color-mix(in srgb, ${o.calendarColour} 28%, var(--bg-raised))`,
-                                borderLeftColor: o.calendarColour,
-                              }}
-                              onClick={(ev) => {
-                                ev.stopPropagation();
-                                openOccurrence(o);
-                              }}
-                            >
-                              {o.summary}
-                            </button>
-                          );
-                        })}
+                        {placedSpans.map(({ o, cStart, cEnd, lane }) => (
+                          <button
+                            key={`sp-${wIdx}-${o.eventId}:${o.startUtc}`}
+                            type="button"
+                            className="cal-span-bar"
+                            style={{
+                              gridRow: lane + 1,
+                              gridColumn: `${cStart + 1} / ${cEnd + 2}`,
+                              background: `color-mix(in srgb, ${o.calendarColour} 28%, var(--bg-raised))`,
+                              borderLeftColor: o.calendarColour,
+                            }}
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              openOccurrence(o);
+                            }}
+                          >
+                            {o.summary}
+                          </button>
+                        ))}
                       </div>
                     )}
                     <div className="cal-week-cells">
@@ -1560,7 +1580,14 @@ export function CalendarView({
                             }}
                           >
                             <div className="cal-cell-num">{d.getDate()}</div>
-                            <div className="cal-cell-events">
+                            <div
+                              className="cal-cell-events"
+                              style={
+                                daySpanLanes[idx]! > 0
+                                  ? { paddingTop: `${daySpanLanes[idx]! * 21}px` }
+                                  : undefined
+                              }
+                            >
                               {dayOccs.slice(0, 4).map((o) => (
                                 <div
                                   key={`${o.eventId}:${o.startUtc}`}

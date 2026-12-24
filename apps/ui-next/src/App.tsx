@@ -1779,9 +1779,9 @@ export function App() {
           const kept = [...prev].filter((id) => !gone.has(id));
           if (kept.length > 0) return new Set(kept);
           const next =
-            remaining.length > 0
-              ? remaining[Math.min(Math.max(0, firstGoneIdx), remaining.length - 1)]
-              : undefined;
+            firstGoneIdx >= 0 && remaining.length > 0
+              ? remaining[Math.min(firstGoneIdx, remaining.length - 1)]
+              : remaining[0];
           if (next) {
             setAnchor(next.id);
             return new Set([next.id]);
@@ -3074,6 +3074,7 @@ export function App() {
           !followUpsOpen &&
           !subscriptionsOpen &&
           !draftsOpen &&
+          !tasksOpen &&
           !mentionsOpen &&
           !document.querySelector(".onboarding-scrim") &&
           !e.ctrlKey &&
@@ -3205,6 +3206,7 @@ export function App() {
     followUpsOpen,
     subscriptionsOpen,
     draftsOpen,
+    tasksOpen,
     mentionsOpen,
     selection,
     body,

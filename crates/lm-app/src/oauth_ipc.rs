@@ -839,11 +839,14 @@ fn store_account(
 mod tests {
     use super::*;
 
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// ⚠ No default, ever — see `client_id`. An invented value is answered with
     /// `invalid_client`, which reads like a broken account rather than a build
     /// that was never configured.
     #[test]
     fn an_unset_client_id_is_none_and_a_blank_one_is_too() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // ⚠ The variables are not set in the test environment, which is the
         // shipped state.
         std::env::remove_var("LM_MAIL_OAUTH_CLIENT_ID_GOOGLE");
@@ -863,6 +866,7 @@ mod tests {
     /// variable would silently send one provider the other's identifier.
     #[test]
     fn the_two_providers_read_different_variables() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::remove_var("LM_MAIL_OAUTH_CLIENT_ID_MICROSOFT");
         std::env::set_var("LM_MAIL_OAUTH_CLIENT_ID_GOOGLE", "google-one");
         assert_eq!(client_id(Kind::Google).as_deref(), Some("google-one"));
@@ -919,6 +923,7 @@ mod tests {
 
     #[test]
     fn no_registered_client_id_refuses_without_opening_a_browser() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::remove_var("LM_MAIL_OAUTH_CLIENT_ID_GOOGLE");
         let (_d, _task, w) = writer();
         let opened = AtomicUsize::new(0);

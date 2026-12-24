@@ -647,10 +647,18 @@ fn resolve_message_mailbox(
         .query_row(
             "SELECT mm.mailbox_id
                FROM message_mailboxes mm
+               JOIN mailboxes m ON m.id = mm.mailbox_id
                LEFT JOIN message_remote_ids r
                  ON r.message_id = mm.message_id AND r.mailbox_id = mm.mailbox_id
               WHERE mm.message_id = ?1
-              ORDER BY (r.uid IS NULL) ASC, mm.mailbox_id ASC
+              ORDER BY (r.uid IS NULL) ASC,
+                       CASE
+                         WHEN m.role = 'inbox' THEN 0
+                         WHEN m.role IN ('all', 'archive') THEN 2
+                         WHEN m.role = 'trash' THEN 3
+                         ELSE 1
+                       END ASC,
+                       mm.mailbox_id ASC
               LIMIT 1",
             [message_id],
             |r| r.get(0),
@@ -1046,6 +1054,10 @@ pub fn delete_message(
     if let Some((trash_id, trash_path)) = trash {
         if trash_id != src_mb {
             move_locally(&tx, message_id, src_mb, trash_id, &row)?;
+            tx.execute(
+                "DELETE FROM message_mailboxes WHERE message_id = ?1 AND mailbox_id != ?2",
+                [message_id, trash_id],
+            )?;
             let Some(uid) = uid else {
                 tx.commit()?;
                 return Ok(ActionOutcome::LocalOnly);
@@ -1219,7 +1231,32 @@ pub fn mark_junk_message(
     let Some(dest_id) = dest_id else {
         return Err(ActionError::NoTargetMailbox(role));
     };
-    move_message_to(conn, message_id, mailbox_id, dest_id, now)
+    let preferred_src = if !is_junk && mailbox_id.is_none() {
+        conn.query_row(
+            "SELECT mm.mailbox_id
+               FROM message_mailboxes mm
+               JOIN mailboxes m ON m.id = mm.mailbox_id
+              WHERE mm.message_id = ?1 AND m.account_id = ?2 AND m.role = 'junk'
+              ORDER BY mm.mailbox_id ASC LIMIT 1",
+            [message_id, account_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?
+    } else {
+        mailbox_id
+    };
+    let outcome = move_message_to(conn, message_id, preferred_src, dest_id, now)?;
+    if !is_junk {
+        conn.execute(
+            "DELETE FROM message_mailboxes
+              WHERE message_id = ?1
+                AND mailbox_id IN (
+                    SELECT id FROM mailboxes WHERE account_id = ?2 AND role = 'junk'
+                )",
+            [message_id, account_id],
+        )?;
+    }
+    Ok(outcome)
 }
 
 #[cfg(test)]
@@ -2916,5 +2953,57 @@ mod tests {
             )
             .expect("in archive");
         assert_eq!(in_archive, 1);
+    }
+
+    #[test]
+    fn delete_from_unified_view_prefers_inbox_and_clears_other_labels() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let s = lm_store::Store::open(dir.path().join("store.db")).expect("open");
+        let c = s.conn();
+        c.execute_batch(
+            "INSERT INTO accounts (id, uuid, display_name, email, kind, protocol_config,
+                secret_handle, sync_policy, state, created_at, updated_at)
+             VALUES (1, 'u1', 'Me', 'me@g.test', 'imap', '{}', 'h', '{}', '{}', 0, 0);
+             INSERT INTO mailboxes (id, account_id, name, path, role, delimiter) VALUES
+               (1, 1, 'All Mail', '[Gmail]/All Mail', 'all', '/'),
+               (2, 1, 'Important', 'Important', NULL, '/'),
+               (3, 1, 'INBOX', 'INBOX', 'inbox', '/'),
+               (4, 1, 'Trash', '[Gmail]/Trash', 'trash', '/');
+             INSERT INTO threads (id, root_message_id, base_subject, message_count, unread_count, has_flagged, participants, last_date)
+             VALUES (1, 10, 'hi', 1, 1, 0, '[]', 100);
+             INSERT INTO messages
+               (id, account_id, thread_id, subject, base_subject, sender_display, sender_name, sender_addr,
+                to_addrs, date_received, size_bytes, flags, has_attachments, preview, body_state,
+                created_at, updated_at)
+             VALUES (10, 1, 1, 'hi', 'hi', 'A', 'A', 'a@e.test', '[]', 100, 100, 0, 0, 'hi', 'full', 0, 0);
+             INSERT INTO message_mailboxes (message_id, mailbox_id, date_received, sender_display) VALUES
+               (10, 1, 100, 'A'),
+               (10, 2, 100, 'A'),
+               (10, 3, 100, 'A');
+             INSERT INTO message_remote_ids (message_id, mailbox_id, uid) VALUES
+               (10, 1, 101),
+               (10, 2, 202),
+               (10, 3, 303);",
+        )
+        .expect("seed");
+
+        let out = delete_message(c, 10, None, NOW).expect("delete unified");
+        assert!(matches!(
+            out,
+            ActionOutcome::Queued {
+                account_id: 1,
+                mailbox_id: 3,
+                ..
+            }
+        ));
+
+        let remaining: Vec<i64> = c
+            .prepare("SELECT mailbox_id FROM message_mailboxes WHERE message_id = 10 ORDER BY mailbox_id")
+            .expect("prep")
+            .query_map([], |r| r.get(0))
+            .expect("map")
+            .map(|r| r.expect("row"))
+            .collect();
+        assert_eq!(remaining, vec![4]);
     }
 }

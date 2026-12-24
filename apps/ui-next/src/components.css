@@ -1535,18 +1535,30 @@
 .cal-dow:nth-child(7n) { border-right: none; }
 .cal-cell {
   min-height: 76px;
-  padding: 5px 6px;
+  padding: 4px 6px 5px;
   border-right: 1px solid var(--separator);
   border-bottom: 1px solid var(--separator);
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   cursor: pointer;
 }
 .cal-cell:nth-child(7n) { border-right: none; }
 .cal-cell.dim { opacity: 0.55; }
 .cal-cell.sel { background: var(--fill-hover); }
-.cal-cell-num { font-size: 0.6875rem; font-weight: 600; align-self: flex-end; }
+.cal-cell-num {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  align-self: flex-end;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  line-height: 1;
+  box-sizing: border-box;
+}
 .cal-cell-events { display: flex; flex-direction: column; gap: 2px; }
 .cal-ev-pill {
   font-size: 0.6875rem;
@@ -4926,12 +4938,13 @@ button.acct-backoff-btn:hover {
 
 .cal-span-layer {
   position: absolute;
-  top: 22px;
+  top: 28px;
   left: 0;
   right: 0;
   z-index: 4;
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-auto-rows: 19px;
   gap: 2px;
   padding-inline: 2px;
   pointer-events: none;
@@ -4943,7 +4956,10 @@ button.acct-backoff-btn:hover {
   border: none;
   border-left: 3px solid var(--fill-selected);
   border-radius: 4px;
-  padding: 1px 6px;
+  height: 19px;
+  line-height: 19px;
+  padding: 0 6px;
+  box-sizing: border-box;
   font: inherit;
   font-size: 0.68rem;
   font-weight: 600;
