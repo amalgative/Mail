@@ -2256,6 +2256,78 @@ export function Compose() {
             )}
           </span>
 
+          <span className="fmt-sep" aria-hidden="true" />
+          <input
+            ref={inlineImgInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/gif,image/webp"
+            multiple
+            style={{ display: "none" }}
+            onChange={(e) => {
+              const list = e.target.files ? Array.from(e.target.files) : [];
+              e.target.value = "";
+              if (list.length > 0) void insertInlineImages(list);
+            }}
+          />
+          <button
+            type="button"
+            className="tb fmt-btn"
+            aria-label="Insert inline image"
+            title="Insert inline image (cid:)"
+            disabled={markdownMode || !richText}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => inlineImgInputRef.current?.click()}
+          >
+            Img
+          </button>
+          <button
+            type="button"
+            className={`tb fmt-btn${markdownMode ? " is-active" : ""}`}
+            aria-pressed={markdownMode}
+            aria-label="Toggle Markdown mode"
+            title="Write in Markdown"
+            onClick={() => {
+              if (!markdownMode) {
+                setMdText(bodyRef.current?.innerText ?? "");
+                setMdPreview(false);
+                setMarkdownMode(true);
+              } else {
+                if (bodyRef.current) {
+                  bodyRef.current.innerHTML = markdownToSafeHtml(mdText);
+                }
+                setMarkdownMode(false);
+                setMdPreview(false);
+              }
+            }}
+          >
+            MD
+          </button>
+          {markdownMode && (
+            <button
+              type="button"
+              className={`tb fmt-btn${mdPreview ? " is-active" : ""}`}
+              aria-pressed={mdPreview}
+              title="Preview Markdown"
+              onClick={() => setMdPreview((v) => !v)}
+            >
+              {mdPreview ? "Edit" : "Preview"}
+            </button>
+          )}
+          <button
+            type="button"
+            className={`tb fmt-btn${spellcheckOn ? " is-active" : ""}`}
+            aria-pressed={spellcheckOn}
+            aria-label="Toggle spellcheck"
+            title="Toggle spellcheck"
+            onClick={() => {
+              const next = !spellcheckOn;
+              setSpellcheckOn(next);
+              setSpellcheckPref(next);
+            }}
+          >
+            ABC&#10003;
+          </button>
+
           {/* 7. AI button */}
           {(cryptoSign || cryptoEncrypt) && (
             <span className="compose-crypto-chip" title="Outgoing message security">
@@ -2767,77 +2839,6 @@ export function Compose() {
           onClick={() => runExec("removeFormat")}
         >
           T&#215;
-        </button>
-        <span className="fmt-sep" aria-hidden="true" />
-        <input
-          ref={inlineImgInputRef}
-          type="file"
-          accept="image/png,image/jpeg,image/gif,image/webp"
-          multiple
-          style={{ display: "none" }}
-          onChange={(e) => {
-            const list = e.target.files ? Array.from(e.target.files) : [];
-            e.target.value = "";
-            if (list.length > 0) void insertInlineImages(list);
-          }}
-        />
-        <button
-          type="button"
-          className="tb fmt-btn"
-          aria-label="Insert inline image"
-          title="Insert inline image (cid:)"
-          disabled={markdownMode}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => inlineImgInputRef.current?.click()}
-        >
-          Img
-        </button>
-        <button
-          type="button"
-          className={`tb fmt-btn${markdownMode ? " is-active" : ""}`}
-          aria-pressed={markdownMode}
-          aria-label="Toggle Markdown mode"
-          title="Write in Markdown"
-          onClick={() => {
-            if (!markdownMode) {
-              setMdText(bodyRef.current?.innerText ?? "");
-              setMdPreview(false);
-              setMarkdownMode(true);
-            } else {
-              if (bodyRef.current) {
-                bodyRef.current.innerHTML = markdownToSafeHtml(mdText);
-              }
-              setMarkdownMode(false);
-              setMdPreview(false);
-            }
-          }}
-        >
-          MD
-        </button>
-        {markdownMode && (
-          <button
-            type="button"
-            className={`tb fmt-btn${mdPreview ? " is-active" : ""}`}
-            aria-pressed={mdPreview}
-            title="Preview Markdown"
-            onClick={() => setMdPreview((v) => !v)}
-          >
-            {mdPreview ? "Edit" : "Preview"}
-          </button>
-        )}
-        <button
-          type="button"
-          className={`tb fmt-btn${spellcheckOn ? " is-active" : ""}`}
-          aria-pressed={spellcheckOn}
-          aria-label="Toggle spellcheck"
-          title="Toggle spellcheck"
-          onClick={() => {
-            const next = !spellcheckOn;
-            setSpellcheckOn(next);
-            setSpellcheckPref(next);
-          }}
-        >
-          ABC&#10003;
         </button>
         {linkOpen && (
           <div className="fmt-link-inline">

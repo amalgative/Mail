@@ -110,6 +110,22 @@ function startOfDay(d: Date): Date {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0);
 }
 
+function effectiveRangeSec(o: EventOccurrence): [number, number] {
+  const rawStart = Number(o.startUtc);
+  const rawEnd = Number(o.endUtc);
+  if (!o.isAllDay) return [rawStart, rawEnd];
+  const s = new Date(rawStart * 1000);
+  const e = new Date(rawEnd * 1000);
+  const localStart = new Date(s.getUTCFullYear(), s.getUTCMonth(), s.getUTCDate());
+  const candidateEnd = new Date(e.getUTCFullYear(), e.getUTCMonth(), e.getUTCDate());
+  const localEnd = candidateEnd.getTime() > localStart.getTime() ? candidateEnd : addDays(localStart, 1);
+  return [Math.floor(localStart.getTime() / 1000), Math.floor(localEnd.getTime() / 1000)];
+}
+
+function effectiveStartDate(o: EventOccurrence): Date {
+  return new Date(effectiveRangeSec(o)[0] * 1000);
+}
+
 function addDays(d: Date, n: number): Date {
   const copy = new Date(d.getTime());
   copy.setDate(copy.getDate() + n);
@@ -291,6 +307,45 @@ export function CalendarView({
   const setSpan = onSpanChange;
   const setAnchor = onAnchorChange;
   const [calendars, setCalendars] = useState<readonly CalendarInfo[]>([]);
+  const [collapsedCalGroups, setCollapsedCalGroups] = useState<ReadonlySet<string>>(() => {
+    try {
+      const raw = localStorage.getItem("lm-mail:cal-collapsed-groups");
+      const arr = raw ? (JSON.parse(raw) as unknown) : [];
+      return new Set(Array.isArray(arr) ? arr.filter((x): x is string => typeof x === "string") : []);
+    } catch {
+      return new Set();
+    }
+  });
+  const toggleCalGroupCollapsed = useCallback((label: string) => {
+    setCollapsedCalGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(label)) next.delete(label);
+      else next.add(label);
+      try {
+        localStorage.setItem("lm-mail:cal-collapsed-groups", JSON.stringify([...next]));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+  const calendarGroups = useMemo(() => {
+    const map = new Map<string, CalendarInfo[]>();
+    for (const c of calendars) {
+      const key = (c.accountLabel || "On My Computer").trim() || "On My Computer";
+      const list = map.get(key) ?? [];
+      list.push(c);
+      map.set(key, list);
+    }
+    const rank = (label: string) => {
+      if (label === "On My Computer") return 1;
+      if (label === "Subscriptions") return 2;
+      return 0;
+    };
+    return [...map.entries()]
+      .sort((a, b) => rank(a[0]) - rank(b[0]) || a[0].localeCompare(b[0]))
+      .map(([label, items]) => ({ label, items }));
+  }, [calendars]);
   const [occurrences, setOccurrences] = useState<readonly EventOccurrence[]>([]);
   const [addingCal, setAddingCal] = useState(false);
   const [newCalName, setNewCalName] = useState("");
@@ -443,11 +498,12 @@ export function CalendarView({
     if (span !== "year") return map;
     const yr = anchor.getFullYear();
     for (const o of visibleOccurrences) {
-      const s = new Date(Number(o.startUtc) * 1000);
-      const rawEnd = new Date(Number(o.endUtc) * 1000);
+      const [sSec, eSec] = effectiveRangeSec(o);
+      const s = new Date(sSec * 1000);
+      const rawEnd = new Date(eSec * 1000);
       const startDay = startOfDay(s);
       const endDay = o.isAllDay
-        ? new Date(rawEnd.getFullYear(), rawEnd.getMonth(), rawEnd.getDate() - 1)
+        ? addDays(rawEnd, -1)
         : startOfDay(rawEnd);
       const lastDay = endDay.getTime() >= startDay.getTime() ? endDay : startDay;
       for (
@@ -594,14 +650,15 @@ export function CalendarView({
         onOpenContacts?.();
         return;
       }
+      const [effStart, effEnd] = effectiveRangeSec(occ);
       setEventDraft({
         id: Number(occ.eventId),
         calendarId: Number(occ.calendarId),
         summary: occ.summary,
         location: occ.location ?? "",
         description: occ.description ?? "",
-        startLocal: toLocalInputValue(Number(occ.startUtc)),
-        endLocal: toLocalInputValue(Number(occ.endUtc)),
+        startLocal: toLocalInputValue(effStart),
+        endLocal: toLocalInputValue(effEnd),
         isAllDay: occ.isAllDay,
         rrule: occ.rrule ?? "",
         alarmOffsetSecs:
@@ -661,14 +718,25 @@ export function CalendarView({
       pendingEmail && pendingEmail.includes("@") && !eventDraft.attendees.includes(pendingEmail)
         ? [...eventDraft.attendees, pendingEmail]
         : eventDraft.attendees;
+    const startLocalSec = fromLocalInputValue(eventDraft.startLocal);
+    const endLocalSec = fromLocalInputValue(eventDraft.endLocal);
+    let payloadStartUtc = startLocalSec;
+    let payloadEndUtc = endLocalSec;
+    if (eventDraft.isAllDay) {
+      const sd = new Date(startLocalSec * 1000);
+      const ed = new Date(endLocalSec * 1000);
+      payloadStartUtc = Math.floor(Date.UTC(sd.getFullYear(), sd.getMonth(), sd.getDate()) / 1000);
+      const candidateEnd = Math.floor(Date.UTC(ed.getFullYear(), ed.getMonth(), ed.getDate()) / 1000);
+      payloadEndUtc = Math.max(payloadStartUtc + 86_400, candidateEnd);
+    }
     const payload = {
       id: eventDraft.id,
       calendarId: eventDraft.calendarId,
       summary: eventDraft.summary,
       description: eventDraft.description.trim() || null,
       location: eventDraft.location.trim() || null,
-      startUtc: fromLocalInputValue(eventDraft.startLocal),
-      endUtc: fromLocalInputValue(eventDraft.endLocal),
+      startUtc: payloadStartUtc,
+      endUtc: payloadEndUtc,
       tzid: eventDraft.tzid || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
       isAllDay: eventDraft.isAllDay,
       rrule: eventDraft.rrule.trim() || null,
@@ -964,9 +1032,10 @@ export function CalendarView({
     (day: Date) => {
       const dStart = Math.floor(startOfDay(day).getTime() / 1000);
       const dEnd = Math.floor(addDays(startOfDay(day), 1).getTime() / 1000);
-      return visibleOccurrences.filter(
-        (o) => Number(o.startUtc) < dEnd && Number(o.endUtc) > dStart,
-      );
+      return visibleOccurrences.filter((o) => {
+        const [s, e] = effectiveRangeSec(o);
+        return s < dEnd && e > dStart;
+      });
     },
     [visibleOccurrences],
   );
@@ -1081,134 +1150,193 @@ export function CalendarView({
               </div>
             </div>
           )}
-          {calendars.map((c) => {
-            const idNum = Number(c.id);
-            const editable = c.kind === "local" && !c.readOnly;
-            const isEditing = editingCalId === idNum;
+          {calendarGroups.map((group) => {
+            const collapsed = collapsedCalGroups.has(group.label);
+            const visCount = group.items.filter((c) => c.visible).length;
+            const allVisible = visCount === group.items.length;
+            const someVisible = visCount > 0 && !allVisible;
             return (
-              <div key={String(c.id)} className="cal-item-wrap">
-                <div className="cal-item-row">
-                  <label className="cal-item">
-                    <input
-                      type="checkbox"
-                      checked={c.visible}
-                      onChange={(e) => {
-                        void setCalendarVisible(idNum, e.target.checked).then(reload);
-                      }}
-                    />
-                    <span className="cal-dot" style={{ background: c.colour }} />
-                    <span className="cal-name">{c.name}</span>
-                  </label>
-                  {editable && (
-                    <button
-                      type="button"
-                      className="cal-edit-btn"
-                      title={`Edit ${c.name}`}
-                      aria-label={`Edit ${c.name}`}
-                      onClick={() => {
-                        if (isEditing) {
-                          setEditingCalId(null);
-                          setConfirmDeleteCalId(null);
-                        } else {
-                          setEditingCalId(idNum);
-                          setEditCalName(c.name);
-                          setEditCalColour(c.colour);
-                          setConfirmDeleteCalId(null);
-                        }
+              <div key={group.label} className="cal-group">
+                <div className="cal-group-hdr">
+                  <button
+                    type="button"
+                    className="cal-group-toggle"
+                    aria-expanded={!collapsed}
+                    onClick={() => toggleCalGroupCollapsed(group.label)}
+                    title={collapsed ? `Expand ${group.label}` : `Collapse ${group.label}`}
+                  >
+                    <svg
+                      width="10"
+                      height="10"
+                      viewBox="0 0 12 12"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.8"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                      style={{
+                        flexShrink: 0,
+                        transform: collapsed ? "rotate(-90deg)" : "rotate(0deg)",
+                        transition: "transform 120ms ease",
                       }}
                     >
-                      <Icon name="gear" size={11} />
-                    </button>
-                  )}
+                      <path d="M2.5 4.5 6 8l3.5-3.5" />
+                    </svg>
+                    <span className="cal-group-title">{group.label}</span>
+                  </button>
+                  <input
+                    type="checkbox"
+                    className="cal-group-chk"
+                    checked={allVisible}
+                    ref={(el) => {
+                      if (el) el.indeterminate = someVisible;
+                    }}
+                    title={allVisible ? `Hide all ${group.label} calendars` : `Show all ${group.label} calendars`}
+                    aria-label={allVisible ? `Hide all ${group.label} calendars` : `Show all ${group.label} calendars`}
+                    onChange={() => {
+                      const targetVisible = !allVisible;
+                      void Promise.all(
+                        group.items.map((c) => setCalendarVisible(Number(c.id), targetVisible)),
+                      ).then(reload);
+                    }}
+                  />
                 </div>
-                {isEditing && (
-                  <div className="cal-new-form cal-edit-form">
-                    <input
-                      type="text"
-                      aria-label="Edit calendar name"
-                      value={editCalName}
-                      onChange={(e) => setEditCalName(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          void saveCalEdit();
-                        } else if (e.key === "Escape") {
-                          setEditingCalId(null);
-                          setConfirmDeleteCalId(null);
-                        }
-                      }}
-                    />
-                    <div className="cal-colour-row">
-                      {CAL_COLOURS.map((hex) => (
-                        <button
-                          key={hex}
-                          type="button"
-                          aria-label={hex}
-                          className={`cal-colour-dot${editCalColour === hex ? " active" : ""}`}
-                          style={{ background: hex }}
-                          onClick={() => setEditCalColour(hex)}
-                        />
-                      ))}
-                    </div>
-                    <div className="cal-new-actions">
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={() => {
-                          void exportCalendarIcs(idNum)
-                            .then((ics) => {
-                              const blob = new Blob([ics], { type: "text/calendar;charset=utf-8" });
-                              const url = URL.createObjectURL(blob);
-                              const a = document.createElement("a");
-                              const slug = c.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-                              a.href = url;
-                              a.download = `${slug || "calendar"}.ics`;
-                              a.click();
-                              URL.revokeObjectURL(url);
-                              setCalNotice(`Exported ${c.name}.ics`);
-                            })
-                            .catch((e) => setStatusError(String(e)));
-                        }}
-                      >
-                        Export .ics
-                      </button>
-                      {localWritableCount > 1 &&
-                        (confirmDeleteCalId === idNum ? (
-                          <button
-                            type="button"
-                            className="btn danger"
-                            onClick={() => void removeLocalCal(idNum)}
-                          >
-                            Confirm delete
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            className="btn danger"
-                            onClick={() => setConfirmDeleteCalId(idNum)}
-                          >
-                            Delete
-                          </button>
-                        ))}
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={() => {
-                          setEditingCalId(null);
-                          setConfirmDeleteCalId(null);
-                        }}
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="button"
-                        className="btn primary"
-                        disabled={!editCalName.trim()}
-                        onClick={() => void saveCalEdit()}
-                      >
-                        Save
-                      </button>
-                    </div>
+                {!collapsed && (
+                  <div className="cal-group-items">
+                    {group.items.map((c) => {
+                      const idNum = Number(c.id);
+                      const editable = c.kind === "local" && !c.readOnly;
+                      const isEditing = editingCalId === idNum;
+                      return (
+                        <div key={String(c.id)} className="cal-item-wrap">
+                          <div className="cal-item-row">
+                            <label className="cal-item">
+                              <input
+                                type="checkbox"
+                                checked={c.visible}
+                                onChange={(e) => {
+                                  void setCalendarVisible(idNum, e.target.checked).then(reload);
+                                }}
+                              />
+                              <span className="cal-dot" style={{ background: c.colour }} />
+                              <span className="cal-name">{c.name}</span>
+                            </label>
+                            {editable && (
+                              <button
+                                type="button"
+                                className="cal-edit-btn"
+                                title={`Edit ${c.name}`}
+                                aria-label={`Edit ${c.name}`}
+                                onClick={() => {
+                                  if (isEditing) {
+                                    setEditingCalId(null);
+                                    setConfirmDeleteCalId(null);
+                                  } else {
+                                    setEditingCalId(idNum);
+                                    setEditCalName(c.name);
+                                    setEditCalColour(c.colour);
+                                    setConfirmDeleteCalId(null);
+                                  }
+                                }}
+                              >
+                                <Icon name="gear" size={11} />
+                              </button>
+                            )}
+                          </div>
+                          {isEditing && (
+                            <div className="cal-new-form cal-edit-form">
+                              <input
+                                type="text"
+                                aria-label="Edit calendar name"
+                                value={editCalName}
+                                onChange={(e) => setEditCalName(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    void saveCalEdit();
+                                  } else if (e.key === "Escape") {
+                                    setEditingCalId(null);
+                                    setConfirmDeleteCalId(null);
+                                  }
+                                }}
+                              />
+                              <div className="cal-colour-row">
+                                {CAL_COLOURS.map((hex) => (
+                                  <button
+                                    key={hex}
+                                    type="button"
+                                    aria-label={hex}
+                                    className={`cal-colour-dot${editCalColour === hex ? " active" : ""}`}
+                                    style={{ background: hex }}
+                                    onClick={() => setEditCalColour(hex)}
+                                  />
+                                ))}
+                              </div>
+                              <div className="cal-new-actions">
+                                <button
+                                  type="button"
+                                  className="btn"
+                                  onClick={() => {
+                                    void exportCalendarIcs(idNum)
+                                      .then((ics) => {
+                                        const blob = new Blob([ics], { type: "text/calendar;charset=utf-8" });
+                                        const url = URL.createObjectURL(blob);
+                                        const a = document.createElement("a");
+                                        const slug = c.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+                                        a.href = url;
+                                        a.download = `${slug || "calendar"}.ics`;
+                                        a.click();
+                                        URL.revokeObjectURL(url);
+                                        setCalNotice(`Exported ${c.name}.ics`);
+                                      })
+                                      .catch((e) => setStatusError(String(e)));
+                                  }}
+                                >
+                                  Export .ics
+                                </button>
+                                {localWritableCount > 1 &&
+                                  (confirmDeleteCalId === idNum ? (
+                                    <button
+                                      type="button"
+                                      className="btn danger"
+                                      onClick={() => void removeLocalCal(idNum)}
+                                    >
+                                      Confirm delete
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      className="btn danger"
+                                      onClick={() => setConfirmDeleteCalId(idNum)}
+                                    >
+                                      Delete
+                                    </button>
+                                  ))}
+                                <button
+                                  type="button"
+                                  className="btn"
+                                  onClick={() => {
+                                    setEditingCalId(null);
+                                    setConfirmDeleteCalId(null);
+                                  }}
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn primary"
+                                  disabled={!editCalName.trim()}
+                                  onClick={() => void saveCalEdit()}
+                                >
+                                  Save
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -1251,14 +1379,14 @@ export function CalendarView({
             {(() => {
               const nowSec = Math.floor(Date.now() / 1000);
               const list = upcomingOccs
-                .filter((o) => Number(o.endUtc) >= nowSec)
-                .sort((a, b) => Number(a.startUtc) - Number(b.startUtc))
+                .filter((o) => effectiveRangeSec(o)[1] >= nowSec)
+                .sort((a, b) => effectiveRangeSec(a)[0] - effectiveRangeSec(b)[0])
                 .slice(0, 25);
               if (list.length === 0) {
                 return <div className="cal-upcoming-empty">No upcoming events</div>;
               }
               return list.map((o) => {
-                const startD = new Date(Number(o.startUtc) * 1000);
+                const startD = effectiveStartDate(o);
                 const meeting = extractMeetingUrl(o.location, o.description);
                 return (
                   <div key={`up-${o.eventId}:${o.startUtc}`} className="cal-upcoming-row">
@@ -1354,20 +1482,18 @@ export function CalendarView({
                 const wEndSec = Math.floor(addDays(startOfDay(rowDays[6]!), 1).getTime() / 1000);
                 const spanning = visibleOccurrences
                   .filter((o) => {
-                    const s = Number(o.startUtc);
-                    const e = Number(o.endUtc);
+                    const [s, e] = effectiveRangeSec(o);
                     if (s >= wEndSec || e <= wStartSec) return false;
                     return o.isAllDay || e - s >= 86_400;
                   })
-                  .sort((a, b) => Number(a.startUtc) - Number(b.startUtc))
+                  .sort((a, b) => effectiveRangeSec(a)[0] - effectiveRangeSec(b)[0])
                   .slice(0, 3);
                 return (
                   <div key={wIdx} className="cal-week-row">
                     {spanning.length > 0 && (
                       <div className="cal-span-layer" aria-hidden="false">
                         {spanning.map((o) => {
-                          const s = Number(o.startUtc);
-                          const e = Number(o.endUtc);
+                          const [s, e] = effectiveRangeSec(o);
                           let cStart = 0;
                           let cEnd = 6;
                           for (let i = 0; i < 7; i++) {
@@ -1762,7 +1888,7 @@ export function CalendarView({
               const today = startOfDay(new Date());
               const tomorrow = addDays(today, 1);
               for (const o of sorted) {
-                const d = startOfDay(new Date(Number(o.startUtc) * 1000));
+                const d = startOfDay(effectiveStartDate(o));
                 const key = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
                 if (!groups.has(key)) {
                   const base = d.toLocaleDateString([], {

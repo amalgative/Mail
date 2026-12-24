@@ -33,6 +33,8 @@ pub struct CalendarInfo {
     pub kind: String,
     pub read_only: bool,
     pub visible: bool,
+    pub account_id: Option<i64>,
+    pub account_label: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
@@ -149,22 +151,75 @@ pub fn ensure_default_calendars(conn: &Connection) -> Result<i64, StoreError> {
     Ok(personal_id)
 }
 
+fn resolve_account_label(
+    kind: &str,
+    acct_email: Option<&str>,
+    dav_user: Option<&str>,
+    dav_name: Option<&str>,
+    url: Option<&str>,
+) -> String {
+    if kind == "local" || kind == "birthdays" {
+        return "On My Computer".to_string();
+    }
+    if kind == "subscription" {
+        return "Subscriptions".to_string();
+    }
+    if let Some(email) = acct_email.map(str::trim).filter(|s| !s.is_empty()) {
+        return email.to_string();
+    }
+    if let Some(user) = dav_user.map(str::trim).filter(|s| !s.is_empty()) {
+        return user.to_string();
+    }
+    if let Some(name) = dav_name.map(str::trim).filter(|s| !s.is_empty()) {
+        return name.to_string();
+    }
+    if let Some(u) = url.map(str::trim).filter(|s| !s.is_empty()) {
+        let lower = u.to_ascii_lowercase();
+        if lower.contains("icloud.com") {
+            return "iCloud".to_string();
+        }
+        if let Ok(parsed) = url::Url::parse(u) {
+            if let Some(host) = parsed.host_str().filter(|h| !h.is_empty()) {
+                return host.to_string();
+            }
+        }
+    }
+    "Other".to_string()
+}
+
 pub fn list_calendars(conn: &Connection) -> Result<Vec<CalendarInfo>, StoreError> {
     let mut stmt = conn.prepare(
-        "SELECT id, uuid, name, colour, kind, read_only, visible
-           FROM calendars
-          ORDER BY CASE kind WHEN 'local' THEN 0 WHEN 'caldav' THEN 1 WHEN 'subscription' THEN 2 ELSE 3 END, id",
+        "SELECT c.id, c.uuid, c.name, c.colour, c.kind, c.read_only, c.visible,
+                c.account_id, a.email, ds.username, ds.name, c.url
+           FROM calendars c
+           LEFT JOIN accounts a ON a.id = c.account_id
+           LEFT JOIN dav_sources ds ON ds.id = c.source_id
+          ORDER BY CASE c.kind WHEN 'local' THEN 0 WHEN 'caldav' THEN 1 WHEN 'subscription' THEN 2 ELSE 3 END, c.id",
     )?;
     let rows = stmt
         .query_map([], |r| {
+            let kind: String = r.get(4)?;
+            let acct_email: Option<String> = r.get(8)?;
+            let dav_user: Option<String> = r.get(9)?;
+            let dav_name: Option<String> = r.get(10)?;
+            let url: Option<String> = r.get(11)?;
+            let account_label = resolve_account_label(
+                &kind,
+                acct_email.as_deref(),
+                dav_user.as_deref(),
+                dav_name.as_deref(),
+                url.as_deref(),
+            );
             Ok(CalendarInfo {
                 id: r.get(0)?,
                 uuid: r.get(1)?,
                 name: r.get(2)?,
                 colour: r.get(3)?,
-                kind: r.get(4)?,
+                kind,
                 read_only: r.get::<_, i64>(5)? != 0,
                 visible: r.get::<_, i64>(6)? != 0,
+                account_id: r.get(7)?,
+                account_label,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -211,6 +266,8 @@ pub fn create_local_calendar(
         kind: "local".to_string(),
         read_only: false,
         visible: true,
+        account_id: None,
+        account_label: "On My Computer".to_string(),
     })
 }
 
@@ -604,6 +661,8 @@ pub fn update_local_calendar(
         kind,
         read_only: false,
         visible: visible != 0,
+        account_id: None,
+        account_label: "On My Computer".to_string(),
     })
 }
 
@@ -2968,5 +3027,33 @@ mod tests {
             1
         );
         assert_eq!(search_events(conn, "nonexistent", 20).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn list_calendars_labels_local_and_account_groups() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = lm_store::Store::open(dir.path().join("store.db")).unwrap();
+        let conn = store.conn();
+        ensure_default_calendars(conn).unwrap();
+        conn.execute(
+            "INSERT INTO accounts (id, uuid, display_name, email, kind, protocol_config, secret_handle, sync_policy, state, enabled, created_at, updated_at)
+             VALUES (7, 'a7', 'Luke', 'luke@gmail.com', 'imap', '{\"imap\":{\"host\":\"imap.gmail.com\",\"port\":993,\"security\":\"implicit_tls\"}}', 'acct:a7', '{}', '{}', 1, 1, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO calendars (account_id, uuid, name, colour, url, kind, read_only, visible)
+             VALUES (7, 'gcal-7-primary', 'Family', '#34A853', 'https://www.googleapis.com/calendar/v3/calendars/primary/events', 'google', 0, 1)",
+            [],
+        )
+        .unwrap();
+        let cals = list_calendars(conn).unwrap();
+        let local = cals.iter().find(|c| c.uuid == PERSONAL_CAL_UUID).unwrap();
+        assert_eq!(local.account_label, "On My Computer");
+        let bday = cals.iter().find(|c| c.uuid == BIRTHDAYS_CAL_UUID).unwrap();
+        assert_eq!(bday.account_label, "On My Computer");
+        let google = cals.iter().find(|c| c.uuid == "gcal-7-primary").unwrap();
+        assert_eq!(google.account_id, Some(7));
+        assert_eq!(google.account_label, "luke@gmail.com");
     }
 }

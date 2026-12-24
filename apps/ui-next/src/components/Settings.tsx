@@ -545,13 +545,19 @@ export function Settings({
     };
   }, []);
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     returnTo.current = document.activeElement;
-    sheet.current?.querySelector<HTMLElement>(".settings-nav-item.active, button, input, select")?.focus();
+    (
+      sheet.current?.querySelector<HTMLElement>(".settings-nav-item.active") ??
+      sheet.current?.querySelector<HTMLElement>("button, input, select")
+    )?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();
-        onClose();
+        onCloseRef.current();
       }
     };
     document.addEventListener("keydown", onKey);
@@ -559,7 +565,7 @@ export function Settings({
       document.removeEventListener("keydown", onKey);
       (returnTo.current as HTMLElement | null)?.focus?.();
     };
-  }, [onClose]);
+  }, []);
 
   const activeNav = NAV_ITEMS.find((item) => item.id === tab) ?? NAV_ITEMS[0]!;
 

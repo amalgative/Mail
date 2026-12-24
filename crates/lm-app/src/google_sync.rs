@@ -4,6 +4,7 @@
 //! `people.googleapis.com`. Reuses `crate::auto_reply::load_google_access_token`
 //! for token refresh and keyring access.
 
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use lm_policy::{EgressMode, EgressPolicy, HostKind, HttpClient};
@@ -15,7 +16,7 @@ const GCAL_HOST: &str = "www.googleapis.com";
 const PEOPLE_HOST: &str = "people.googleapis.com";
 const GCAL_BASE: &str = "https://www.googleapis.com/calendar/v3";
 const PEOPLE_BASE: &str = "https://people.googleapis.com/v1";
-const MAX_PAGES: usize = 6;
+const MAX_PAGES: usize = 12;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
 #[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
@@ -345,10 +346,85 @@ pub fn upsert_google_events(
     Ok(synced)
 }
 
-pub fn upsert_google_contacts(
+pub fn parse_google_birthday(person: &Value) -> Option<String> {
+    let entry = person
+        .get("birthdays")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())?;
+    if let Some(d) = entry.get("date") {
+        let month = d.get("month").and_then(Value::as_u64);
+        let day = d.get("day").and_then(Value::as_u64);
+        let year = d.get("year").and_then(Value::as_u64);
+        if let (Some(m), Some(dy)) = (month, day) {
+            return Some(match year {
+                Some(y) if y > 0 => format!("{y:04}-{m:02}-{dy:02}"),
+                _ => format!("--{m:02}-{dy:02}"),
+            });
+        }
+    }
+    entry
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn fetch_google_contact_groups(http: &HttpClient, auth: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let mut page_token: Option<String> = None;
+    for _ in 0..MAX_PAGES {
+        let mut url = format!("{PEOPLE_BASE}/contactGroups?pageSize=200");
+        if let Some(ref pt) = page_token {
+            url.push_str(&format!("&pageToken={}", percent_encode_path(pt)));
+        }
+        let Ok(resp) = http.get_json(&url, &[("Authorization", auth)]) else {
+            break;
+        };
+        if resp.status >= 400 {
+            break;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(&resp.body) else {
+            break;
+        };
+        if let Some(groups) = val.get("contactGroups").and_then(Value::as_array) {
+            for g in groups {
+                let Some(res_name) = g.get("resourceName").and_then(Value::as_str) else {
+                    continue;
+                };
+                let gtype = g.get("groupType").and_then(Value::as_str).unwrap_or("");
+                let keep = gtype == "USER_CONTACT_GROUP" || res_name == "contactGroups/starred";
+                if !keep {
+                    continue;
+                }
+                let label = g
+                    .get("formattedName")
+                    .or_else(|| g.get("name"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(name) = label {
+                    map.insert(res_name.to_string(), name.to_string());
+                }
+            }
+        }
+        match val
+            .get("nextPageToken")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            Some(pt) => page_token = Some(pt.to_string()),
+            None => break,
+        }
+    }
+    map
+}
+
+fn upsert_google_contacts(
     conn: &Connection,
     book_id: i64,
     people: &[Value],
+    group_names: &HashMap<String, String>,
 ) -> Result<usize, String> {
     let mut synced = 0usize;
     for person in people {
@@ -413,15 +489,92 @@ pub fn upsert_google_contacts(
                     .collect()
             })
             .unwrap_or_default();
-        let phones: Vec<String> = person
+        let phones: Vec<(String, String)> = person
             .get("phoneNumbers")
             .and_then(Value::as_array)
             .map(|arr| {
                 arr.iter()
-                    .filter_map(|p| p.get("value").and_then(Value::as_str))
+                    .filter_map(|p| {
+                        let val = p.get("value").and_then(Value::as_str)?.trim();
+                        if val.is_empty() {
+                            return None;
+                        }
+                        let lbl = p
+                            .get("formattedType")
+                            .or_else(|| p.get("type"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("mobile");
+                        Some((val.to_string(), lbl.to_string()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let birthday = parse_google_birthday(person);
+        let addresses: Vec<(String, String)> = person
+            .get("addresses")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|a| {
+                        let val = a.get("formattedValue").and_then(Value::as_str)?.trim();
+                        if val.is_empty() {
+                            return None;
+                        }
+                        let lbl = a
+                            .get("formattedType")
+                            .or_else(|| a.get("type"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .unwrap_or("");
+                        Some((val.to_string(), lbl.to_string()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let notes: Vec<String> = person
+            .get("biographies")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|b| b.get("value").and_then(Value::as_str))
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(ToOwned::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let urls: Vec<String> = person
+            .get("urls")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|u| u.get("value").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut seen_groups = HashSet::new();
+        let groups: Vec<String> = person
+            .get("memberships")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|m| {
+                        let gres = m
+                            .get("contactGroupMembership")
+                            .and_then(|c| c.get("contactGroupResourceName"))
+                            .and_then(Value::as_str)?;
+                        let gname = group_names.get(gres)?;
+                        if seen_groups.insert(gname.to_lowercase()) {
+                            Some(gname.clone())
+                        } else {
+                            None
+                        }
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -440,8 +593,8 @@ pub fn upsert_google_contacts(
         conn.execute(
             "INSERT INTO contacts (
                 address_book_id, uid, href, etag, display_name, given_name, family_name,
-                organization, title, raw_vcard
-             ) VALUES (?1, ?2, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                organization, title, birthday, raw_vcard
+             ) VALUES (?1, ?2, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(address_book_id, uid) DO UPDATE SET
                 href = excluded.href,
                 etag = excluded.etag,
@@ -450,6 +603,7 @@ pub fn upsert_google_contacts(
                 family_name = excluded.family_name,
                 organization = excluded.organization,
                 title = excluded.title,
+                birthday = COALESCE(excluded.birthday, contacts.birthday),
                 raw_vcard = excluded.raw_vcard",
             params![
                 book_id,
@@ -460,6 +614,7 @@ pub fn upsert_google_contacts(
                 family_name,
                 organization,
                 title,
+                birthday,
                 raw_vcard
             ],
         )
@@ -479,11 +634,39 @@ pub fn upsert_google_contacts(
                 params![cid, addr, i32::from(idx == 0)],
             );
         }
-        for (idx, phone) in phones.iter().enumerate() {
+        for (idx, (phone, label)) in phones.iter().enumerate() {
             let _ = conn.execute(
                 "INSERT INTO contact_addresses (contact_id, kind, value, label, is_preferred)
-                 VALUES (?1, 'phone', ?2, 'mobile', ?3)",
-                params![cid, phone, i32::from(idx == 0)],
+                 VALUES (?1, 'tel', ?2, ?3, ?4)",
+                params![cid, phone, label, i32::from(idx == 0)],
+            );
+        }
+        for (addr, label) in &addresses {
+            let _ = conn.execute(
+                "INSERT INTO contact_addresses (contact_id, kind, value, label, is_preferred)
+                 VALUES (?1, 'adr', ?2, ?3, 0)",
+                params![cid, addr, label],
+            );
+        }
+        for note in &notes {
+            let _ = conn.execute(
+                "INSERT INTO contact_addresses (contact_id, kind, value, label, is_preferred)
+                 VALUES (?1, 'note', ?2, '', 0)",
+                params![cid, note],
+            );
+        }
+        for u in &urls {
+            let _ = conn.execute(
+                "INSERT INTO contact_addresses (contact_id, kind, value, label, is_preferred)
+                 VALUES (?1, 'url', ?2, '', 0)",
+                params![cid, u],
+            );
+        }
+        for g in &groups {
+            let _ = conn.execute(
+                "INSERT INTO contact_addresses (contact_id, kind, value, label, is_preferred)
+                 VALUES (?1, 'group', ?2, '', 0)",
+                params![cid, g],
             );
         }
         synced += 1;
@@ -567,7 +750,7 @@ fn fetch_google_people(
 
     for _ in 0..MAX_PAGES {
         let mut url = format!(
-            "{PEOPLE_BASE}/people/me/connections?personFields=names,emailAddresses,phoneNumbers,organizations,birthdays&pageSize=200&requestSyncToken=true"
+            "{PEOPLE_BASE}/people/me/connections?personFields=names,emailAddresses,phoneNumbers,organizations,birthdays,addresses,biographies,urls,memberships&pageSize=200&requestSyncToken=true"
         );
         if let Some(ref st) = sync_token {
             url.push_str(&format!("&syncToken={}", percent_encode_path(st)));
@@ -708,17 +891,20 @@ pub fn sync_google_account_blocking(
     let (book_id, book_tok) = writer
         .write_blocking(move |conn| Ok(ensure_google_address_book(conn, account_id, &email_clone)))
         .map_err(|e| e.to_string())??;
-    let (people, next_book_tok) = fetch_google_people(&http, &auth, book_tok)?;
+    let effective_book_tok = book_tok.and_then(|t| t.strip_prefix("v2:").map(ToOwned::to_owned));
+    let group_names = fetch_google_contact_groups(&http, &auth);
+    let (people, next_book_tok) = fetch_google_people(&http, &auth, effective_book_tok)?;
     let contacts_synced = writer
         .write_blocking(move |conn| {
-            let n = match upsert_google_contacts(conn, book_id, &people) {
+            let n = match upsert_google_contacts(conn, book_id, &people, &group_names) {
                 Ok(n) => n,
                 Err(e) => return Ok(Err(e)),
             };
             if let Some(nt) = next_book_tok {
+                let versioned = format!("v2:{nt}");
                 let _ = conn.execute(
                     "UPDATE address_books SET sync_token = ?2 WHERE id = ?1",
-                    params![book_id, nt],
+                    params![book_id, versioned],
                 );
             }
             Ok(Ok::<usize, String>(n))
@@ -1216,13 +1402,32 @@ mod tests {
         ];
         assert_eq!(upsert_google_events(conn, cal_id, &events, 100).unwrap(), 1);
         let (book_id, _) = ensure_google_address_book(conn, 1, "luke@gmail.com").unwrap();
+        let mut group_names = HashMap::new();
+        group_names.insert("contactGroups/work".to_string(), "Work Team".to_string());
         let people = vec![json!({
             "resourceName": "people/c1",
             "etag": "e1",
             "names": [{ "displayName": "Bob Smith", "givenName": "Bob", "familyName": "Smith" }],
-            "emailAddresses": [{ "value": "bob@example.com" }]
+            "emailAddresses": [{ "value": "bob@example.com" }],
+            "phoneNumbers": [{ "value": "+1 555-0199", "formattedType": "Mobile" }],
+            "birthdays": [{ "date": { "year": 1990, "month": 5, "day": 14 } }],
+            "addresses": [{ "formattedValue": "123 Main St\nPortland, OR" }],
+            "biographies": [{ "value": "Met at conference" }],
+            "urls": [{ "value": "https://example.com" }],
+            "memberships": [{ "contactGroupMembership": { "contactGroupResourceName": "contactGroups/work" } }]
         })];
-        assert_eq!(upsert_google_contacts(conn, book_id, &people).unwrap(), 1);
+        assert_eq!(
+            upsert_google_contacts(conn, book_id, &people, &group_names).unwrap(),
+            1
+        );
+        let loaded = crate::contacts::list_contacts(conn).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].phones, vec!["+1 555-0199"]);
+        assert_eq!(loaded[0].birthday.as_deref(), Some("1990-05-14"));
+        assert_eq!(loaded[0].addresses, vec!["123 Main St\nPortland, OR"]);
+        assert_eq!(loaded[0].notes.as_deref(), Some("Met at conference"));
+        assert_eq!(loaded[0].urls, vec!["https://example.com"]);
+        assert_eq!(loaded[0].groups, vec!["Work Team"]);
 
         assert_eq!(list_google_oauth_account_ids(conn), vec![1]);
         assert_eq!(queue_backoff_secs(1), 120);

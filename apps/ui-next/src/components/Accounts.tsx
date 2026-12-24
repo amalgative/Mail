@@ -485,6 +485,11 @@ function ConfirmRemove({
   // A capture listener on `document` runs in the capture phase, BEFORE any
   // bubble listener on the same node — so this one goes first by phase rather
   // than by luck, and `stopImmediatePropagation` then stops the sheet's.
+  const onCancelRef = useRef(onCancel);
+  onCancelRef.current = onCancel;
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+
   useEffect(() => {
     returnTo.current = document.activeElement;
     sheet.current?.querySelector<HTMLElement>("button")?.focus();
@@ -497,14 +502,14 @@ function ConfirmRemove({
       // ⚠ The event is swallowed either way — including while busy — so Escape
       // during a removal dismisses NOTHING rather than falling through and
       // closing the sheet behind the dialog.
-      if (!busy) onCancel();
+      if (!busyRef.current) onCancelRef.current();
     };
     document.addEventListener("keydown", onKey, true);
     return () => {
       document.removeEventListener("keydown", onKey, true);
       (returnTo.current as HTMLElement | null)?.focus?.();
     };
-  }, [busy, onCancel]);
+  }, []);
 
   useEffect(() => {
     let live = true;

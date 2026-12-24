@@ -25,6 +25,10 @@ pub struct ContactInfo {
     pub is_vip: bool,
     pub emails: Vec<String>,
     pub phones: Vec<String>,
+    pub groups: Vec<String>,
+    pub addresses: Vec<String>,
+    pub urls: Vec<String>,
+    pub notes: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, ts_rs::TS)]
@@ -321,6 +325,10 @@ pub fn list_contacts(conn: &Connection) -> Result<Vec<ContactInfo>, StoreError> 
                 is_vip: r.get::<_, i64>(9)? != 0,
                 emails: Vec::new(),
                 phones: Vec::new(),
+                groups: Vec::new(),
+                addresses: Vec::new(),
+                urls: Vec::new(),
+                notes: None,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -338,7 +346,36 @@ pub fn list_contacts(conn: &Connection) -> Result<Vec<ContactInfo>, StoreError> 
         for (kind, value) in pairs {
             match kind.as_str() {
                 "email" => c.emails.push(value),
-                "tel" => c.phones.push(value),
+                "tel" | "phone" => c.phones.push(value),
+                "group" => {
+                    if !value.trim().is_empty()
+                        && !c.groups.iter().any(|g| g.eq_ignore_ascii_case(&value))
+                    {
+                        c.groups.push(value);
+                    }
+                }
+                "adr" => {
+                    if !value.trim().is_empty() {
+                        c.addresses.push(value);
+                    }
+                }
+                "url" => {
+                    if !value.trim().is_empty() {
+                        c.urls.push(value);
+                    }
+                }
+                "note" => {
+                    let trimmed = value.trim();
+                    if !trimmed.is_empty() {
+                        match c.notes {
+                            Some(ref mut existing) => {
+                                existing.push('\n');
+                                existing.push_str(trimmed);
+                            }
+                            None => c.notes = Some(trimmed.to_string()),
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -433,7 +470,7 @@ pub fn save_contact(conn: &Connection, input: ContactInput) -> Result<ContactInf
         )
         .map_err(|e| e.to_string())?;
         tx.execute(
-            "DELETE FROM contact_addresses WHERE contact_id = ?1",
+            "DELETE FROM contact_addresses WHERE contact_id = ?1 AND kind IN ('email', 'tel', 'phone')",
             [existing_id],
         )
         .map_err(|e| e.to_string())?;
@@ -525,6 +562,45 @@ pub fn save_contact(conn: &Connection, input: ContactInput) -> Result<ContactInf
         )
         .map_err(|e| e.to_string())?;
 
+    let mut groups = Vec::new();
+    let mut addresses = Vec::new();
+    let mut urls = Vec::new();
+    let mut notes: Option<String> = None;
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT kind, value FROM contact_addresses WHERE contact_id = ?1 AND kind IN ('group', 'adr', 'url', 'note') ORDER BY rowid ASC",
+    ) {
+        if let Ok(iter) = stmt.query_map([contact_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        }) {
+            for (kind, value) in iter.flatten() {
+                match kind.as_str() {
+                    "group" => {
+                        if !value.trim().is_empty()
+                            && !groups.iter().any(|g: &String| g.eq_ignore_ascii_case(&value))
+                        {
+                            groups.push(value);
+                        }
+                    }
+                    "adr" => addresses.push(value),
+                    "url" => urls.push(value),
+                    "note" => {
+                        let t = value.trim();
+                        if !t.is_empty() {
+                            match notes {
+                                Some(ref mut ex) => {
+                                    ex.push('\n');
+                                    ex.push_str(t);
+                                }
+                                None => notes = Some(t.to_string()),
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
     Ok(ContactInfo {
         id: contact_id,
         address_book_id: book_id,
@@ -538,6 +614,10 @@ pub fn save_contact(conn: &Connection, input: ContactInput) -> Result<ContactInf
         is_vip: input.is_vip,
         emails: clean_emails,
         phones: clean_phones,
+        groups,
+        addresses,
+        urls,
+        notes,
     })
 }
 

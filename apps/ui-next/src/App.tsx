@@ -466,18 +466,22 @@ export function App() {
     await reloadStore(false);
   }, [mailUndoToast, reloadStore]);
 
+  const onCloseSettings = useCallback(() => {
+    setSettingsOpen(false);
+    setSettingsInitialTab("general");
+    setSyncRefreshTick((t) => t + 1);
+  }, []);
+
   useEffect(() => {
     if (!settingsOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        setSettingsOpen(false);
-        setSettingsInitialTab("general");
-        setSyncRefreshTick((t) => t + 1);
+        onCloseSettings();
       }
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [settingsOpen]);
+  }, [settingsOpen, onCloseSettings]);
 
   useEffect(() => {
     if (!mailUndoToast) return;
@@ -1029,7 +1033,13 @@ export function App() {
           const st = await loadAccountStatus();
           // ⚠ The unmount guard is not ceremony: the fetch is a round trip to
           // the core, and a watcher can ping during teardown.
-          if (st && live) setStatuses(st);
+          if (st && live) {
+            const replacer = (_k: string, v: unknown) => (typeof v === "bigint" ? Number(v) : v);
+            const nextJson = JSON.stringify(st, replacer);
+            setStatuses((prev) =>
+              prev && JSON.stringify(prev, replacer) === nextJson ? prev : st,
+            );
+          }
         })();
       })
       .then((u) => {
@@ -4788,11 +4798,7 @@ export function App() {
           autoCheckUpdatesTick={settingsAutoCheckTick}
           ruleSeed={ruleSeed}
           onConsumedRuleSeed={() => setRuleSeed(null)}
-          onClose={() => {
-            setSettingsOpen(false);
-            setSettingsInitialTab("general");
-            setSyncRefreshTick((t) => t + 1);
-          }}
+          onClose={onCloseSettings}
           setMenubar={setMenubar}
           setAddresses={setAddresses}
           setHeaderAddressMode={setHeaderAddressMode}

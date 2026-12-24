@@ -10,6 +10,7 @@ import {
   loadAccountStatus,
   loadContacts,
   mergeContacts,
+  openExternalUrl,
   saveContactEntry,
   saveContactPhoto,
   searchMessages,
@@ -124,6 +125,7 @@ export function ContactsView({
   const [photoUrls, setPhotoUrls] = useState<Record<number, string | null>>({});
   const vcardInputRef = useRef<HTMLInputElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const rowRefs = useRef<Record<number, HTMLButtonElement | null>>({});
 
   useEffect(() => {
     let alive = true;
@@ -284,9 +286,34 @@ export function ContactsView({
     [groups, updateGroups, reload],
   );
 
+  const syncedGroups = useMemo(() => {
+    const map = new Map<string, { name: string; contactIds: number[] }>();
+    for (const c of contacts) {
+      const cid = Number(c.id);
+      for (const gname of c.groups ?? []) {
+        const key = gname.trim().toLowerCase();
+        if (!key) continue;
+        const entry = map.get(key) ?? { name: gname.trim(), contactIds: [] };
+        if (!entry.contactIds.includes(cid)) entry.contactIds.push(cid);
+        map.set(key, entry);
+      }
+    }
+    return [...map.entries()]
+      .sort((a, b) => a[1].name.localeCompare(b[1].name))
+      .map(([key, v]) => ({ id: `sync:${key}`, name: v.name, contactIds: v.contactIds, synced: true as const }));
+  }, [contacts]);
+
+  const allGroups = useMemo(
+    () => [
+      ...syncedGroups,
+      ...groups.map((g) => ({ ...g, synced: false as const })),
+    ],
+    [syncedGroups, groups],
+  );
+
   const activeGroup = useMemo(
-    () => (activeGroupId ? groups.find((g) => g.id === activeGroupId) ?? null : null),
-    [groups, activeGroupId],
+    () => (activeGroupId ? allGroups.find((g) => g.id === activeGroupId) ?? null : null),
+    [allGroups, activeGroupId],
   );
 
   const filtered = useMemo(() => {
@@ -301,6 +328,9 @@ export function ContactsView({
         c.title ?? "",
         ...c.emails,
         ...c.phones,
+        ...(c.groups ?? []),
+        ...(c.addresses ?? []),
+        c.notes ?? "",
       ]
         .join(" ")
         .toLowerCase();
@@ -447,7 +477,39 @@ export function ContactsView({
             </button>
           </div>
         )}
-        <div className="contacts-list" role="listbox" aria-label="Contacts list">
+        <div
+          className="contacts-list"
+          role="listbox"
+          tabIndex={0}
+          aria-label="Contacts list"
+          onKeyDown={(e) => {
+            if (filtered.length === 0) return;
+            const curIdx = filtered.findIndex((c) => Number(c.id) === selectedId);
+            let nextIdx: number | null = null;
+            if (e.key === "ArrowDown") {
+              nextIdx = curIdx < 0 ? 0 : Math.min(filtered.length - 1, curIdx + 1);
+            } else if (e.key === "ArrowUp") {
+              nextIdx = curIdx < 0 ? 0 : Math.max(0, curIdx - 1);
+            } else if (e.key === "Home") {
+              nextIdx = 0;
+            } else if (e.key === "End") {
+              nextIdx = filtered.length - 1;
+            }
+            if (nextIdx === null) return;
+            e.preventDefault();
+            const target = filtered[nextIdx];
+            if (!target) return;
+            const nextId = Number(target.id);
+            setSelectedId(nextId);
+            setEditing(false);
+            setStatusError(null);
+            const btn = rowRefs.current[nextId];
+            if (btn) {
+              btn.focus();
+              btn.scrollIntoView({ block: "nearest" });
+            }
+          }}
+        >
           {filtered.length === 0 ? (
             <div className="contacts-empty-rail">
               {contacts.length === 0 ? "No contacts yet." : "No matching contacts."}
@@ -459,6 +521,9 @@ export function ContactsView({
               return (
                 <button
                   key={id}
+                  ref={(el) => {
+                    rowRefs.current[id] = el;
+                  }}
                   type="button"
                   role="option"
                   aria-selected={active}
@@ -541,7 +606,7 @@ export function ContactsView({
               </button>
             </div>
           )}
-          {groups.map((g) => {
+          {allGroups.map((g) => {
             const memberEmails = contacts
               .filter((c) => g.contactIds.includes(Number(c.id)) && c.emails[0])
               .map((c) => c.emails[0]!);
@@ -549,6 +614,7 @@ export function ContactsView({
               <div
                 key={g.id}
                 className={`contacts-grp-row${activeGroupId === g.id ? " active" : ""}`}
+                title={g.synced ? "Synced Google / server group" : "Local group"}
               >
                 <button
                   type="button"
@@ -569,18 +635,20 @@ export function ContactsView({
                     <Icon name="compose" size={12} />
                   </button>
                 )}
-                <button
-                  type="button"
-                  className="contacts-grp-act"
-                  title="Delete group"
-                  aria-label={`Delete group ${g.name}`}
-                  onClick={() => {
-                    updateGroups(groups.filter((x) => x.id !== g.id));
-                    if (activeGroupId === g.id) setActiveGroupId(null);
-                  }}
-                >
-                  ×
-                </button>
+                {!g.synced && (
+                  <button
+                    type="button"
+                    className="contacts-grp-act"
+                    title="Delete group"
+                    aria-label={`Delete group ${g.name}`}
+                    onClick={() => {
+                      updateGroups(groups.filter((x) => x.id !== g.id));
+                      if (activeGroupId === g.id) setActiveGroupId(null);
+                    }}
+                  >
+                    ×
+                  </button>
+                )}
               </div>
             );
           })}
@@ -907,7 +975,7 @@ export function ContactsView({
 
             <dl className="contact-fields">
               <dt>Email</dt>
-              <dd>
+              <dd style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 2 }}>
                 {selected.emails.length > 0 ? (
                   selected.emails.map((em) => (
                     <button
@@ -924,9 +992,9 @@ export function ContactsView({
                 )}
               </dd>
               <dt>Phone</dt>
-              <dd>
+              <dd style={{ display: "flex", flexDirection: "column", gap: 2 }}>
                 {selected.phones.length > 0 ? (
-                  selected.phones.join(", ")
+                  selected.phones.map((ph) => <span key={ph}>{ph}</span>)
                 ) : (
                   <span className="contact-muted">None</span>
                 )}
@@ -935,14 +1003,62 @@ export function ContactsView({
               <dd>
                 {selected.birthday || <span className="contact-muted">None</span>}
               </dd>
+              {selected.title && (
+                <>
+                  <dt>Title</dt>
+                  <dd>{selected.title}</dd>
+                </>
+              )}
               <dt>Organization</dt>
               <dd>
                 {selected.organization || <span className="contact-muted">None</span>}
               </dd>
-              {groups.length > 0 && (
+              {selected.addresses && selected.addresses.length > 0 && (
+                <>
+                  <dt>Address</dt>
+                  <dd style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                    {selected.addresses.map((adr, i) => (
+                      <span key={i} style={{ whiteSpace: "pre-line" }}>{adr}</span>
+                    ))}
+                  </dd>
+                </>
+              )}
+              {selected.urls && selected.urls.length > 0 && (
+                <>
+                  <dt>Website</dt>
+                  <dd style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 2 }}>
+                    {selected.urls.map((u) => (
+                      <button
+                        key={u}
+                        type="button"
+                        className="linklike contact-email-link"
+                        onClick={() => void openExternalUrl(u)}
+                      >
+                        {u}
+                      </button>
+                    ))}
+                  </dd>
+                </>
+              )}
+              {selected.notes && (
+                <>
+                  <dt>Notes</dt>
+                  <dd style={{ whiteSpace: "pre-line" }}>{selected.notes}</dd>
+                </>
+              )}
+              {((selected.groups && selected.groups.length > 0) || groups.length > 0) && (
                 <>
                   <dt>Groups</dt>
                   <dd className="contact-group-pills">
+                    {(selected.groups ?? []).map((gname) => (
+                      <span
+                        key={`sync:${gname}`}
+                        className="contact-grp-pill active"
+                        title="Synced Google / server group"
+                      >
+                        {gname}
+                      </span>
+                    ))}
                     {groups.map((g) => {
                       const member = g.contactIds.includes(Number(selected.id));
                       return (
