@@ -311,6 +311,35 @@ mod tests {
         assert!(!cols[0].read_only);
         assert!(cols[0].supports_vevent);
         assert_eq!(cols[0].sync_token.as_deref(), Some("tok-1"));
+        assert_eq!(cols[0].subscribed_source_url, None);
+    }
+
+    #[test]
+    fn discovery_parses_apple_subscribed_calendar_feed() {
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:cs="http://calendarserver.org/ns/">
+  <d:response>
+    <d:href>/123/calendars/sub-holidays/</d:href>
+    <d:propstat>
+      <d:prop>
+        <d:resourcetype><d:collection/><cs:subscribed/></d:resourcetype>
+        <d:displayname>US Holidays</d:displayname>
+        <cs:source><d:href>webcal://p01-calendars.icloud.com/holidays/us_en.ics</d:href></cs:source>
+      </d:prop>
+      <d:status>HTTP/1.1 200 OK</d:status>
+    </d:propstat>
+  </d:response>
+</d:multistatus>"#;
+        let cols = parse_calendar_collections(xml, "https://p01-caldav.icloud.com/123/calendars/")
+            .expect("parse");
+        assert_eq!(cols.len(), 1);
+        assert_eq!(cols[0].display_name, "US Holidays");
+        assert!(cols[0].read_only);
+        assert!(cols[0].supports_vevent);
+        assert_eq!(
+            cols[0].subscribed_source_url.as_deref(),
+            Some("webcal://p01-calendars.icloud.com/holidays/us_en.ics")
+        );
     }
 
     #[test]

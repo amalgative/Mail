@@ -33,6 +33,7 @@ pub fn propfind_collections_xml() -> &'static str {
     <d:current-user-privilege-set/>
     <d:sync-token/>
     <cs:getctag/>
+    <cs:source/>
   </d:prop>
 </d:propfind>"#
 }
@@ -182,6 +183,8 @@ fn extract_nested_href(xml: &str, container_local: &[u8]) -> Option<String> {
 struct ParsedCollectionDraft {
     href: String,
     is_calendar: bool,
+    is_subscribed: bool,
+    subscribed_source_url: Option<String>,
     display_name: String,
     colour: Option<String>,
     timezone: Option<String>,
@@ -259,10 +262,14 @@ fn parse_collections_filtered(
                     if local.as_slice() == b"current-user-privilege-set" {
                         cur.has_privilege_set = true;
                     }
-                    if local.as_slice() == b"calendar"
+                    if (local.as_slice() == b"calendar" || local.as_slice() == b"subscribed")
                         && stack.last().map(Vec::as_slice) == Some(b"resourcetype")
                     {
-                        cur.is_calendar = true;
+                        if local.as_slice() == b"subscribed" {
+                            cur.is_subscribed = true;
+                        } else {
+                            cur.is_calendar = true;
+                        }
                     }
                 }
                 stack.push(local);
@@ -271,10 +278,14 @@ fn parse_collections_filtered(
             Ok(Event::Empty(e)) => {
                 let local = e.name().local_name().as_ref().to_vec();
                 if let Some(ref mut cur) = current {
-                    if local.as_slice() == b"calendar"
+                    if (local.as_slice() == b"calendar" || local.as_slice() == b"subscribed")
                         && stack.last().map(Vec::as_slice) == Some(b"resourcetype")
                     {
-                        cur.is_calendar = true;
+                        if local.as_slice() == b"subscribed" {
+                            cur.is_subscribed = true;
+                        } else {
+                            cur.is_calendar = true;
+                        }
                     } else if matches!(local.as_slice(), b"write" | b"write-content" | b"all")
                         && stack
                             .iter()
@@ -314,7 +325,9 @@ fn parse_collections_filtered(
                 let popped = stack.pop().unwrap_or_default();
                 if popped.as_slice() == b"response" {
                     if let Some(cur) = current.take() {
-                        let supports_vevent = if cur.has_component_set {
+                        let supports_vevent = if cur.is_subscribed {
+                            true
+                        } else if cur.has_component_set {
                             cur.supports_vevent
                         } else {
                             true
@@ -326,9 +339,11 @@ fn parse_collections_filtered(
                             let vtodo_only = cur.supports_vtodo && !supports_vevent;
                             !vtodo_only
                         };
-                        if cur.is_calendar && include && !cur.href.is_empty() {
+                        if (cur.is_calendar || cur.is_subscribed) && include && !cur.href.is_empty()
+                        {
                             let url = resolve_href(base_url, &cur.href);
-                            let read_only = cur.has_privilege_set && !cur.can_write;
+                            let read_only =
+                                cur.is_subscribed || (cur.has_privilege_set && !cur.can_write);
                             out.push(CalendarCollection {
                                 url,
                                 display_name: if cur.display_name.is_empty() {
@@ -343,6 +358,7 @@ fn parse_collections_filtered(
                                 read_only,
                                 supports_vevent,
                                 supports_vtodo: cur.supports_vtodo,
+                                subscribed_source_url: cur.subscribed_source_url,
                             });
                         }
                     }
@@ -353,6 +369,11 @@ fn parse_collections_filtered(
                             b"href" if stack.last().map(Vec::as_slice) == Some(b"response") => {
                                 if cur.href.is_empty() {
                                     cur.href = val.to_string();
+                                }
+                            }
+                            b"href" if stack.last().map(Vec::as_slice) == Some(b"source") => {
+                                if cur.subscribed_source_url.is_none() {
+                                    cur.subscribed_source_url = Some(val.to_string());
                                 }
                             }
                             b"displayname" => cur.display_name = val.to_string(),

@@ -118,7 +118,44 @@ export function ContactsView({
   const [statusInfo, setStatusInfo] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [groups, setGroups] = useState<ContactGroup[]>(() => getContactGroups());
-  const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
+  type ContactScope =
+    | { kind: "all" }
+    | { kind: "vip" }
+    | { kind: "account"; accountLabel: string }
+    | { kind: "account-group"; accountLabel: string; groupName: string }
+    | { kind: "local-group"; groupId: string };
+  const [activeScope, setActiveScope] = useState<ContactScope>(() =>
+    filter === "vip" ? { kind: "vip" } : { kind: "all" },
+  );
+  useEffect(() => {
+    setActiveScope((prev) => {
+      if (filter === "vip") return { kind: "vip" };
+      if (prev.kind === "vip") return { kind: "all" };
+      return prev;
+    });
+  }, [filter]);
+  const [collapsedAcctGroups, setCollapsedAcctGroups] = useState<ReadonlySet<string>>(() => {
+    try {
+      const raw = localStorage.getItem("lm-mail:contacts-collapsed-accts");
+      const arr = raw ? (JSON.parse(raw) as unknown) : [];
+      return new Set(Array.isArray(arr) ? arr.filter((x): x is string => typeof x === "string") : []);
+    } catch {
+      return new Set();
+    }
+  });
+  const toggleAcctCollapsed = useCallback((label: string) => {
+    setCollapsedAcctGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(label)) next.delete(label);
+      else next.add(label);
+      try {
+        localStorage.setItem("lm-mail:contacts-collapsed-accts", JSON.stringify([...next]));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
   const [newGroupName, setNewGroupName] = useState("");
   const [addingGroup, setAddingGroup] = useState(false);
   const [dupReviewOpen, setDupReviewOpen] = useState(false);
@@ -286,41 +323,69 @@ export function ContactsView({
     [groups, updateGroups, reload],
   );
 
-  const syncedGroups = useMemo(() => {
-    const map = new Map<string, { name: string; contactIds: number[] }>();
+  const accountSections = useMemo(() => {
+    const map = new Map<
+      string,
+      { label: string; contactIds: number[]; groups: Map<string, { name: string; contactIds: number[] }> }
+    >();
     for (const c of contacts) {
       const cid = Number(c.id);
+      const label = (c.accountLabel || "On My Computer").trim() || "On My Computer";
+      let acct = map.get(label);
+      if (!acct) {
+        acct = { label, contactIds: [], groups: new Map() };
+        map.set(label, acct);
+      }
+      acct.contactIds.push(cid);
       for (const gname of c.groups ?? []) {
-        const key = gname.trim().toLowerCase();
+        const clean = gname.trim();
+        const key = clean.toLowerCase();
         if (!key) continue;
-        const entry = map.get(key) ?? { name: gname.trim(), contactIds: [] };
-        if (!entry.contactIds.includes(cid)) entry.contactIds.push(cid);
-        map.set(key, entry);
+        let grp = acct.groups.get(key);
+        if (!grp) {
+          grp = { name: clean, contactIds: [] };
+          acct.groups.set(key, grp);
+        }
+        if (!grp.contactIds.includes(cid)) grp.contactIds.push(cid);
       }
     }
-    return [...map.entries()]
-      .sort((a, b) => a[1].name.localeCompare(b[1].name))
-      .map(([key, v]) => ({ id: `sync:${key}`, name: v.name, contactIds: v.contactIds, synced: true as const }));
+    const rank = (label: string) => (label === "On My Computer" ? 1 : 0);
+    return [...map.values()]
+      .sort((a, b) => rank(a.label) - rank(b.label) || a.label.localeCompare(b.label))
+      .map((a) => ({
+        label: a.label,
+        contactIds: a.contactIds,
+        groups: [...a.groups.values()].sort((x, y) => x.name.localeCompare(y.name)),
+      }));
   }, [contacts]);
 
-  const allGroups = useMemo(
-    () => [
-      ...syncedGroups,
-      ...groups.map((g) => ({ ...g, synced: false as const })),
-    ],
-    [syncedGroups, groups],
-  );
-
-  const activeGroup = useMemo(
-    () => (activeGroupId ? allGroups.find((g) => g.id === activeGroupId) ?? null : null),
-    [allGroups, activeGroupId],
-  );
+  const activeScopeLabel = useMemo(() => {
+    if (activeScope.kind === "vip") return "VIP";
+    if (activeScope.kind === "account") return activeScope.accountLabel;
+    if (activeScope.kind === "account-group") return activeScope.groupName;
+    if (activeScope.kind === "local-group") {
+      return groups.find((g) => g.id === activeScope.groupId)?.name ?? "Group";
+    }
+    return "All Contacts";
+  }, [activeScope, groups]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return contacts.filter((c) => {
-      if (filter === "vip" && !c.isVip) return false;
-      if (activeGroup && !activeGroup.contactIds.includes(Number(c.id))) return false;
+      const cid = Number(c.id);
+      if (activeScope.kind === "vip" && !c.isVip) return false;
+      if (activeScope.kind === "account") {
+        const lbl = (c.accountLabel || "On My Computer").trim() || "On My Computer";
+        if (lbl !== activeScope.accountLabel) return false;
+      } else if (activeScope.kind === "account-group") {
+        const lbl = (c.accountLabel || "On My Computer").trim() || "On My Computer";
+        if (lbl !== activeScope.accountLabel) return false;
+        const target = activeScope.groupName.toLowerCase();
+        if (!(c.groups ?? []).some((g) => g.trim().toLowerCase() === target)) return false;
+      } else if (activeScope.kind === "local-group") {
+        const grp = groups.find((g) => g.id === activeScope.groupId);
+        if (!grp || !grp.contactIds.includes(cid)) return false;
+      }
       if (!q) return true;
       const hay = [
         c.displayName,
@@ -336,7 +401,7 @@ export function ContactsView({
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [contacts, query, filter, activeGroup]);
+  }, [contacts, query, activeScope, groups]);
 
   const selected = useMemo(
     () => contacts.find((c) => Number(c.id) === selectedId) ?? null,
@@ -461,7 +526,300 @@ export function ContactsView({
   return (
     <div className="contacts-shell">
       {showRail && (
+        <aside className="contacts-groups-rail" aria-label="Contact accounts and groups">
+          <div className="contacts-grp-scroll">
+            <button
+              type="button"
+              className={`contacts-scope-row${activeScope.kind === "all" ? " active" : ""}`}
+              onClick={() => setActiveScope({ kind: "all" })}
+            >
+              <span className="lbl">All Contacts</span>
+              <span className="count">{contacts.length}</span>
+            </button>
+            <button
+              type="button"
+              className={`contacts-scope-row${activeScope.kind === "vip" ? " active" : ""}`}
+              onClick={() => setActiveScope({ kind: "vip" })}
+            >
+              <span className="lbl">VIP</span>
+              <span className="count">{contacts.filter((c) => c.isVip).length}</span>
+            </button>
+
+            {accountSections.map((acct) => {
+              const collapsed = collapsedAcctGroups.has(acct.label);
+              const acctSelected =
+                activeScope.kind === "account" && activeScope.accountLabel === acct.label;
+              return (
+                <div key={acct.label} className="contacts-acct-block">
+                  <div className="contacts-acct-hdr">
+                    <button
+                      type="button"
+                      className="cal-group-toggle"
+                      aria-expanded={!collapsed}
+                      onClick={() => toggleAcctCollapsed(acct.label)}
+                      title={collapsed ? `Expand ${acct.label}` : `Collapse ${acct.label}`}
+                    >
+                      <svg
+                        width="10"
+                        height="10"
+                        viewBox="0 0 12 12"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.8"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                        style={{
+                          flexShrink: 0,
+                          transform: collapsed ? "rotate(-90deg)" : "rotate(0deg)",
+                          transition: "transform 120ms ease",
+                        }}
+                      >
+                        <path d="M2.5 4.5 6 8l3.5-3.5" />
+                      </svg>
+                      <span className="cal-group-title">{acct.label}</span>
+                    </button>
+                  </div>
+                  {!collapsed && (
+                    <div className="contacts-acct-items">
+                      <button
+                        type="button"
+                        className={`contacts-scope-row${acctSelected ? " active" : ""}`}
+                        onClick={() =>
+                          setActiveScope({ kind: "account", accountLabel: acct.label })
+                        }
+                      >
+                        <span className="lbl">All {acct.label}</span>
+                        <span className="count">{acct.contactIds.length}</span>
+                      </button>
+                      {acct.groups.map((g) => {
+                        const isSel =
+                          activeScope.kind === "account-group" &&
+                          activeScope.accountLabel === acct.label &&
+                          activeScope.groupName === g.name;
+                        const memberEmails = contacts
+                          .filter(
+                            (c) => g.contactIds.includes(Number(c.id)) && c.emails[0],
+                          )
+                          .map((c) => c.emails[0]!);
+                        return (
+                          <div
+                            key={`${acct.label}:${g.name}`}
+                            className={`contacts-grp-row${isSel ? " active" : ""}`}
+                            title={`Synced group in ${acct.label}`}
+                          >
+                            <button
+                              type="button"
+                              className="contacts-grp-btn"
+                              onClick={() =>
+                                setActiveScope(
+                                  isSel
+                                    ? { kind: "account", accountLabel: acct.label }
+                                    : {
+                                        kind: "account-group",
+                                        accountLabel: acct.label,
+                                        groupName: g.name,
+                                      },
+                                )
+                              }
+                            >
+                              <span className="lbl">{g.name}</span>
+                              <span className="count">{g.contactIds.length}</span>
+                            </button>
+                            {memberEmails.length > 0 && (
+                              <button
+                                type="button"
+                                className="contacts-grp-act"
+                                title={`Email ${g.name}`}
+                                aria-label={`Email group ${g.name}`}
+                                onClick={() => onComposeTo(memberEmails.join(", "))}
+                              >
+                                <Icon name="compose" size={12} />
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            <div className="contacts-acct-block">
+              <div className="contacts-groups-hdr">
+                <span className="s-label">Local Groups</span>
+                <button
+                  type="button"
+                  className="btn contacts-grp-add"
+                  aria-label="New group"
+                  onClick={() => setAddingGroup((v) => !v)}
+                >
+                  +
+                </button>
+              </div>
+              {addingGroup && (
+                <div className="contacts-grp-form">
+                  <input
+                    type="text"
+                    placeholder="Group name"
+                    value={newGroupName}
+                    onChange={(e) => setNewGroupName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && newGroupName.trim()) {
+                        const id = `grp-${Date.now()}`;
+                        updateGroups([...groups, { id, name: newGroupName.trim(), contactIds: [] }]);
+                        setNewGroupName("");
+                        setAddingGroup(false);
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={() => {
+                      if (!newGroupName.trim()) return;
+                      const id = `grp-${Date.now()}`;
+                      updateGroups([...groups, { id, name: newGroupName.trim(), contactIds: [] }]);
+                      setNewGroupName("");
+                      setAddingGroup(false);
+                    }}
+                  >
+                    Add
+                  </button>
+                </div>
+              )}
+              {groups.map((g) => {
+                const isSel =
+                  activeScope.kind === "local-group" && activeScope.groupId === g.id;
+                const memberEmails = contacts
+                  .filter((c) => g.contactIds.includes(Number(c.id)) && c.emails[0])
+                  .map((c) => c.emails[0]!);
+                return (
+                  <div
+                    key={g.id}
+                    className={`contacts-grp-row${isSel ? " active" : ""}`}
+                    title="Local group"
+                  >
+                    <button
+                      type="button"
+                      className="contacts-grp-btn"
+                      onClick={() =>
+                        setActiveScope(
+                          isSel
+                            ? { kind: "all" }
+                            : { kind: "local-group", groupId: g.id },
+                        )
+                      }
+                    >
+                      <span className="lbl">{g.name}</span>
+                      <span className="count">{g.contactIds.length}</span>
+                    </button>
+                    {memberEmails.length > 0 && (
+                      <button
+                        type="button"
+                        className="contacts-grp-act"
+                        title={`Email ${g.name}`}
+                        aria-label={`Email group ${g.name}`}
+                        onClick={() => onComposeTo(memberEmails.join(", "))}
+                      >
+                        <Icon name="compose" size={12} />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="contacts-grp-act"
+                      title="Delete group"
+                      aria-label={`Delete group ${g.name}`}
+                      onClick={() => {
+                        updateGroups(groups.filter((x) => x.id !== g.id));
+                        if (isSel) setActiveScope({ kind: "all" });
+                      }}
+                    >
+                      ×
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="contacts-rail-foot">
+            <input
+              ref={vcardInputRef}
+              type="file"
+              accept=".vcf,.vcard,text/vcard"
+              style={{ display: "none" }}
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = "";
+                if (!f) return;
+                setStatusError(null);
+                setStatusInfo(null);
+                void f
+                  .text()
+                  .then((txt) => importContactsVcard(txt))
+                  .then(async (n) => {
+                    setStatusInfo(`Imported ${String(n)} contact(s).`);
+                    await reload();
+                  })
+                  .catch((err) => setStatusError(String(err)));
+              }}
+            />
+            <button
+              type="button"
+              className="btn"
+              onClick={() => vcardInputRef.current?.click()}
+            >
+              Import vCard
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={contacts.length === 0}
+              onClick={() => {
+                setStatusError(null);
+                setStatusInfo(null);
+                void exportContactsVcard()
+                  .then((vc) => {
+                    const blob = new Blob([vc], { type: "text/vcard;charset=utf-8" });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = "amalgative-mail-contacts.vcf";
+                    a.click();
+                    URL.revokeObjectURL(url);
+                    setStatusInfo(`Exported ${String(contacts.length)} contact(s).`);
+                  })
+                  .catch((err) => setStatusError(String(err)));
+              }}
+            >
+              Export vCard
+            </button>
+          </div>
+          {statusInfo && (
+            <div className="contacts-rail-note" role="status">
+              {statusInfo}
+            </div>
+          )}
+        </aside>
+      )}
       <aside className="contacts-rail">
+        <div className="contacts-list-hdr">
+          <span className="contacts-list-hdr-title">
+            {activeScopeLabel} ({filtered.length})
+          </span>
+          {activeScope.kind !== "all" && (
+            <button
+              type="button"
+              className="contacts-grp-act"
+              title="Show all contacts"
+              onClick={() => setActiveScope({ kind: "all" })}
+            >
+              Clear
+            </button>
+          )}
+        </div>
         {duplicateClusters.length > 0 && (
           <div className="contacts-dup-banner" role="status">
             <span>
@@ -562,158 +920,7 @@ export function ContactsView({
             })
           )}
         </div>
-
-        <div className="contacts-groups-section">
-          <div className="contacts-groups-hdr">
-            <span className="s-label">Groups</span>
-            <button
-              type="button"
-              className="btn contacts-grp-add"
-              aria-label="New group"
-              onClick={() => setAddingGroup((v) => !v)}
-            >
-              +
-            </button>
-          </div>
-          {addingGroup && (
-            <div className="contacts-grp-form">
-              <input
-                type="text"
-                placeholder="Group name"
-                value={newGroupName}
-                onChange={(e) => setNewGroupName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && newGroupName.trim()) {
-                    const id = `grp-${Date.now()}`;
-                    updateGroups([...groups, { id, name: newGroupName.trim(), contactIds: [] }]);
-                    setNewGroupName("");
-                    setAddingGroup(false);
-                  }
-                }}
-              />
-              <button
-                type="button"
-                className="btn primary"
-                onClick={() => {
-                  if (!newGroupName.trim()) return;
-                  const id = `grp-${Date.now()}`;
-                  updateGroups([...groups, { id, name: newGroupName.trim(), contactIds: [] }]);
-                  setNewGroupName("");
-                  setAddingGroup(false);
-                }}
-              >
-                Add
-              </button>
-            </div>
-          )}
-          {allGroups.map((g) => {
-            const memberEmails = contacts
-              .filter((c) => g.contactIds.includes(Number(c.id)) && c.emails[0])
-              .map((c) => c.emails[0]!);
-            return (
-              <div
-                key={g.id}
-                className={`contacts-grp-row${activeGroupId === g.id ? " active" : ""}`}
-                title={g.synced ? "Synced Google / server group" : "Local group"}
-              >
-                <button
-                  type="button"
-                  className="contacts-grp-btn"
-                  onClick={() => setActiveGroupId((prev) => (prev === g.id ? null : g.id))}
-                >
-                  <span className="lbl">{g.name}</span>
-                  <span className="count">{g.contactIds.length}</span>
-                </button>
-                {memberEmails.length > 0 && (
-                  <button
-                    type="button"
-                    className="contacts-grp-act"
-                    title={`Email ${g.name}`}
-                    aria-label={`Email group ${g.name}`}
-                    onClick={() => onComposeTo(memberEmails.join(", "))}
-                  >
-                    <Icon name="compose" size={12} />
-                  </button>
-                )}
-                {!g.synced && (
-                  <button
-                    type="button"
-                    className="contacts-grp-act"
-                    title="Delete group"
-                    aria-label={`Delete group ${g.name}`}
-                    onClick={() => {
-                      updateGroups(groups.filter((x) => x.id !== g.id));
-                      if (activeGroupId === g.id) setActiveGroupId(null);
-                    }}
-                  >
-                    ×
-                  </button>
-                )}
-              </div>
-            );
-          })}
-        </div>
-
-        <div className="contacts-rail-foot">
-          <input
-            ref={vcardInputRef}
-            type="file"
-            accept=".vcf,.vcard,text/vcard"
-            style={{ display: "none" }}
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              e.target.value = "";
-              if (!f) return;
-              setStatusError(null);
-              setStatusInfo(null);
-              void f
-                .text()
-                .then((txt) => importContactsVcard(txt))
-                .then(async (n) => {
-                  setStatusInfo(`Imported ${String(n)} contact(s).`);
-                  await reload();
-                })
-                .catch((err) => setStatusError(String(err)));
-            }}
-          />
-          <button
-            type="button"
-            className="btn"
-            onClick={() => vcardInputRef.current?.click()}
-          >
-            Import vCard
-          </button>
-          <button
-            type="button"
-            className="btn"
-            disabled={contacts.length === 0}
-            onClick={() => {
-              setStatusError(null);
-              setStatusInfo(null);
-              void exportContactsVcard()
-                .then((vc) => {
-                  const blob = new Blob([vc], { type: "text/vcard;charset=utf-8" });
-                  const url = URL.createObjectURL(blob);
-                  const a = document.createElement("a");
-                  a.href = url;
-                  a.download = "amalgative-mail-contacts.vcf";
-                  a.click();
-                  URL.revokeObjectURL(url);
-                  setStatusInfo(`Exported ${String(contacts.length)} contact(s).`);
-                })
-                .catch((err) => setStatusError(String(err)));
-            }}
-          >
-            Export vCard
-          </button>
-        </div>
-        {statusInfo && (
-          <div className="contacts-rail-note" role="status">
-            {statusInfo}
-          </div>
-        )}
       </aside>
-      )}
 
       <main className="contacts-main">
         {statusError && (

@@ -63,6 +63,8 @@ pub struct CalendarCollection {
     pub read_only: bool,
     pub supports_vevent: bool,
     pub supports_vtodo: bool,
+    #[serde(default)]
+    pub subscribed_source_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

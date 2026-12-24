@@ -571,3 +571,110 @@ pub fn parse_multiget(xml: &str) -> Result<Vec<RemoteVCardResource>, CardDavErro
     }
     Ok(out)
 }
+
+/// Parse a `PROPFIND Depth: 1` `<d:getetag/>` response into `(href, etag)` pairs,
+/// skipping the collection's own self-entry.
+pub fn parse_propfind_etags(
+    xml: &str,
+    collection_url: &str,
+) -> Result<Vec<(String, String)>, CardDavError> {
+    let mut r = quick_xml::Reader::from_str(xml);
+    r.config_mut().trim_text(false);
+    let mut buf = Vec::new();
+    let mut stack: Vec<Vec<u8>> = Vec::new();
+    let mut resp: Option<RespDraft> = None;
+    let mut ps: Option<PropstatDraft> = None;
+    let mut text = String::new();
+    let mut out = Vec::new();
+    let col_norm = collection_url.trim_end_matches('/');
+
+    loop {
+        match r.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) => {
+                let local = e.name().local_name().as_ref().to_vec();
+                if local.as_slice() == b"response" && resp.is_none() {
+                    resp = Some(RespDraft::default());
+                } else if local.as_slice() == b"propstat" && resp.is_some() {
+                    ps = Some(PropstatDraft::default());
+                }
+                stack.push(local);
+                text.clear();
+            }
+            Ok(Event::Text(t)) => {
+                if let Ok(s) = t.decode() {
+                    text.push_str(&s);
+                }
+            }
+            Ok(Event::CData(t)) => {
+                if let Ok(s) = t.decode() {
+                    text.push_str(&s);
+                }
+            }
+            Ok(Event::End(_)) => {
+                let popped = stack.pop().unwrap_or_default();
+                let v = text.trim();
+                match popped.as_slice() {
+                    b"href" => {
+                        if let Some(ref mut d) = resp {
+                            if stack.last().map(Vec::as_slice) == Some(b"response")
+                                && d.href.is_empty()
+                            {
+                                d.href = v.to_string();
+                            }
+                        }
+                    }
+                    b"status" => {
+                        if let Some(code) = parse_status_code(v) {
+                            if let Some(ref mut p) = ps {
+                                p.status = Some(code);
+                            } else if let Some(ref mut d) = resp {
+                                d.status = Some(code);
+                            }
+                        }
+                    }
+                    b"getetag" => {
+                        if let Some(ref mut p) = ps {
+                            if !v.is_empty() {
+                                p.etag = Some(v.to_string());
+                            }
+                        }
+                    }
+                    b"propstat" => {
+                        if let (Some(ref mut d), Some(p)) = (&mut resp, ps.take()) {
+                            d.propstats.push(p);
+                        }
+                    }
+                    b"response" => {
+                        if let Some(d) = resp.take() {
+                            if !d.href.is_empty() {
+                                let resolved = resolve_href(collection_url, &d.href);
+                                if resolved.trim_end_matches('/') == col_norm {
+                                    text.clear();
+                                    continue;
+                                }
+                                let mut etag = None;
+                                for p in d.propstats {
+                                    if p.status.is_none_or(|c| (200..300).contains(&c))
+                                        && p.etag.is_some()
+                                    {
+                                        etag = p.etag;
+                                    }
+                                }
+                                if let Some(et) = etag {
+                                    out.push((d.href, et));
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                text.clear();
+            }
+            Ok(Event::Eof) => break,
+            Err(e) => return Err(CardDavError::Xml(e.to_string())),
+            _ => {}
+        }
+        buf.clear();
+    }
+    Ok(out)
+}

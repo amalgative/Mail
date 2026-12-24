@@ -74,6 +74,12 @@ pub struct VCard {
     pub birthday: Option<String>,
     pub emails: Vec<TypedValue>,
     pub phones: Vec<TypedValue>,
+    pub is_group: bool,
+    pub group_members: Vec<String>,
+    pub categories: Vec<String>,
+    pub addresses: Vec<String>,
+    pub urls: Vec<String>,
+    pub notes: Vec<String>,
     pub props: Vec<VCardProp>,
 }
 
@@ -282,6 +288,12 @@ pub fn parse_vcard(raw: &str) -> Result<VCard, String> {
     let mut birthday = None;
     let mut emails = Vec::new();
     let mut phones = Vec::new();
+    let mut is_group = false;
+    let mut group_members = Vec::new();
+    let mut categories = Vec::new();
+    let mut addresses = Vec::new();
+    let mut urls = Vec::new();
+    let mut notes = Vec::new();
 
     for prop in &props {
         match prop.name.as_str() {
@@ -371,6 +383,102 @@ pub fn parse_vcard(raw: &str) -> Result<VCard, String> {
                     });
                 }
             }
+            "X-ADDRESSBOOKSERVER-KIND" | "KIND" => {
+                if prop.value.trim().eq_ignore_ascii_case("group") {
+                    is_group = true;
+                }
+            }
+            "X-ADDRESSBOOKSERVER-MEMBER" | "MEMBER" => {
+                let raw = prop.value.trim();
+                let stripped = raw
+                    .strip_prefix("urn:uuid:")
+                    .or_else(|| raw.strip_prefix("URN:UUID:"))
+                    .unwrap_or(raw)
+                    .trim();
+                if !stripped.is_empty() {
+                    group_members.push(stripped.to_string());
+                }
+            }
+            "CATEGORIES" => {
+                let mut cur = String::new();
+                let mut escaped = false;
+                for ch in prop.value.chars() {
+                    if escaped {
+                        cur.push('\\');
+                        cur.push(ch);
+                        escaped = false;
+                    } else if ch == '\\' {
+                        escaped = true;
+                    } else if ch == ',' {
+                        let cat = unescape_vcard(cur.trim());
+                        if !cat.is_empty() {
+                            categories.push(cat);
+                        }
+                        cur.clear();
+                    } else {
+                        cur.push(ch);
+                    }
+                }
+                let cat = unescape_vcard(cur.trim());
+                if !cat.is_empty() {
+                    categories.push(cat);
+                }
+            }
+            "ADR" => {
+                let parts: Vec<String> = prop
+                    .value
+                    .split(';')
+                    .map(|p| unescape_vcard(p.trim()))
+                    .collect();
+                let po = parts.first().map(String::as_str).unwrap_or("");
+                let ext = parts.get(1).map(String::as_str).unwrap_or("");
+                let street = parts.get(2).map(String::as_str).unwrap_or("");
+                let locality = parts.get(3).map(String::as_str).unwrap_or("");
+                let region = parts.get(4).map(String::as_str).unwrap_or("");
+                let postal = parts.get(5).map(String::as_str).unwrap_or("");
+                let country = parts.get(6).map(String::as_str).unwrap_or("");
+                let mut lines = Vec::new();
+                let line1: String = [po, ext, street]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !line1.is_empty() {
+                    lines.push(line1);
+                }
+                let city_state: String = [locality, region]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let line2: String = [city_state.as_str(), postal]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !line2.is_empty() {
+                    lines.push(line2);
+                }
+                if !country.is_empty() {
+                    lines.push(country.to_string());
+                }
+                let formatted = lines.join("\n");
+                if !formatted.is_empty() {
+                    addresses.push(formatted);
+                }
+            }
+            "URL" => {
+                let v = prop.value.trim();
+                if !v.is_empty() {
+                    urls.push(v.to_string());
+                }
+            }
+            "NOTE" => {
+                let v = unescape_vcard(prop.value.trim());
+                if !v.is_empty() {
+                    notes.push(v);
+                }
+            }
             _ => {}
         }
     }
@@ -386,6 +494,12 @@ pub fn parse_vcard(raw: &str) -> Result<VCard, String> {
         birthday,
         emails,
         phones,
+        is_group,
+        group_members,
+        categories,
+        addresses,
+        urls,
+        notes,
         props,
     })
 }
@@ -547,6 +661,34 @@ pub fn build_vcard_from_fields(
         birthday: norm_bday,
         emails: email_entries,
         phones: phone_entries,
+        is_group: false,
+        group_members: Vec::new(),
+        categories: Vec::new(),
+        addresses: Vec::new(),
+        urls: Vec::new(),
+        notes: Vec::new(),
         props,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_apple_group_and_extended_vcard_fields() {
+        let group_raw = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:grp-1\r\nFN:Family\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nX-ADDRESSBOOKSERVER-MEMBER:urn:uuid:person-1\r\nX-ADDRESSBOOKSERVER-MEMBER:urn:uuid:person-2\r\nEND:VCARD\r\n";
+        let g = parse_vcard(group_raw).expect("parse group");
+        assert!(g.is_group);
+        assert_eq!(g.display_name.as_deref(), Some("Family"));
+        assert_eq!(g.group_members, vec!["person-1", "person-2"]);
+
+        let person_raw = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:person-1\r\nFN:Alice\r\nCATEGORIES:Friends,Work\\, West\r\nADR;TYPE=HOME:;;123 Main St;Portland;OR;97201;USA\r\nURL:https://alice.example\r\nNOTE:Line 1\\nLine 2\r\nEND:VCARD\r\n";
+        let p = parse_vcard(person_raw).expect("parse person");
+        assert!(!p.is_group);
+        assert_eq!(p.categories, vec!["Friends", "Work, West"]);
+        assert_eq!(p.addresses, vec!["123 Main St\nPortland, OR 97201\nUSA"]);
+        assert_eq!(p.urls, vec!["https://alice.example"]);
+        assert_eq!(p.notes, vec!["Line 1\nLine 2"]);
     }
 }

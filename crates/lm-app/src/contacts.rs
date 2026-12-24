@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 pub struct ContactInfo {
     pub id: i64,
     pub address_book_id: i64,
+    pub account_label: String,
     pub uid: String,
     pub display_name: String,
     pub given_name: Option<String>,
@@ -137,6 +138,204 @@ pub fn sync_carddav(
     sync_carddav_with_source(conn, raw_url, username, password, None)
 }
 
+fn resolve_address_book_label(
+    acct_email: Option<&str>,
+    dav_user: Option<&str>,
+    dav_name: Option<&str>,
+    ab_url: Option<&str>,
+) -> String {
+    if let Some(email) = acct_email.map(str::trim).filter(|s| !s.is_empty()) {
+        return email.to_string();
+    }
+    if let Some(user) = dav_user.map(str::trim).filter(|s| !s.is_empty()) {
+        return user.to_string();
+    }
+    if let Some(name) = dav_name.map(str::trim).filter(|s| !s.is_empty()) {
+        return name.to_string();
+    }
+    if let Some(u) = ab_url.map(str::trim).filter(|s| !s.is_empty()) {
+        let lower = u.to_ascii_lowercase();
+        if lower.contains("icloud.com") {
+            return "iCloud".to_string();
+        }
+        if let Ok(parsed) = url::Url::parse(u) {
+            if let Some(host) = parsed.host_str().filter(|h| !h.is_empty()) {
+                return host.to_string();
+            }
+        }
+    }
+    "On My Computer".to_string()
+}
+
+fn upsert_carddav_resources(
+    conn: &Connection,
+    ab_id: i64,
+    resources: &[lm_carddav::xml::RemoteVCardResource],
+) -> Result<usize, String> {
+    let mut parsed = Vec::with_capacity(resources.len());
+    for res in resources {
+        if let Ok(card) = lm_carddav::vcard::parse_vcard(&res.vcard_data) {
+            parsed.push((res, card));
+        }
+    }
+
+    // Pass 1: Apple/vCard group vCards map member UIDs -> group names and are
+    // not stored as fake contact entries.
+    let mut group_map: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    for (res, card) in &parsed {
+        if !card.is_group {
+            continue;
+        }
+        let gname = card
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| card.uid.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+            .unwrap_or("Group")
+            .to_string();
+        let guid = card.uid.clone().unwrap_or_else(|| res.href.clone());
+        let _ = conn.execute(
+            "DELETE FROM contacts WHERE address_book_id = ?1 AND uid = ?2",
+            params![ab_id, guid],
+        );
+        for member in &card.group_members {
+            let key = member.trim().to_ascii_lowercase();
+            if key.is_empty() {
+                continue;
+            }
+            let entry = group_map.entry(key).or_default();
+            if !entry.iter().any(|g| g.eq_ignore_ascii_case(&gname)) {
+                entry.push(gname.clone());
+            }
+        }
+    }
+
+    // Pass 2: upsert non-group contacts and all extended attributes.
+    let mut contact_count = 0usize;
+    for (res, card) in parsed {
+        if card.is_group {
+            continue;
+        }
+        let uid = card.uid.clone().unwrap_or_else(|| res.href.clone());
+        let display = card
+            .display_name
+            .clone()
+            .or_else(|| {
+                let full = [
+                    card.given_name.as_deref().unwrap_or(""),
+                    card.family_name.as_deref().unwrap_or(""),
+                ]
+                .join(" ")
+                .trim()
+                .to_string();
+                (!full.is_empty()).then_some(full)
+            })
+            .unwrap_or_else(|| "Contact".to_string());
+        let existing_cid: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM contacts WHERE address_book_id = ?1 AND uid = ?2",
+                params![ab_id, uid],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let cid = if let Some(id) = existing_cid {
+            conn.execute(
+                "UPDATE contacts SET display_name=?2, given_name=?3, family_name=?4, organization=?5, title=?6, birthday=?7, raw_vcard=?8, etag=?9, href=?10 WHERE id=?1",
+                params![
+                    id,
+                    display,
+                    card.given_name,
+                    card.family_name,
+                    card.organization,
+                    card.title,
+                    card.birthday,
+                    res.vcard_data,
+                    res.etag,
+                    res.href
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            let _ = conn.execute("DELETE FROM contact_addresses WHERE contact_id = ?1", [id]);
+            id
+        } else {
+            conn.execute(
+                "INSERT INTO contacts (address_book_id, uid, href, etag, display_name, given_name, family_name, organization, title, birthday, is_vip, raw_vcard)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, ?11)",
+                params![
+                    ab_id,
+                    uid,
+                    res.href,
+                    res.etag,
+                    display,
+                    card.given_name,
+                    card.family_name,
+                    card.organization,
+                    card.title,
+                    card.birthday,
+                    res.vcard_data
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.last_insert_rowid()
+        };
+        for (i, em) in card.emails.iter().enumerate() {
+            let _ = conn.execute(
+                "INSERT INTO contact_addresses (contact_id, kind, value, is_preferred) VALUES (?1, 'email', ?2, ?3)",
+                params![cid, em.value, if i == 0 { 1i64 } else { 0i64 }],
+            );
+        }
+        for (i, ph) in card.phones.iter().enumerate() {
+            let _ = conn.execute(
+                "INSERT INTO contact_addresses (contact_id, kind, value, is_preferred) VALUES (?1, 'tel', ?2, ?3)",
+                params![cid, ph.value, if i == 0 { 1i64 } else { 0i64 }],
+            );
+        }
+        for adr in &card.addresses {
+            let _ = conn.execute(
+                "INSERT INTO contact_addresses (contact_id, kind, value, is_preferred) VALUES (?1, 'adr', ?2, 0)",
+                params![cid, adr],
+            );
+        }
+        for u in &card.urls {
+            let _ = conn.execute(
+                "INSERT INTO contact_addresses (contact_id, kind, value, is_preferred) VALUES (?1, 'url', ?2, 0)",
+                params![cid, u],
+            );
+        }
+        for note in &card.notes {
+            let _ = conn.execute(
+                "INSERT INTO contact_addresses (contact_id, kind, value, is_preferred) VALUES (?1, 'note', ?2, 0)",
+                params![cid, note],
+            );
+        }
+        let mut seen_groups = std::collections::HashSet::new();
+        for cat in &card.categories {
+            let trimmed = cat.trim();
+            if !trimmed.is_empty() && seen_groups.insert(trimmed.to_ascii_lowercase()) {
+                let _ = conn.execute(
+                    "INSERT INTO contact_addresses (contact_id, kind, value, is_preferred) VALUES (?1, 'group', ?2, 0)",
+                    params![cid, trimmed],
+                );
+            }
+        }
+        if let Some(member_groups) = group_map.get(&uid.trim().to_ascii_lowercase()) {
+            for gname in member_groups {
+                if seen_groups.insert(gname.to_ascii_lowercase()) {
+                    let _ = conn.execute(
+                        "INSERT INTO contact_addresses (contact_id, kind, value, is_preferred) VALUES (?1, 'group', ?2, 0)",
+                        params![cid, gname],
+                    );
+                }
+            }
+        }
+        contact_count += 1;
+    }
+    Ok(contact_count)
+}
+
 pub fn sync_carddav_with_source(
     conn: &Connection,
     raw_url: &str,
@@ -213,88 +412,7 @@ pub fn sync_carddav_with_source(
             let resources = client
                 .fetch_multiget(&book.url, &hrefs)
                 .map_err(|e| e.to_string())?;
-            for res in resources {
-                let Ok(card) = lm_carddav::vcard::parse_vcard(&res.vcard_data) else {
-                    continue;
-                };
-                let uid = card.uid.clone().unwrap_or_else(|| res.href.clone());
-                let display = card
-                    .display_name
-                    .clone()
-                    .or_else(|| {
-                        let full = [
-                            card.given_name.as_deref().unwrap_or(""),
-                            card.family_name.as_deref().unwrap_or(""),
-                        ]
-                        .join(" ")
-                        .trim()
-                        .to_string();
-                        (!full.is_empty()).then_some(full)
-                    })
-                    .unwrap_or_else(|| "Contact".to_string());
-                let existing_cid: Option<i64> = conn
-                    .query_row(
-                        "SELECT id FROM contacts WHERE address_book_id = ?1 AND uid = ?2",
-                        params![ab_id, uid],
-                        |r| r.get(0),
-                    )
-                    .optional()
-                    .map_err(|e| e.to_string())?;
-                let cid = if let Some(id) = existing_cid {
-                    conn.execute(
-                        "UPDATE contacts SET display_name=?2, given_name=?3, family_name=?4, organization=?5, title=?6, birthday=?7, raw_vcard=?8, etag=?9, href=?10 WHERE id=?1",
-                        params![
-                            id,
-                            display,
-                            card.given_name,
-                            card.family_name,
-                            card.organization,
-                            card.title,
-                            card.birthday,
-                            res.vcard_data,
-                            res.etag,
-                            res.href
-                        ],
-                    )
-                    .map_err(|e| e.to_string())?;
-                    let _ =
-                        conn.execute("DELETE FROM contact_addresses WHERE contact_id = ?1", [id]);
-                    id
-                } else {
-                    conn.execute(
-                        "INSERT INTO contacts (address_book_id, uid, href, etag, display_name, given_name, family_name, organization, title, birthday, is_vip, raw_vcard)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, ?11)",
-                        params![
-                            ab_id,
-                            uid,
-                            res.href,
-                            res.etag,
-                            display,
-                            card.given_name,
-                            card.family_name,
-                            card.organization,
-                            card.title,
-                            card.birthday,
-                            res.vcard_data
-                        ],
-                    )
-                    .map_err(|e| e.to_string())?;
-                    conn.last_insert_rowid()
-                };
-                for (i, em) in card.emails.iter().enumerate() {
-                    let _ = conn.execute(
-                        "INSERT INTO contact_addresses (contact_id, kind, value, is_preferred) VALUES (?1, 'email', ?2, ?3)",
-                        params![cid, em.value, if i == 0 { 1i64 } else { 0i64 }],
-                    );
-                }
-                for (i, ph) in card.phones.iter().enumerate() {
-                    let _ = conn.execute(
-                        "INSERT INTO contact_addresses (contact_id, kind, value, is_preferred) VALUES (?1, 'tel', ?2, ?3)",
-                        params![cid, ph.value, if i == 0 { 1i64 } else { 0i64 }],
-                    );
-                }
-                contact_count += 1;
-            }
+            contact_count += upsert_carddav_resources(conn, ab_id, &resources)?;
         }
         book_count += 1;
     }
@@ -305,16 +423,31 @@ pub fn sync_carddav_with_source(
 
 pub fn list_contacts(conn: &Connection) -> Result<Vec<ContactInfo>, StoreError> {
     let mut stmt = conn.prepare(
-        "SELECT id, address_book_id, uid, COALESCE(display_name, ''), given_name, family_name,
-                organization, title, birthday, is_vip
-           FROM contacts
-          ORDER BY LOWER(COALESCE(display_name, '')), id",
+        "SELECT c.id, c.address_book_id, c.uid, COALESCE(c.display_name, ''), c.given_name, c.family_name,
+                c.organization, c.title, c.birthday, c.is_vip,
+                a.email, ds.username, ds.name, ab.url
+           FROM contacts c
+           LEFT JOIN address_books ab ON ab.id = c.address_book_id
+           LEFT JOIN accounts a ON a.id = ab.account_id
+           LEFT JOIN dav_sources ds ON ds.id = ab.source_id
+          ORDER BY LOWER(COALESCE(c.display_name, '')), c.id",
     )?;
     let rows = stmt
         .query_map([], |r| {
+            let acct_email: Option<String> = r.get(10)?;
+            let dav_user: Option<String> = r.get(11)?;
+            let dav_name: Option<String> = r.get(12)?;
+            let ab_url: Option<String> = r.get(13)?;
+            let account_label = resolve_address_book_label(
+                acct_email.as_deref(),
+                dav_user.as_deref(),
+                dav_name.as_deref(),
+                ab_url.as_deref(),
+            );
             Ok(ContactInfo {
                 id: r.get(0)?,
                 address_book_id: r.get(1)?,
+                account_label,
                 uid: r.get(2)?,
                 display_name: r.get(3)?,
                 given_name: r.get(4)?,
@@ -601,9 +734,33 @@ pub fn save_contact(conn: &Connection, input: ContactInput) -> Result<ContactInf
         }
     }
 
+    let account_label = conn
+        .query_row(
+            "SELECT a.email, ds.username, ds.name, ab.url
+               FROM address_books ab
+               LEFT JOIN accounts a ON a.id = ab.account_id
+               LEFT JOIN dav_sources ds ON ds.id = ab.source_id
+              WHERE ab.id = ?1",
+            [book_id],
+            |r| {
+                let ae: Option<String> = r.get(0)?;
+                let du: Option<String> = r.get(1)?;
+                let dn: Option<String> = r.get(2)?;
+                let url: Option<String> = r.get(3)?;
+                Ok(resolve_address_book_label(
+                    ae.as_deref(),
+                    du.as_deref(),
+                    dn.as_deref(),
+                    url.as_deref(),
+                ))
+            },
+        )
+        .unwrap_or_else(|_| "On My Computer".to_string());
+
     Ok(ContactInfo {
         id: contact_id,
         address_book_id: book_id,
+        account_label,
         uid,
         display_name: display,
         given_name: input.given_name,
@@ -1253,5 +1410,49 @@ mod tests {
         );
         delete_contact_photo(dir.path(), 7).unwrap();
         assert!(get_contact_photo(dir.path(), 7).unwrap().is_none());
+    }
+
+    #[test]
+    fn carddav_two_pass_extracts_apple_groups_and_resolves_account_labels() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = lm_store::Store::open(dir.path().join("store.db")).unwrap();
+        let conn = store.conn();
+        conn.execute(
+            "INSERT INTO address_books (id, account_id, name, url, read_only)
+             VALUES (10, NULL, 'iCloud', 'https://p01-contacts.icloud.com/123/carddavhome/card/', 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO contacts (address_book_id, uid, display_name, raw_vcard)
+             VALUES (10, 'grp-1', 'Old Group Contact', '')",
+            [],
+        )
+        .unwrap();
+        let resources = vec![
+            lm_carddav::xml::RemoteVCardResource {
+                href: "/g1.vcf".into(),
+                etag: Some("\"e1\"".into()),
+                vcard_data: "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:grp-1\r\nFN:Family\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nX-ADDRESSBOOKSERVER-MEMBER:urn:uuid:p-1\r\nEND:VCARD\r\n".into(),
+            },
+            lm_carddav::xml::RemoteVCardResource {
+                href: "/p1.vcf".into(),
+                etag: Some("\"e2\"".into()),
+                vcard_data: "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:p-1\r\nFN:Jane Doe\r\nEMAIL:jane@icloud.com\r\nTEL:+1 555-0101\r\nCATEGORIES:VIP Friends\r\nADR:;;42 Pine St;Seattle;WA;98101;USA\r\nURL:https://jane.example\r\nNOTE:Sister\r\nEND:VCARD\r\n".into(),
+            },
+        ];
+        assert_eq!(upsert_carddav_resources(conn, 10, &resources).unwrap(), 1);
+        let list = list_contacts(conn).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].display_name, "Jane Doe");
+        assert_eq!(list[0].account_label, "iCloud");
+        assert_eq!(list[0].phones, vec!["+1 555-0101"]);
+        assert_eq!(list[0].groups, vec!["VIP Friends", "Family"]);
+        assert_eq!(
+            list[0].addresses,
+            vec!["42 Pine St\nSeattle, WA 98101\nUSA"]
+        );
+        assert_eq!(list[0].urls, vec!["https://jane.example"]);
+        assert_eq!(list[0].notes.as_deref(), Some("Sister"));
     }
 }

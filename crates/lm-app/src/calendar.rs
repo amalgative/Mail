@@ -535,6 +535,12 @@ pub fn sync_caldav_or_ics_with_source(
         if !col.supports_vevent {
             continue;
         }
+        let is_subscribed = col.subscribed_source_url.is_some();
+        let cal_kind = if is_subscribed {
+            "subscription"
+        } else {
+            "caldav"
+        };
         let existing_id: Option<i64> = conn
             .query_row(
                 "SELECT id FROM calendars WHERE url = ?1 LIMIT 1",
@@ -546,25 +552,24 @@ pub fn sync_caldav_or_ics_with_source(
         let colour = col.colour.as_deref().unwrap_or("#3478F6");
         let cal_id = match existing_id {
             Some(id) => {
-                if let Some(sid) = source_id {
-                    let _ = conn.execute(
-                        "UPDATE calendars SET source_id = ?2 WHERE id = ?1",
-                        params![id, sid],
-                    );
-                }
+                let _ = conn.execute(
+                    "UPDATE calendars SET name = ?2, colour = ?3, source_id = COALESCE(?4, source_id) WHERE id = ?1",
+                    params![id, col.display_name, colour, source_id],
+                );
                 id
             }
             None => {
                 let uuid = format!("caldav-{}", b64_encode(col.url.as_bytes()));
                 conn.execute(
                     "INSERT INTO calendars (account_id, uuid, name, colour, url, kind, read_only, visible, source_id)
-                     VALUES (NULL, ?1, ?2, ?3, ?4, 'caldav', ?5, 1, ?6)",
+                     VALUES (NULL, ?1, ?2, ?3, ?4, ?5, ?6, 1, ?7)",
                     params![
                         uuid,
                         col.display_name,
                         colour,
                         col.url,
-                        if col.read_only { 1i64 } else { 0i64 },
+                        cal_kind,
+                        if col.read_only || is_subscribed { 1i64 } else { 0i64 },
                         source_id
                     ],
                 )
@@ -572,21 +577,55 @@ pub fn sync_caldav_or_ics_with_source(
                 conn.last_insert_rowid()
             }
         };
-        let delta = client.etag_diff(&col.url, &[]).map_err(|e| e.to_string())?;
+        if let Some(sub_raw) = col.subscribed_source_url.as_deref() {
+            let sub_url = if let Some(rest) = sub_raw.trim().strip_prefix("webcal://") {
+                format!("https://{rest}")
+            } else {
+                sub_raw.trim().to_string()
+            };
+            if let Some(sub_host) = extract_host_only(&sub_url) {
+                let mut sub_policy =
+                    lm_policy::EgressPolicy::new(lm_policy::EgressMode::Configured);
+                if crate::dav_sync::allow_dav_host(&mut sub_policy, &sub_host).is_ok() {
+                    if let Ok(sub_http) =
+                        lm_policy::HttpClient::new(sub_policy, std::time::Duration::from_secs(20))
+                    {
+                        if let Ok((_ct, bytes)) = sub_http.get_bytes_checked(
+                            &sub_url,
+                            concat!("AmalgativeMail/", env!("CARGO_PKG_VERSION")),
+                            8 * 1024 * 1024,
+                            3,
+                        ) {
+                            let text = String::from_utf8_lossy(&bytes).into_owned();
+                            if let Ok(n) = upsert_parsed_ical_events(conn, cal_id, &text, now_utc) {
+                                ev_count += n;
+                            }
+                        }
+                    }
+                }
+            }
+            cal_count += 1;
+            continue;
+        }
+        let Ok(delta) = client.etag_diff(&col.url, &[]) else {
+            cal_count += 1;
+            continue;
+        };
         let hrefs: Vec<String> = delta.changed.into_iter().map(|(h, _)| h).collect();
         if !hrefs.is_empty() {
-            let resources = client
-                .fetch_multiget(&col.url, &hrefs)
-                .map_err(|e| e.to_string())?;
-            for res in resources {
-                ev_count += upsert_parsed_ical_events_with_meta(
-                    conn,
-                    cal_id,
-                    &res.ical_data,
-                    now_utc,
-                    Some(res.href.as_str()),
-                    res.etag.as_deref(),
-                )?;
+            if let Ok(resources) = client.fetch_multiget(&col.url, &hrefs) {
+                for res in resources {
+                    if let Ok(n) = upsert_parsed_ical_events_with_meta(
+                        conn,
+                        cal_id,
+                        &res.ical_data,
+                        now_utc,
+                        Some(res.href.as_str()),
+                        res.etag.as_deref(),
+                    ) {
+                        ev_count += n;
+                    }
+                }
             }
         }
         cal_count += 1;

@@ -18,6 +18,63 @@ const GCAL_BASE: &str = "https://www.googleapis.com/calendar/v3";
 const PEOPLE_BASE: &str = "https://people.googleapis.com/v1";
 const MAX_PAGES: usize = 12;
 
+fn fetch_google_contact_groups(http: &HttpClient, auth: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let mut page_token: Option<String> = None;
+    for _ in 0..MAX_PAGES {
+        let mut url = format!("{PEOPLE_BASE}/contactGroups?pageSize=200");
+        if let Some(ref pt) = page_token {
+            url.push_str(&format!("&pageToken={}", percent_encode_path(pt)));
+        }
+        let Ok(resp) = http.get_json(&url, &[("Authorization", auth)]) else {
+            break;
+        };
+        if resp.status >= 400 {
+            break;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(&resp.body) else {
+            break;
+        };
+        if let Some(groups) = val.get("contactGroups").and_then(Value::as_array) {
+            for g in groups {
+                let Some(res_name) = g.get("resourceName").and_then(Value::as_str) else {
+                    continue;
+                };
+                let gtype = g.get("groupType").and_then(Value::as_str).unwrap_or("");
+                let keep = gtype == "USER_CONTACT_GROUP"
+                    || matches!(
+                        res_name,
+                        "contactGroups/starred"
+                            | "contactGroups/family"
+                            | "contactGroups/friends"
+                            | "contactGroups/coworkers"
+                    );
+                if !keep {
+                    continue;
+                }
+                let label = g
+                    .get("formattedName")
+                    .or_else(|| g.get("name"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(name) = label {
+                    map.insert(res_name.to_string(), name.to_string());
+                }
+            }
+        }
+        match val
+            .get("nextPageToken")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            Some(pt) => page_token = Some(pt.to_string()),
+            None => break,
+        }
+    }
+    map
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
 #[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
 #[serde(rename_all = "camelCase")]
@@ -368,56 +425,6 @@ pub fn parse_google_birthday(person: &Value) -> Option<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned)
-}
-
-fn fetch_google_contact_groups(http: &HttpClient, auth: &str) -> HashMap<String, String> {
-    let mut map = HashMap::new();
-    let mut page_token: Option<String> = None;
-    for _ in 0..MAX_PAGES {
-        let mut url = format!("{PEOPLE_BASE}/contactGroups?pageSize=200");
-        if let Some(ref pt) = page_token {
-            url.push_str(&format!("&pageToken={}", percent_encode_path(pt)));
-        }
-        let Ok(resp) = http.get_json(&url, &[("Authorization", auth)]) else {
-            break;
-        };
-        if resp.status >= 400 {
-            break;
-        }
-        let Ok(val) = serde_json::from_str::<Value>(&resp.body) else {
-            break;
-        };
-        if let Some(groups) = val.get("contactGroups").and_then(Value::as_array) {
-            for g in groups {
-                let Some(res_name) = g.get("resourceName").and_then(Value::as_str) else {
-                    continue;
-                };
-                let gtype = g.get("groupType").and_then(Value::as_str).unwrap_or("");
-                let keep = gtype == "USER_CONTACT_GROUP" || res_name == "contactGroups/starred";
-                if !keep {
-                    continue;
-                }
-                let label = g
-                    .get("formattedName")
-                    .or_else(|| g.get("name"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                if let Some(name) = label {
-                    map.insert(res_name.to_string(), name.to_string());
-                }
-            }
-        }
-        match val
-            .get("nextPageToken")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        {
-            Some(pt) => page_token = Some(pt.to_string()),
-            None => break,
-        }
-    }
-    map
 }
 
 fn upsert_google_contacts(
@@ -891,7 +898,7 @@ pub fn sync_google_account_blocking(
     let (book_id, book_tok) = writer
         .write_blocking(move |conn| Ok(ensure_google_address_book(conn, account_id, &email_clone)))
         .map_err(|e| e.to_string())??;
-    let effective_book_tok = book_tok.and_then(|t| t.strip_prefix("v2:").map(ToOwned::to_owned));
+    let effective_book_tok = book_tok.and_then(|t| t.strip_prefix("v3:").map(ToOwned::to_owned));
     let group_names = fetch_google_contact_groups(&http, &auth);
     let (people, next_book_tok) = fetch_google_people(&http, &auth, effective_book_tok)?;
     let contacts_synced = writer
@@ -901,7 +908,7 @@ pub fn sync_google_account_blocking(
                 Err(e) => return Ok(Err(e)),
             };
             if let Some(nt) = next_book_tok {
-                let versioned = format!("v2:{nt}");
+                let versioned = format!("v3:{nt}");
                 let _ = conn.execute(
                     "UPDATE address_books SET sync_token = ?2 WHERE id = ?1",
                     params![book_id, versioned],

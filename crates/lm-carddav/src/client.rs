@@ -112,6 +112,21 @@ impl<'a> CardDavClient<'a> {
         parse_addressbooks(&books.body, &home_url)
     }
 
+    pub fn list_etags(&self, book_url: &str) -> Result<Vec<(String, String)>, CardDavError> {
+        let headers = self.build_headers(&[
+            ("Depth", "1"),
+            ("Content-Type", "application/xml; charset=utf-8"),
+        ]);
+        let resp = self.http.dav_request(
+            DavMethod::Propfind,
+            book_url,
+            &headers,
+            Some(crate::xml::propfind_etags_xml()),
+        )?;
+        Self::check_status(resp.status, &resp.body)?;
+        crate::xml::parse_propfind_etags(&resp.body, book_url)
+    }
+
     pub fn sync_collection(
         &self,
         book_url: &str,
@@ -124,8 +139,26 @@ impl<'a> CardDavClient<'a> {
         let body = sync_collection_xml(sync_token);
         let resp = self
             .http
-            .dav_request(DavMethod::Report, book_url, &headers, Some(&body))?;
-        parse_sync_collection(&resp.body, resp.status)
+            .dav_request(DavMethod::Report, book_url, &headers, Some(&body));
+        let parsed = match resp {
+            Ok(r) => parse_sync_collection(&r.body, r.status),
+            Err(e) => Err(CardDavError::from(e)),
+        };
+        if sync_token.is_none() {
+            match parsed {
+                Ok(delta) if !delta.changed.is_empty() => return Ok(delta),
+                _ => {
+                    if let Ok(etags) = self.list_etags(book_url) {
+                        return Ok(SyncDelta {
+                            changed: etags,
+                            deleted: Vec::new(),
+                            next_sync_token: None,
+                        });
+                    }
+                }
+            }
+        }
+        parsed
     }
 
     pub fn fetch_multiget(
@@ -134,17 +167,38 @@ impl<'a> CardDavClient<'a> {
         hrefs: &[String],
     ) -> Result<Vec<RemoteVCardResource>, CardDavError> {
         let mut all = Vec::new();
+        let mut any_ok = false;
+        let mut last_err: Option<CardDavError> = None;
         let headers = self.build_headers(&[
             ("Depth", "1"),
             ("Content-Type", "application/xml; charset=utf-8"),
         ]);
         for batch in hrefs.chunks(MULTIGET_BATCH_SIZE) {
             let xml = addressbook_multiget_xml(batch);
-            let resp = self
+            match self
                 .http
-                .dav_request(DavMethod::Report, book_url, &headers, Some(&xml))?;
-            Self::check_status(resp.status, &resp.body)?;
-            all.extend(parse_multiget(&resp.body)?);
+                .dav_request(DavMethod::Report, book_url, &headers, Some(&xml))
+            {
+                Ok(resp) => {
+                    if let Err(e) = Self::check_status(resp.status, &resp.body) {
+                        last_err = Some(e);
+                        continue;
+                    }
+                    match parse_multiget(&resp.body) {
+                        Ok(items) => {
+                            all.extend(items);
+                            any_ok = true;
+                        }
+                        Err(e) => last_err = Some(e),
+                    }
+                }
+                Err(e) => last_err = Some(CardDavError::from(e)),
+            }
+        }
+        if !any_ok {
+            if let Some(err) = last_err {
+                return Err(err);
+            }
         }
         Ok(all)
     }

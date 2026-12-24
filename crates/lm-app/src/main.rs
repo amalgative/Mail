@@ -8158,8 +8158,8 @@ fn main() {
     if !selftest {
         let google_handle = app.handle().clone();
         tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(900));
-            interval.tick().await; // skip immediate tick at boot
             loop {
                 interval.tick().await;
                 let Some(state) = tauri::Manager::try_state::<StoreHandles>(&google_handle) else {
