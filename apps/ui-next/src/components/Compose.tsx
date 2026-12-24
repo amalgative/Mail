@@ -22,12 +22,16 @@ import {
 } from "../lib/prefs";
 import { markdownToSafeHtml } from "../lib/markdown";
 import { evaluateComposeSafety } from "../lib/composeSafety";
+import { computeFreeSlots, formatAvailabilityText } from "../lib/availability";
 import {
   amalgativeGetConfig,
   amalgativeOffloadAttachment,
   composeAndQueue,
+  getJmapEnabled,
   getOAuthProviderConfig,
   listIdentities,
+  loadOccurrences,
+  sendJmapMail,
   loadBody,
   loadCryptoStatus,
   pickLocalPath,
@@ -1457,6 +1461,45 @@ export function Compose() {
         setSending(false);
         return;
       }
+      if (
+        !isScheduled &&
+        !cryptoSign &&
+        !cryptoEncrypt &&
+        (await getJmapEnabled(Number(account.id)))
+      ) {
+        await sendJmapMail({
+          accountId: Number(account.id),
+          to: toList,
+          cc: ccList,
+          bcc: bccList,
+          subject,
+          textBody: plainBody,
+          htmlBody: htmlBody && htmlBody.trim() ? htmlBody : null,
+          inReplyTo: inReplyTo ?? null,
+          attachments: finalAttachments.map((a) => ({
+            filename: a.filename,
+            mimeType: a.mimeType,
+            dataBase64: a.dataBase64,
+            ...(a.contentId ? { contentId: a.contentId } : {}),
+          })),
+        });
+        setStatus("Sent via native JMAP.");
+        setRecipients([]);
+        setRaw("");
+        setCc([]);
+        setRawCc("");
+        setBcc([]);
+        setRawBcc("");
+        setSubject("");
+        setAttachments([]);
+        setInlineImages([]);
+        setMdText("");
+        setMdPreview(false);
+        if (bodyRef.current) bodyRef.current.innerHTML = "";
+        setDirtyTick(0);
+        setSending(false);
+        return;
+      }
       const opId = await composeAndQueue({
         accountId: account.id,
         from: fromHeader,
@@ -2059,6 +2102,44 @@ export function Compose() {
                   />
                   <span>Request read receipt</span>
                 </label>
+                <div className="msep" />
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ width: "100%", justifyContent: "center" }}
+                  title="Insert free 30-min calendar slots over the next 5 weekdays"
+                  onClick={() => {
+                    setOpenPopover(null);
+                    setStatus("Checking calendar availability…");
+                    const nowMs = Date.now();
+                    const startSec = Math.floor(nowMs / 1000);
+                    const endSec = startSec + 10 * 86400;
+                    void loadOccurrences(startSec, endSec)
+                      .then((occs) => {
+                        const free = computeFreeSlots(occs ?? [], nowMs, 30, 5);
+                        if (free.length === 0) {
+                          setStatus("No open slots found in the next 5 weekdays.");
+                          return;
+                        }
+                        const text = formatAvailabilityText(free);
+                        if (markdownMode) {
+                          setMdText((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${text}` : text));
+                        } else if (bodyRef.current) {
+                          const p = document.createElement("p");
+                          p.innerHTML = text
+                            .split("\n")
+                            .map((line) => line.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"))
+                            .join("<br>");
+                          bodyRef.current.appendChild(p);
+                        }
+                        setDirtyTick((n) => n + 1);
+                        setStatus("Inserted available calendar times.");
+                      })
+                      .catch((e) => setStatus(String(e)));
+                  }}
+                >
+                  Insert Availability
+                </button>
                 {graphEnabled && (
                   <label className="msgopt-item">
                     <input

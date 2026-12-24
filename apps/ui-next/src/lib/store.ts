@@ -531,6 +531,24 @@ export function deleteMessages(
   return runMessageAction("delete_messages", { messageIds, mailboxId });
 }
 
+export interface DownloadedAttachmentDto {
+  readonly partId: number;
+  readonly sizeBytes: number;
+  readonly downloaded: boolean;
+}
+
+export async function downloadAttachment(
+  messageId: number,
+  partId: number,
+): Promise<DownloadedAttachmentDto | undefined> {
+  const invoke = invoker();
+  if (!invoke) return undefined;
+  return (await invoke("download_attachment", {
+    messageId,
+    partId,
+  })) as DownloadedAttachmentDto;
+}
+
 export async function saveAttachment(
   messageId: number,
   partId: number,
@@ -1632,7 +1650,67 @@ export async function syncAllDavSources(
       errors.push(`${s.name}: ${String(e)}`);
     }
   }
+  try {
+    const gResults = await syncAllGoogleAccounts();
+    synced += gResults.length;
+  } catch (e) {
+    errors.push(`Google: ${String(e)}`);
+  }
   return { synced, errors };
+}
+
+export async function syncAllGoogleAccounts(): Promise<readonly GoogleSyncResultDto[]> {
+  const invoke = invoker();
+  if (!invoke) return [];
+  return (await invoke("sync_all_google_accounts")) as GoogleSyncResultDto[];
+}
+
+export interface ProfileInfo {
+  readonly name: string;
+  readonly isDefault: boolean;
+  readonly isActive: boolean;
+  readonly path: string;
+}
+
+export interface ProfileList {
+  readonly active: string;
+  readonly profiles: readonly ProfileInfo[];
+}
+
+export async function listProfiles(): Promise<ProfileList | null> {
+  const invoke = invoker();
+  if (!invoke) return null;
+  try {
+    return (await invoke("list_profiles")) as ProfileList;
+  } catch {
+    return null;
+  }
+}
+
+export async function launchProfile(name: string): Promise<string> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return String((await invoke("launch_profile", { name })) as string);
+}
+
+export async function deleteProfile(name: string): Promise<void> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  await invoke("delete_profile", { name });
+}
+
+export async function loadAllAttachments(
+  category: string | null,
+  query: string | null,
+  limit = 200,
+): Promise<readonly import("../ipc/AttachmentBrowserItem").AttachmentBrowserItem[]> {
+  const invoke = invoker();
+  if (!invoke) return [];
+  return (await invoke("list_all_attachments", {
+    category,
+    query,
+    limit,
+  })) as import("../ipc/AttachmentBrowserItem").AttachmentBrowserItem[];
 }
 
 export async function loadCryptoStatus(): Promise<CryptoStatusDto | null> {
@@ -2784,6 +2862,34 @@ export interface JmapDiscoveryDto {
   readonly mailboxes: readonly JmapMailboxDto[];
 }
 
+export interface RulePreviewDto {
+  readonly scanned: number;
+  readonly matched: number;
+  readonly sampleSubjects: readonly string[];
+}
+
+export async function previewRuleMatches(
+  rule: {
+    id: number | null;
+    name: string;
+    enabled: boolean;
+    sortOrder: number;
+    matchMode: "all" | "any";
+    conditions: readonly Record<string, unknown>[];
+    actions: readonly Record<string, unknown>[];
+  },
+  mailboxId?: number | null,
+  limit = 200,
+): Promise<RulePreviewDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("preview_rule_matches", {
+    rule,
+    mailboxId: mailboxId ?? null,
+    limit,
+  })) as RulePreviewDto;
+}
+
 export async function jmapDiscoverMailboxes(
   accountId: number,
   sessionUrlOverride?: string,
@@ -2794,4 +2900,89 @@ export async function jmapDiscoverMailboxes(
     accountId,
     sessionUrlOverride: sessionUrlOverride ?? null,
   })) as JmapDiscoveryDto;
+}
+
+export interface JmapSyncResultDto {
+  readonly accountId: number;
+  readonly mailboxesSynced: number;
+  readonly messagesSynced: number;
+  readonly detail: string;
+}
+
+export interface JmapSendAttachment {
+  readonly filename: string;
+  readonly mimeType: string;
+  readonly dataBase64: string;
+  readonly contentId?: string;
+}
+
+export interface JmapSendRequest {
+  readonly accountId: number;
+  readonly to: readonly string[];
+  readonly cc?: readonly string[];
+  readonly bcc?: readonly string[];
+  readonly subject: string;
+  readonly textBody: string;
+  readonly htmlBody?: string | null;
+  readonly inReplyTo?: string | null;
+  readonly attachments?: readonly JmapSendAttachment[];
+}
+
+export interface JmapSendResultDto {
+  readonly accountId: number;
+  readonly emailId: string;
+  readonly submissionId: string;
+  readonly detail: string;
+}
+
+export async function getJmapEnabled(accountId: number): Promise<boolean> {
+  const invoke = invoker();
+  if (!invoke) return false;
+  return Boolean(await invoke("get_jmap_enabled", { accountId }));
+}
+
+export async function setJmapEnabled(
+  accountId: number,
+  enabled: boolean,
+  sessionUrl?: string | null,
+): Promise<boolean> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return Boolean(
+    await invoke("set_jmap_enabled", {
+      accountId,
+      enabled,
+      sessionUrl: sessionUrl ?? null,
+    }),
+  );
+}
+
+export async function syncJmapAccount(
+  accountId: number,
+  sessionUrl?: string | null,
+): Promise<JmapSyncResultDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("sync_jmap_account", {
+    accountId,
+    sessionUrl: sessionUrl ?? null,
+  })) as JmapSyncResultDto;
+}
+
+export async function sendJmapMail(input: JmapSendRequest): Promise<JmapSendResultDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("send_jmap_mail", {
+    input: {
+      accountId: input.accountId,
+      to: input.to,
+      cc: input.cc ?? [],
+      bcc: input.bcc ?? [],
+      subject: input.subject,
+      textBody: input.textBody,
+      htmlBody: input.htmlBody ?? null,
+      inReplyTo: input.inReplyTo ?? null,
+      attachments: input.attachments ?? [],
+    },
+  })) as JmapSendResultDto;
 }

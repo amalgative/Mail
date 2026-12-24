@@ -433,6 +433,97 @@ pub fn apply_rules_to_message(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
 #[serde(rename_all = "camelCase")]
+pub struct RulePreviewDto {
+    pub scanned: i64,
+    pub matched: i64,
+    pub sample_subjects: Vec<String>,
+}
+
+/// Strictly read-only evaluation of a draft rule against recent mail.
+pub fn preview_rule_matches(
+    conn: &Connection,
+    blobs: &lm_blob::Blobs,
+    input: &RuleInput,
+    mailbox_id: Option<i64>,
+    limit: usize,
+) -> Result<RulePreviewDto, String> {
+    let cap = limit.clamp(1, 500) as i64;
+    let draft = Rule {
+        id: input.id.unwrap_or(0),
+        name: input.name.clone(),
+        enabled: true,
+        sort_order: input.sort_order,
+        match_mode: input.match_mode,
+        conditions: input.conditions.clone(),
+        actions: input.actions.clone(),
+    };
+    let rows: Vec<(i64, i64, String)> = if let Some(mb_id) = mailbox_id {
+        let mut stmt = conn
+            .prepare(
+                "SELECT m.id, mm.mailbox_id, COALESCE(m.subject, '')
+                   FROM message_mailboxes mm
+                   JOIN messages m ON m.id = mm.message_id
+                  WHERE mm.mailbox_id = ?1
+                  ORDER BY m.date_received DESC
+                  LIMIT ?2",
+            )
+            .map_err(|e| e.to_string())?;
+        let res = stmt
+            .query_map(params![mb_id, cap], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        res
+    } else {
+        let mut stmt = conn
+            .prepare(
+                "SELECT m.id,
+                        COALESCE((SELECT mm.mailbox_id FROM message_mailboxes mm WHERE mm.message_id = m.id LIMIT 1), 0),
+                        COALESCE(m.subject, '')
+                   FROM messages m
+                  ORDER BY m.date_received DESC
+                  LIMIT ?1",
+            )
+            .map_err(|e| e.to_string())?;
+        let res = stmt
+            .query_map(params![cap], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        res
+    };
+
+    let mut scanned = 0i64;
+    let mut matched = 0i64;
+    let mut sample_subjects = Vec::new();
+    for (mid, mb_id, subject) in rows {
+        scanned += 1;
+        if let Ok(Some(facts)) = load_facts(conn, blobs, mid, mb_id) {
+            if evaluate_rule(&draft, &facts) {
+                matched += 1;
+                if sample_subjects.len() < 5 {
+                    let s = subject.trim();
+                    sample_subjects.push(if s.is_empty() {
+                        "(No subject)".to_string()
+                    } else {
+                        s.to_string()
+                    });
+                }
+            }
+        }
+    }
+    Ok(RulePreviewDto {
+        scanned,
+        matched,
+        sample_subjects,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
+#[serde(rename_all = "camelCase")]
 pub struct RuleMailboxRunDto {
     pub mailbox_name: String,
     pub scanned: i64,
@@ -698,5 +789,35 @@ mod tests {
             .query_row("SELECT flags FROM messages WHERE id = 1", [], |r| r.get(0))
             .unwrap();
         assert_ne!(flags & 4, 0);
+    }
+
+    #[test]
+    fn preview_rule_matches_counts_without_mutating() {
+        let (_dir, store, blobs) = seed();
+        let conn = store.conn();
+        let draft = RuleInput {
+            id: None,
+            name: "Receipts Preview".into(),
+            enabled: true,
+            sort_order: 1,
+            match_mode: MatchMode::All,
+            conditions: vec![RuleCondition::BodyContains {
+                value: "receipt is ready".into(),
+            }],
+            actions: vec![RuleAction::Flag],
+        };
+        let preview = preview_rule_matches(conn, &blobs, &draft, Some(1), 50).expect("preview");
+        assert_eq!(preview.scanned, 1);
+        assert_eq!(preview.matched, 1);
+        assert_eq!(preview.sample_subjects.len(), 1);
+        // Must not mutate message flags or insert rule.
+        let flags: i64 = conn
+            .query_row("SELECT flags FROM messages WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(flags & 4, 0);
+        let rule_cnt: i64 = conn
+            .query_row("SELECT COUNT(*) FROM rules", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rule_cnt, 0);
     }
 }

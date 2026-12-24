@@ -671,6 +671,31 @@ pub fn build_vcard_from_fields(
     }
 }
 
+/// Replace a vCard's `CATEGORIES` property with the given category/group names.
+pub fn set_vcard_categories(card: &mut VCard, categories: &[String]) {
+    card.props
+        .retain(|p| !p.name.eq_ignore_ascii_case("CATEGORIES"));
+    let clean: Vec<String> = categories
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !clean.is_empty() {
+        let joined = clean
+            .iter()
+            .map(|c| escape_vcard(c))
+            .collect::<Vec<_>>()
+            .join(",");
+        card.props.push(VCardProp {
+            group: None,
+            name: "CATEGORIES".into(),
+            params: Vec::new(),
+            value: joined,
+        });
+    }
+    card.categories = clean;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -690,5 +715,32 @@ mod tests {
         assert_eq!(p.addresses, vec!["123 Main St\nPortland, OR 97201\nUSA"]);
         assert_eq!(p.urls, vec!["https://alice.example"]);
         assert_eq!(p.notes, vec!["Line 1\nLine 2"]);
+    }
+
+    #[test]
+    fn set_vcard_categories_round_trips_through_vcard_string() {
+        let mut card = build_vcard_from_fields(
+            "u-cat",
+            "Alice",
+            Some("Alice"),
+            None,
+            None,
+            None,
+            None,
+            &["a@example.test".into()],
+            &[],
+            None,
+            VCardVersion::V3,
+        );
+        set_vcard_categories(&mut card, &["Family".into(), "Work, West".into()]);
+        let raw = card.to_vcard_string(VCardVersion::V3);
+        let reparsed = parse_vcard(&raw).expect("reparse");
+        assert_eq!(reparsed.categories, vec!["Family", "Work, West"]);
+
+        set_vcard_categories(&mut card, &[]);
+        let cleared_raw = card.to_vcard_string(VCardVersion::V3);
+        assert!(!cleared_raw.contains("CATEGORIES:"));
+        let cleared = parse_vcard(&cleared_raw).expect("reparse cleared");
+        assert!(cleared.categories.is_empty());
     }
 }

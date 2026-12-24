@@ -35,6 +35,8 @@ export interface MenuState {
   readonly darkMessages: boolean;
   readonly sort: SortKey;
   readonly grouped: boolean;
+  readonly inboxCategories?: boolean;
+  readonly tasksOpen?: boolean;
   readonly modifier: "ctrl" | "super";
 }
 
@@ -52,6 +54,11 @@ export interface MenuActions {
   readonly setSort: (k: SortKey) => void;
   readonly setGrouped: (on: boolean) => void;
   readonly openSettings: () => void;
+  readonly openProfilesSettings?: () => void;
+  readonly openAttachments?: () => void;
+  readonly openTasks?: () => void;
+  readonly setInboxCategories?: (on: boolean) => void;
+  readonly syncAllDav?: () => void;
   readonly openOnboarding: () => void;
   readonly openAbout: () => void;
   readonly checkForUpdates?: () => void;
@@ -132,6 +139,9 @@ export function buildMenus(s: MenuState, a: MenuActions): Menu[] {
       items: [
         { kind: "item", label: "New Message", accel: `${mod}+N`, run: a.openCompose },
         { kind: "item", label: "Add Account…", run: a.openOnboarding },
+        ...(a.openProfilesSettings
+          ? [{ kind: "item" as const, label: "Profiles…", run: a.openProfilesSettings }]
+          : []),
         ...(a.openCommandPalette
           ? [{ kind: "item" as const, label: "Command Palette…", accel: "Ctrl+K", run: a.openCommandPalette }]
           : []),
@@ -179,6 +189,20 @@ export function buildMenus(s: MenuState, a: MenuActions): Menu[] {
           checked: s.mode === "contacts",
           run: () => a.setMode("contacts"),
         },
+        ...(a.openTasks
+          ? [
+              {
+                kind: "item" as const,
+                label: "Tasks & Reminders",
+                accel: `${mod}+4`,
+                checked: s.mode === "mail" && Boolean(s.tasksOpen),
+                run: a.openTasks,
+              },
+            ]
+          : []),
+        ...(a.openAttachments
+          ? [{ kind: "item" as const, label: "Attachments Browser", run: a.openAttachments }]
+          : []),
         { kind: "separator" },
         {
           kind: "item",
@@ -279,6 +303,16 @@ export function buildMenus(s: MenuState, a: MenuActions): Menu[] {
           checked: s.grouped,
           run: () => a.setGrouped(!s.grouped),
         },
+        ...(a.setInboxCategories
+          ? [
+              {
+                kind: "item" as const,
+                label: "Inbox Categories",
+                checked: Boolean(s.inboxCategories),
+                run: () => a.setInboxCategories!(!s.inboxCategories),
+              },
+            ]
+          : []),
       ],
     },
     {
@@ -290,6 +324,15 @@ export function buildMenus(s: MenuState, a: MenuActions): Menu[] {
           accel: `${mod}+Shift+N`,
           ...(a.syncNow ? { run: a.syncNow } : { unavailable: "add a mail account first" }),
         },
+        ...(a.syncAllDav
+          ? [
+              {
+                kind: "item" as const,
+                label: "Sync Calendars & Contacts",
+                run: a.syncAllDav,
+              },
+            ]
+          : []),
         { kind: "separator" },
         {
           kind: "item",

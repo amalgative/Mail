@@ -630,9 +630,17 @@ pub fn sync_caldav_or_ics_with_source(
         }
         cal_count += 1;
     }
-    Ok(format!(
-        "Synced {cal_count} calendar(s), {ev_count} event(s)."
-    ))
+    let todo_count =
+        crate::tasks::sync_caldav_tasks(&client, &normalized, conn, now_utc).unwrap_or(0);
+    if todo_count > 0 {
+        Ok(format!(
+            "Synced {cal_count} calendar(s), {ev_count} event(s), {todo_count} task(s)."
+        ))
+    } else {
+        Ok(format!(
+            "Synced {cal_count} calendar(s), {ev_count} event(s)."
+        ))
+    }
 }
 
 pub fn set_calendar_visible(

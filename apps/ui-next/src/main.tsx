@@ -1,12 +1,15 @@
-import { StrictMode } from "react";
+import { lazy, StrictMode, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
-import { Compose } from "./components/Compose";
-import { PopoutReader } from "./components/PopoutReader";
 import { applyAppearancePrefs } from "./lib/prefs";
 import { setPageSize } from "./lib/window";
 import "./tokens.css";
 import "./components.css";
+
+const Compose = lazy(() => import("./components/Compose").then((m) => ({ default: m.Compose })));
+const PopoutReader = lazy(() =>
+  import("./components/PopoutReader").then((m) => ({ default: m.PopoutReader })),
+);
 
 /**
  * §7: the same document is either the main window or the compose window,
@@ -121,9 +124,13 @@ document.body.dataset["window"] = isCompose
 createRoot(el).render(
   <StrictMode>
     {isCompose ? (
-      <Compose />
+      <Suspense fallback={null}>
+        <Compose />
+      </Suspense>
     ) : popoutMessageId ? (
-      <PopoutReader messageId={popoutMessageId} />
+      <Suspense fallback={null}>
+        <PopoutReader messageId={popoutMessageId} />
+      </Suspense>
     ) : (
       <App />
     )}

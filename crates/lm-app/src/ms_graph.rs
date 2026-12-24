@@ -2299,6 +2299,42 @@ pub fn fetch_graph_message_attachments(
         .unwrap_or_default())
 }
 
+pub fn download_graph_message_attachments_blocking(
+    writer: &lm_store::Writer,
+    blobs: &Blobs,
+    account_id: i64,
+    message_id: i64,
+    now_utc: i64,
+) -> Result<usize, String> {
+    let graph_msg_id: Option<String> = writer
+        .write_blocking(move |conn| {
+            let rid: Option<String> = conn
+                .query_row(
+                    "SELECT remote_id FROM message_remote_ids
+                      WHERE message_id = ?1 AND remote_id IS NOT NULL AND remote_id != ''
+                      LIMIT 1",
+                    params![message_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(lm_store::StoreError::Sql)?;
+            Ok(rid)
+        })
+        .map_err(|e| e.to_string())?;
+    let Some(gid) = graph_msg_id else {
+        return Err("Message has no Microsoft Graph remote ID.".into());
+    };
+    let (_email, token) = load_graph_access_token(writer, account_id, now_utc)?;
+    let http = build_graph_http()?;
+    let items = fetch_graph_message_attachments(&http, &token, &gid)?;
+    let blobs_c = blobs.clone();
+    writer
+        .write_blocking(move |conn| {
+            Ok(upsert_graph_attachments(conn, &blobs_c, message_id, &items))
+        })
+        .map_err(|e| e.to_string())?
+}
+
 pub fn upsert_graph_attachments(
     conn: &Connection,
     blobs: &Blobs,

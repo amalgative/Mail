@@ -105,6 +105,7 @@ pub struct GoogleContactPatch {
     pub title: Option<String>,
     pub emails: Vec<String>,
     pub phones: Vec<String>,
+    pub groups: Vec<String>,
 }
 
 fn build_google_http() -> Result<HttpClient, String> {
@@ -746,6 +747,115 @@ fn fetch_google_calendar_events(
     Ok((all, next_sync))
 }
 
+pub fn extract_google_photo_url(person: &Value) -> Option<String> {
+    let photos = person.get("photos")?.as_array()?;
+    let mut fallback: Option<String> = None;
+    for p in photos {
+        if p.get("default").and_then(Value::as_bool).unwrap_or(false) {
+            continue;
+        }
+        let Some(url_str) = p
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let Ok(parsed) = url::Url::parse(url_str) else {
+            continue;
+        };
+        if parsed.scheme() != "https" {
+            continue;
+        }
+        let Some(host) = parsed.host_str().map(|h| h.to_ascii_lowercase()) else {
+            continue;
+        };
+        if !host.ends_with(".googleusercontent.com") {
+            continue;
+        }
+        let is_primary = p
+            .get("metadata")
+            .and_then(|m| m.get("primary"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if is_primary {
+            return Some(url_str.to_string());
+        }
+        if fallback.is_none() {
+            fallback = Some(url_str.to_string());
+        }
+    }
+    fallback
+}
+
+fn sync_google_contact_photos(
+    conn: &Connection,
+    data_dir: &std::path::Path,
+    book_id: i64,
+    people: &[Value],
+) -> usize {
+    let mut targets: Vec<(i64, String)> = Vec::new();
+    let mut hosts: HashSet<String> = HashSet::new();
+    for person in people {
+        let Some(res_name) = person
+            .get("resourceName")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let Some(photo_url) = extract_google_photo_url(person) else {
+            continue;
+        };
+        let Ok(cid) = conn.query_row(
+            "SELECT id FROM contacts WHERE address_book_id = ?1 AND uid = ?2 LIMIT 1",
+            params![book_id, res_name],
+            |r| r.get::<_, i64>(0),
+        ) else {
+            continue;
+        };
+        if crate::contacts::get_contact_photo(data_dir, cid)
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            continue;
+        }
+        if let Ok(parsed) = url::Url::parse(&photo_url) {
+            if let Some(h) = parsed.host_str() {
+                hosts.insert(h.to_ascii_lowercase());
+            }
+        }
+        targets.push((cid, photo_url));
+        if targets.len() >= 40 {
+            break;
+        }
+    }
+    if targets.is_empty() || hosts.is_empty() {
+        return 0;
+    }
+    let mut policy = EgressPolicy::new(EgressMode::Configured);
+    for h in &hosts {
+        let Ok(next) = policy.with(h, HostKind::MailOrCalendar) else {
+            return 0;
+        };
+        policy = next;
+    }
+    let Ok(http) = HttpClient::new(policy, Duration::from_secs(10)) else {
+        return 0;
+    };
+    let mut saved = 0usize;
+    for (cid, url) in targets {
+        if let Ok((_ct, bytes)) = http.get_bytes(&url, 512 * 1024) {
+            if crate::contacts::save_contact_photo(data_dir, cid, &bytes).is_ok() {
+                saved += 1;
+            }
+        }
+    }
+    saved
+}
+
 fn fetch_google_people(
     http: &HttpClient,
     auth: &str,
@@ -757,7 +867,7 @@ fn fetch_google_people(
 
     for _ in 0..MAX_PAGES {
         let mut url = format!(
-            "{PEOPLE_BASE}/people/me/connections?personFields=names,emailAddresses,phoneNumbers,organizations,birthdays,addresses,biographies,urls,memberships&pageSize=200&requestSyncToken=true"
+            "{PEOPLE_BASE}/people/me/connections?personFields=names,emailAddresses,phoneNumbers,organizations,birthdays,addresses,biographies,urls,memberships,photos&pageSize=200&requestSyncToken=true"
         );
         if let Some(ref st) = sync_token {
             url.push_str(&format!("&syncToken={}", percent_encode_path(st)));
@@ -898,9 +1008,10 @@ pub fn sync_google_account_blocking(
     let (book_id, book_tok) = writer
         .write_blocking(move |conn| Ok(ensure_google_address_book(conn, account_id, &email_clone)))
         .map_err(|e| e.to_string())??;
-    let effective_book_tok = book_tok.and_then(|t| t.strip_prefix("v3:").map(ToOwned::to_owned));
+    let effective_book_tok = book_tok.and_then(|t| t.strip_prefix("v4:").map(ToOwned::to_owned));
     let group_names = fetch_google_contact_groups(&http, &auth);
     let (people, next_book_tok) = fetch_google_people(&http, &auth, effective_book_tok)?;
+    let people_for_photos = people.clone();
     let contacts_synced = writer
         .write_blocking(move |conn| {
             let n = match upsert_google_contacts(conn, book_id, &people, &group_names) {
@@ -908,11 +1019,14 @@ pub fn sync_google_account_blocking(
                 Err(e) => return Ok(Err(e)),
             };
             if let Some(nt) = next_book_tok {
-                let versioned = format!("v3:{nt}");
+                let versioned = format!("v4:{nt}");
                 let _ = conn.execute(
                     "UPDATE address_books SET sync_token = ?2 WHERE id = ?1",
                     params![book_id, versioned],
                 );
+            }
+            if let Some(data_dir) = crate::store_path().parent() {
+                let _ = sync_google_contact_photos(conn, data_dir, book_id, &people_for_photos);
             }
             Ok(Ok::<usize, String>(n))
         })
@@ -1011,7 +1125,120 @@ pub fn delete_google_event_blocking(
     check_google_write_status(resp.status, &resp.body)
 }
 
-#[allow(dead_code)]
+pub fn diff_google_group_memberships(
+    desired_names: &[String],
+    current_group_res: &HashSet<String>,
+    group_map: &HashMap<String, String>,
+) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let mut name_to_res: HashMap<String, String> = HashMap::new();
+    for (res, label) in group_map {
+        name_to_res.insert(label.trim().to_ascii_lowercase(), res.clone());
+    }
+
+    let mut seen_desired: HashSet<String> = HashSet::new();
+    let mut desired_res: HashSet<String> = HashSet::new();
+    let mut to_add_res: Vec<String> = Vec::new();
+    let mut to_create_names: Vec<String> = Vec::new();
+
+    for raw in desired_names {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if !seen_desired.insert(lower.clone()) {
+            continue;
+        }
+        if let Some(res) = name_to_res.get(&lower) {
+            desired_res.insert(res.clone());
+            if !current_group_res.contains(res) {
+                to_add_res.push(res.clone());
+            }
+        } else {
+            to_create_names.push(trimmed.to_string());
+        }
+    }
+
+    let mut to_remove_res: Vec<String> = current_group_res
+        .iter()
+        .filter(|res| group_map.contains_key(*res) && !desired_res.contains(*res))
+        .cloned()
+        .collect();
+    to_remove_res.sort();
+    to_add_res.sort();
+    (to_add_res, to_remove_res, to_create_names)
+}
+
+fn sync_google_contact_groups_with_http(
+    http: &HttpClient,
+    auth: &str,
+    person_resource_name: &str,
+    desired_groups: &[String],
+) -> Result<(), String> {
+    let group_map = fetch_google_contact_groups(http, auth);
+    let get_url = format!("{PEOPLE_BASE}/{person_resource_name}?personFields=memberships");
+    let get_resp = http
+        .get_json(&get_url, &[("Authorization", auth)])
+        .map_err(|e| e.to_string())?;
+    let mut current_res = HashSet::new();
+    if get_resp.status < 400 {
+        if let Ok(val) = serde_json::from_str::<Value>(&get_resp.body) {
+            if let Some(memberships) = val.get("memberships").and_then(Value::as_array) {
+                for m in memberships {
+                    if let Some(rn) = m
+                        .get("contactGroupMembership")
+                        .and_then(|c| c.get("contactGroupResourceName"))
+                        .and_then(Value::as_str)
+                    {
+                        current_res.insert(rn.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    let (mut to_add, to_remove, to_create) =
+        diff_google_group_memberships(desired_groups, &current_res, &group_map);
+
+    for name in to_create {
+        let create_body = json!({ "contactGroup": { "name": name } });
+        let resp = http
+            .post_json(
+                &format!("{PEOPLE_BASE}/contactGroups"),
+                &[("Authorization", auth)],
+                &create_body.to_string(),
+            )
+            .map_err(|e| e.to_string())?;
+        if resp.status < 400 {
+            if let Ok(val) = serde_json::from_str::<Value>(&resp.body) {
+                if let Some(rn) = val.get("resourceName").and_then(Value::as_str) {
+                    to_add.push(rn.to_string());
+                }
+            }
+        }
+    }
+
+    for g_res in to_add {
+        let body = json!({ "resourceNamesToAdd": [person_resource_name] });
+        let url = format!("{PEOPLE_BASE}/{g_res}/members:modify");
+        let resp = http
+            .post_json(&url, &[("Authorization", auth)], &body.to_string())
+            .map_err(|e| e.to_string())?;
+        check_google_write_status(resp.status, &resp.body)?;
+    }
+
+    for g_res in to_remove {
+        let body = json!({ "resourceNamesToRemove": [person_resource_name] });
+        let url = format!("{PEOPLE_BASE}/{g_res}/members:modify");
+        let resp = http
+            .post_json(&url, &[("Authorization", auth)], &body.to_string())
+            .map_err(|e| e.to_string())?;
+        check_google_write_status(resp.status, &resp.body)?;
+    }
+
+    Ok(())
+}
+
 pub fn create_google_contact_blocking(
     writer: &lm_store::Writer,
     account_id: i64,
@@ -1047,6 +1274,9 @@ pub fn create_google_contact_blocking(
             );
             Ok(())
         });
+        if !patch.groups.is_empty() {
+            let _ = sync_google_contact_groups_with_http(&http, &auth, rn, &patch.groups);
+        }
     }
     Ok(rname)
 }
@@ -1072,7 +1302,22 @@ pub fn update_google_contact_blocking(
     let resp = http
         .patch_json(&url, &[("Authorization", auth.as_str())], &body.to_string())
         .map_err(|e| e.to_string())?;
-    check_google_write_status(resp.status, &resp.body)
+    check_google_write_status(resp.status, &resp.body)?;
+    if let Ok(updated) = serde_json::from_str::<Value>(&resp.body) {
+        if let Some(new_etag) = updated.get("etag").and_then(Value::as_str) {
+            let rn_c = resource_name.to_string();
+            let et_c = new_etag.to_string();
+            let _ = writer.write_blocking(move |conn| {
+                let _ = conn.execute(
+                    "UPDATE contacts SET etag = ?1 WHERE uid = ?2",
+                    params![et_c, rn_c],
+                );
+                Ok(())
+            });
+        }
+    }
+    sync_google_contact_groups_with_http(&http, &auth, resource_name, &patch.groups)?;
+    Ok(())
 }
 
 pub fn delete_google_contact_blocking(
@@ -1377,6 +1622,7 @@ mod tests {
             title: Some("Lead".into()),
             emails: vec!["alice@example.com".into()],
             phones: vec!["555-0100".into()],
+            groups: Vec::new(),
         });
         assert_eq!(
             person_payload["emailAddresses"][0]["value"],
@@ -1456,5 +1702,44 @@ mod tests {
             .query_row("SELECT count(*) FROM sync_write_queue", [], |r| r.get(0))
             .unwrap();
         assert_eq!(cnt, 1);
+    }
+
+    #[test]
+    fn diff_google_group_memberships_adds_removes_creates_and_preserves_system_groups() {
+        let mut group_map = HashMap::new();
+        group_map.insert("contactGroups/work".to_string(), "Work Team".to_string());
+        group_map.insert("contactGroups/family".to_string(), "Family".to_string());
+        group_map.insert("contactGroups/friends".to_string(), "Friends".to_string());
+
+        let mut current = HashSet::new();
+        current.insert("contactGroups/myContacts".to_string()); // system group not in group_map
+        current.insert("contactGroups/work".to_string());
+
+        let desired = vec![
+            "family".to_string(),
+            "  FAMILY  ".to_string(), // duplicate
+            "New Clients".to_string(),
+        ];
+
+        let (to_add, to_remove, to_create) =
+            diff_google_group_memberships(&desired, &current, &group_map);
+        assert_eq!(to_add, vec!["contactGroups/family"]);
+        assert_eq!(to_remove, vec!["contactGroups/work"]);
+        assert_eq!(to_create, vec!["New Clients"]);
+    }
+
+    #[test]
+    fn extract_google_photo_url_skips_default_and_non_google_hosts() {
+        let p = json!({
+            "photos": [
+                { "url": "https://lh3.googleusercontent.com/default.png", "default": true, "metadata": { "primary": true } },
+                { "url": "https://evil.example/avatar.png", "default": false, "metadata": { "primary": true } },
+                { "url": "https://lh3.googleusercontent.com/a/real-avatar=s200", "default": false, "metadata": { "primary": false } }
+            ]
+        });
+        assert_eq!(
+            extract_google_photo_url(&p).as_deref(),
+            Some("https://lh3.googleusercontent.com/a/real-avatar=s200")
+        );
     }
 }

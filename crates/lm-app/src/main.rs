@@ -880,7 +880,43 @@ fn compose_ready(app: tauri::AppHandle, webkit: String, controls: usize, theme: 
 /// current directory. Finding 3 relocates WebKitGTK's helper path relative to
 /// the working directory, so anything that writes relative to CWD is one
 /// `chdir` away from writing somewhere surprising.
-fn store_path() -> std::path::PathBuf {
+static ACTIVE_PROFILE: OnceLock<Option<String>> = OnceLock::new();
+
+fn sanitize_profile_name(raw: &str) -> Result<Option<String>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") {
+        return Ok(None);
+    }
+    if trimmed.len() > 40 {
+        return Err("Profile name must be 40 characters or fewer.".into());
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err("Profile name may only contain letters, digits, '-' and '_'.".into());
+    }
+    Ok(Some(trimmed.to_ascii_lowercase()))
+}
+
+fn parse_profile_arg(args: &[String]) -> Option<String> {
+    let mut i = 1;
+    while i < args.len() {
+        let a = &args[i];
+        if let Some(val) = a.strip_prefix("--profile=") {
+            return sanitize_profile_name(val).ok().flatten();
+        }
+        if a == "--profile" {
+            if let Some(next) = args.get(i + 1) {
+                return sanitize_profile_name(next).ok().flatten();
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn base_data_dir() -> std::path::PathBuf {
     #[cfg(target_os = "macos")]
     {
         let base = std::env::var_os("XDG_DATA_HOME")
@@ -891,7 +927,7 @@ fn store_path() -> std::path::PathBuf {
                     .map(|h| std::path::PathBuf::from(h).join("Library/Application Support"))
             })
             .unwrap_or_else(std::env::temp_dir);
-        return base.join("Amalgative Mail").join("store.db");
+        return base.join("Amalgative Mail");
     }
     #[cfg(target_os = "windows")]
     {
@@ -900,7 +936,7 @@ fn store_path() -> std::path::PathBuf {
             .or_else(|| std::env::var_os("USERPROFILE"))
             .map(std::path::PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
-        return base.join("Amalgative Mail").join("store.db");
+        return base.join("Amalgative Mail");
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
@@ -911,8 +947,169 @@ fn store_path() -> std::path::PathBuf {
                 std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share"))
             })
             .unwrap_or_else(std::env::temp_dir);
-        base.join("amalgative-mail").join("store.db")
+        base.join("amalgative-mail")
     }
+}
+
+fn active_profile_name() -> String {
+    ACTIVE_PROFILE
+        .get()
+        .and_then(|o| o.clone())
+        .unwrap_or_else(|| "default".into())
+}
+
+fn store_path() -> std::path::PathBuf {
+    if let Some(profile) = ACTIVE_PROFILE.get().and_then(|o| o.as_deref()) {
+        base_data_dir()
+            .join("profiles")
+            .join(profile)
+            .join("store.db")
+    } else {
+        base_data_dir().join("store.db")
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize, ts_rs::TS)]
+#[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
+#[serde(rename_all = "camelCase")]
+struct ProfileInfoDto {
+    name: String,
+    is_default: bool,
+    is_active: bool,
+    path: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, ts_rs::TS)]
+#[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
+#[serde(rename_all = "camelCase")]
+struct ProfileListDto {
+    active: String,
+    profiles: Vec<ProfileInfoDto>,
+}
+
+#[tauri::command]
+fn list_profiles() -> Result<ProfileListDto, String> {
+    let base = base_data_dir();
+    let active = active_profile_name();
+    let mut profiles = vec![ProfileInfoDto {
+        name: "default".into(),
+        is_default: true,
+        is_active: active == "default",
+        path: base.display().to_string(),
+    }];
+    let profiles_dir = base.join("profiles");
+    if let Ok(entries) = std::fs::read_dir(&profiles_dir) {
+        let mut names = Vec::new();
+        for entry in entries.flatten() {
+            if entry.path().is_dir() {
+                if let Some(n) = entry.file_name().to_str() {
+                    if let Ok(Some(clean)) = sanitize_profile_name(n) {
+                        names.push(clean);
+                    }
+                }
+            }
+        }
+        names.sort();
+        names.dedup();
+        for name in names {
+            let p = profiles_dir.join(&name);
+            profiles.push(ProfileInfoDto {
+                is_default: false,
+                is_active: active == name,
+                path: p.display().to_string(),
+                name,
+            });
+        }
+    }
+    Ok(ProfileListDto { active, profiles })
+}
+
+#[tauri::command]
+fn launch_profile(name: String) -> Result<String, String> {
+    let clean_opt = sanitize_profile_name(&name)?;
+    let display = clean_opt.clone().unwrap_or_else(|| "default".into());
+    if let Some(ref p) = clean_opt {
+        let dir = base_data_dir().join("profiles").join(p);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create profile dir: {e}"))?;
+    }
+    let exe = std::env::var_os("APPIMAGE")
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::current_exe().ok())
+        .ok_or_else(|| "Could not locate executable to launch profile.".to_string())?;
+    let mut cmd = std::process::Command::new(exe);
+    if let Some(ref p) = clean_opt {
+        cmd.arg("--profile").arg(p);
+    }
+    cmd.spawn()
+        .map_err(|e| format!("Failed to launch profile '{display}': {e}"))?;
+    Ok(display)
+}
+
+#[tauri::command]
+fn delete_profile(name: String) -> Result<(), String> {
+    let Some(clean) = sanitize_profile_name(&name)? else {
+        return Err("Cannot delete the default profile.".into());
+    };
+    if active_profile_name() == clean {
+        return Err("Cannot delete the currently active profile.".into());
+    }
+    let dir = base_data_dir().join("profiles").join(&clean);
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).map_err(|e| format!("Failed to delete profile: {e}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn list_all_attachments(
+    state: tauri::State<'_, StoreHandles>,
+    category: Option<String>,
+    query: Option<String>,
+    limit: Option<i64>,
+) -> Result<Vec<body::AttachmentBrowserItem>, String> {
+    let token = tokio_util::sync::CancellationToken::new();
+    let lim = limit.unwrap_or(200);
+    state
+        .reader
+        .read(&token, move |conn| {
+            body::list_all_attachments(conn, category.as_deref(), query.as_deref(), lim)
+        })
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn sync_all_google_accounts(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, StoreHandles>,
+) -> Result<Vec<google_sync::GoogleSyncResultDto>, String> {
+    let token = tokio_util::sync::CancellationToken::new();
+    let account_ids = state
+        .reader
+        .read(&token, |conn| {
+            Ok(google_sync::list_google_oauth_account_ids(conn))
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut results = Vec::new();
+    for aid in account_ids {
+        let writer = state.writer.clone();
+        let now = unix_now();
+        match tauri::async_runtime::spawn_blocking(move || {
+            google_sync::sync_google_account_blocking(&writer, aid, now)
+        })
+        .await
+        {
+            Ok(Ok(r)) => results.push(r),
+            Ok(Err(e)) => return Err(e),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    if !results.is_empty() {
+        let _ = tauri::Emitter::emit(&app, "dav:changed", ());
+    }
+    Ok(results)
 }
 
 fn store_health() -> StoreHealth {
@@ -2430,6 +2627,22 @@ async fn list_drafts(
 }
 
 #[tauri::command]
+async fn download_attachment(
+    state: tauri::State<'_, StoreHandles>,
+    message_id: i64,
+    part_id: i64,
+) -> Result<body::DownloadedAttachmentDto, String> {
+    let writer = state.writer.clone();
+    let blobs = state.blobs.clone();
+    let now = unix_now();
+    tokio::task::spawn_blocking(move || {
+        body::download_attachment_blocking(&writer, &blobs, message_id, part_id, now)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn save_attachment(
     state: tauri::State<'_, StoreHandles>,
     message_id: i64,
@@ -2655,10 +2868,15 @@ async fn set_messages_flags(
 ) -> Result<usize, String> {
     let writer = state.writer.clone();
     let now = unix_now();
-    let (changed, notify, targets) = writer
+    let (changed, notify, targets, jmap_targets) = writer
         .write(move |conn| {
             let targets = if seen.is_some() || flagged.is_some() {
                 ms_graph::graph_remote_targets_for_messages(conn, &message_ids)
+            } else {
+                Vec::new()
+            };
+            let jmap_targets = if seen.is_some() || flagged.is_some() {
+                jmap_sync::jmap_remote_targets_for_messages(conn, &message_ids)
             } else {
                 Vec::new()
             };
@@ -2677,9 +2895,15 @@ async fn set_messages_flags(
                     Ok(imap_ops::ActionOutcome::LocalOnly) => changed += 1,
                     Ok(imap_ops::ActionOutcome::NoOp) => {}
                     Err(e) => {
-                        return Ok(Err::<(usize, Vec<(i64, i64)>, Vec<(i64, String)>), String>(
-                            e.to_string(),
-                        ))
+                        return Ok(Err::<
+                            (
+                                usize,
+                                Vec<(i64, i64)>,
+                                Vec<(i64, String)>,
+                                Vec<(i64, String)>,
+                            ),
+                            String,
+                        >(e.to_string()))
                     }
                 }
             }
@@ -2687,6 +2911,7 @@ async fn set_messages_flags(
                 changed,
                 notify_set.into_iter().collect::<Vec<_>>(),
                 targets,
+                jmap_targets,
             )))
         })
         .await
@@ -2694,12 +2919,20 @@ async fn set_messages_flags(
     for (account_id, mb) in notify {
         sync_engine::notify_outbound(account_id, mb);
     }
-    if changed > 0 && (seen.is_some() || flagged.is_some()) && !targets.is_empty() {
+    if changed > 0
+        && (seen.is_some() || flagged.is_some())
+        && (!targets.is_empty() || !jmap_targets.is_empty())
+    {
         let now = unix_now();
         tauri::async_runtime::spawn_blocking(move || {
             for (account_id, remote_id) in targets {
                 let _ = ms_graph::update_graph_message_flags_blocking(
                     &writer, account_id, &remote_id, seen, flagged, now,
+                );
+            }
+            for (account_id, email_id) in jmap_targets {
+                let _ = jmap_sync::update_jmap_email_keywords_blocking(
+                    &writer, account_id, &email_id, seen, flagged,
                 );
             }
         });
@@ -2715,9 +2948,10 @@ async fn archive_messages(
 ) -> Result<usize, String> {
     let writer = state.writer.clone();
     let now = unix_now();
-    let (changed, notify, targets) = writer
+    let (changed, notify, targets, jmap_targets) = writer
         .write(move |conn| {
             let targets = ms_graph::graph_remote_targets_for_messages(conn, &message_ids);
+            let jmap_targets = jmap_sync::jmap_remote_targets_for_messages(conn, &message_ids);
             let mut changed = 0usize;
             let mut notify_set = std::collections::HashSet::new();
             for id in message_ids {
@@ -2733,9 +2967,15 @@ async fn archive_messages(
                     Ok(imap_ops::ActionOutcome::LocalOnly) => changed += 1,
                     Ok(imap_ops::ActionOutcome::NoOp) => {}
                     Err(e) => {
-                        return Ok(Err::<(usize, Vec<(i64, i64)>, Vec<(i64, String)>), String>(
-                            e.to_string(),
-                        ))
+                        return Ok(Err::<
+                            (
+                                usize,
+                                Vec<(i64, i64)>,
+                                Vec<(i64, String)>,
+                                Vec<(i64, String)>,
+                            ),
+                            String,
+                        >(e.to_string()))
                     }
                 }
             }
@@ -2743,6 +2983,7 @@ async fn archive_messages(
                 changed,
                 notify_set.into_iter().collect::<Vec<_>>(),
                 targets,
+                jmap_targets,
             )))
         })
         .await
@@ -2750,12 +2991,17 @@ async fn archive_messages(
     for (account_id, mb) in notify {
         sync_engine::notify_outbound(account_id, mb);
     }
-    if changed > 0 && !targets.is_empty() {
+    if changed > 0 && (!targets.is_empty() || !jmap_targets.is_empty()) {
         let now = unix_now();
         tauri::async_runtime::spawn_blocking(move || {
             for (account_id, remote_id) in targets {
                 let _ = ms_graph::move_graph_message_blocking(
                     &writer, account_id, &remote_id, "archive", now,
+                );
+            }
+            for (account_id, email_id) in jmap_targets {
+                let _ = jmap_sync::move_jmap_email_by_role_blocking(
+                    &writer, account_id, &email_id, "archive",
                 );
             }
         });
@@ -3742,9 +3988,10 @@ async fn delete_messages(
 ) -> Result<usize, String> {
     let writer = state.writer.clone();
     let now = unix_now();
-    let (changed, notify, targets, already_in_trash) = writer
+    let (changed, notify, targets, jmap_targets, already_in_trash) = writer
         .write(move |conn| {
             let targets = ms_graph::graph_remote_targets_for_messages(conn, &message_ids);
+            let jmap_targets = jmap_sync::jmap_remote_targets_for_messages(conn, &message_ids);
             let already_in_trash = mailbox_id
                 .and_then(|mid| {
                     conn.query_row("SELECT role FROM mailboxes WHERE id = ?1", [mid], |r| {
@@ -3770,7 +4017,13 @@ async fn delete_messages(
                     Ok(imap_ops::ActionOutcome::NoOp) => {}
                     Err(e) => {
                         return Ok(Err::<
-                            (usize, Vec<(i64, i64)>, Vec<(i64, String)>, bool),
+                            (
+                                usize,
+                                Vec<(i64, i64)>,
+                                Vec<(i64, String)>,
+                                Vec<(i64, String)>,
+                                bool,
+                            ),
                             String,
                         >(e.to_string()))
                     }
@@ -3780,6 +4033,7 @@ async fn delete_messages(
                 changed,
                 notify_set.into_iter().collect::<Vec<_>>(),
                 targets,
+                jmap_targets,
                 already_in_trash,
             )))
         })
@@ -3788,7 +4042,7 @@ async fn delete_messages(
     for (account_id, mb) in notify {
         sync_engine::notify_outbound(account_id, mb);
     }
-    if changed > 0 && !targets.is_empty() {
+    if changed > 0 && (!targets.is_empty() || !jmap_targets.is_empty()) {
         let now = unix_now();
         tauri::async_runtime::spawn_blocking(move || {
             for (account_id, remote_id) in targets {
@@ -3806,6 +4060,17 @@ async fn delete_messages(
                     );
                 }
             }
+            for (account_id, email_id) in jmap_targets {
+                if already_in_trash {
+                    let _ = jmap_sync::move_jmap_email_blocking(
+                        &writer, account_id, &email_id, None, true,
+                    );
+                } else {
+                    let _ = jmap_sync::move_jmap_email_by_role_blocking(
+                        &writer, account_id, &email_id, "trash",
+                    );
+                }
+            }
         });
     }
     Ok(changed)
@@ -3820,10 +4085,12 @@ async fn move_messages(
 ) -> Result<usize, String> {
     let writer = state.writer.clone();
     let now = unix_now();
-    let (changed, notify, targets, dest_folder) = writer
+    let (changed, notify, targets, dest_folder, jmap_targets, jmap_dest) = writer
         .write(move |conn| {
             let targets = ms_graph::graph_remote_targets_for_messages(conn, &message_ids);
             let dest_folder = ms_graph::graph_dest_folder_id(conn, dest_mailbox_id);
+            let jmap_targets = jmap_sync::jmap_remote_targets_for_messages(conn, &message_ids);
+            let jmap_dest = jmap_sync::jmap_dest_mailbox_id(conn, dest_mailbox_id);
             let mut changed = 0usize;
             let mut notify_set = std::collections::HashSet::new();
             for id in message_ids {
@@ -3840,7 +4107,14 @@ async fn move_messages(
                     Ok(imap_ops::ActionOutcome::NoOp) => {}
                     Err(e) => {
                         return Ok(Err::<
-                            (usize, Vec<(i64, i64)>, Vec<(i64, String)>, Option<String>),
+                            (
+                                usize,
+                                Vec<(i64, i64)>,
+                                Vec<(i64, String)>,
+                                Option<String>,
+                                Vec<(i64, String)>,
+                                Option<String>,
+                            ),
                             String,
                         >(e.to_string()))
                     }
@@ -3851,6 +4125,8 @@ async fn move_messages(
                 notify_set.into_iter().collect::<Vec<_>>(),
                 targets,
                 dest_folder,
+                jmap_targets,
+                jmap_dest,
             )))
         })
         .await
@@ -3858,17 +4134,28 @@ async fn move_messages(
     for (account_id, mb) in notify {
         sync_engine::notify_outbound(account_id, mb);
     }
-    if changed > 0 && !targets.is_empty() {
-        if let Some(dest) = dest_folder {
-            let now = unix_now();
-            tauri::async_runtime::spawn_blocking(move || {
+    if changed > 0 && (!targets.is_empty() || !jmap_targets.is_empty()) {
+        let now = unix_now();
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Some(dest) = dest_folder {
                 for (account_id, remote_id) in targets {
                     let _ = ms_graph::move_graph_message_blocking(
                         &writer, account_id, &remote_id, &dest, now,
                     );
                 }
-            });
-        }
+            }
+            if let Some(dest) = jmap_dest {
+                for (account_id, email_id) in jmap_targets {
+                    let _ = jmap_sync::move_jmap_email_blocking(
+                        &writer,
+                        account_id,
+                        &email_id,
+                        Some(&dest),
+                        false,
+                    );
+                }
+            }
+        });
     }
     Ok(changed)
 }
@@ -4893,11 +5180,22 @@ async fn save_task(
     input: tasks::TaskInput,
 ) -> Result<tasks::TaskDto, String> {
     let now = unix_now();
-    state
-        .writer
+    let writer = state.writer.clone();
+    let dto = writer
         .write(move |conn| Ok(tasks::save_task(conn, &input, now)))
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())??;
+    if dto.calendar_id.is_some() {
+        let tid = dto.id;
+        let w = writer.clone();
+        tokio::task::spawn_blocking(move || {
+            let _ = w.write_blocking(move |conn| {
+                let _ = dav_sync::push_task_writeback(conn, tid, now);
+                Ok(())
+            });
+        });
+    }
+    Ok(dto)
 }
 
 #[tauri::command]
@@ -4907,18 +5205,70 @@ async fn toggle_task_complete(
     completed: bool,
 ) -> Result<tasks::TaskDto, String> {
     let now = unix_now();
-    state
-        .writer
+    let writer = state.writer.clone();
+    let dto = writer
         .write(move |conn| Ok(tasks::toggle_task_complete(conn, task_id, completed, now)))
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())??;
+    if dto.calendar_id.is_some() {
+        let tid = dto.id;
+        let w = writer.clone();
+        tokio::task::spawn_blocking(move || {
+            let _ = w.write_blocking(move |conn| {
+                let _ = dav_sync::push_task_writeback(conn, tid, now);
+                Ok(())
+            });
+        });
+    }
+    Ok(dto)
 }
 
 #[tauri::command]
 async fn delete_task(state: tauri::State<'_, StoreHandles>, task_id: i64) -> Result<(), String> {
+    let writer = state.writer.clone();
+    let meta = writer
+        .write(move |conn| {
+            let m: Option<(Option<i64>, Option<String>, Option<String>)> = conn
+                .query_row(
+                    "SELECT calendar_id, remote_href, etag FROM tasks WHERE id = ?1",
+                    [task_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .ok();
+            let res = tasks::delete_task(conn, task_id);
+            Ok(res.map(|()| m))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+    if let Some((Some(cal_id), Some(href), etag)) = meta {
+        let w = writer.clone();
+        tokio::task::spawn_blocking(move || {
+            let _ = w.write_blocking(move |conn| {
+                let _ = dav_sync::delete_task_writeback(conn, cal_id, Some(&href), etag.as_deref());
+                Ok(())
+            });
+        });
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn preview_rule_matches(
+    state: tauri::State<'_, StoreHandles>,
+    rule: rules::RuleInput,
+    mailbox_id: Option<i64>,
+    limit: Option<usize>,
+) -> Result<rules::RulePreviewDto, String> {
+    let token = tokio_util::sync::CancellationToken::new();
+    let blobs = state.blobs.clone();
+    let lim = limit.unwrap_or(200);
     state
-        .writer
-        .write(move |conn| Ok(tasks::delete_task(conn, task_id)))
+        .reader
+        .read(&token, move |conn| {
+            Ok(rules::preview_rule_matches(
+                conn, &blobs, &rule, mailbox_id, lim,
+            ))
+        })
         .await
         .map_err(|e| e.to_string())?
 }
@@ -4939,6 +5289,76 @@ async fn jmap_discover_mailboxes(
                 session_url_override.as_deref(),
             ))
         })
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn get_jmap_enabled(
+    state: tauri::State<'_, StoreHandles>,
+    account_id: i64,
+) -> Result<bool, String> {
+    let token = tokio_util::sync::CancellationToken::new();
+    state
+        .reader
+        .read(&token, move |conn| {
+            Ok(jmap_sync::is_jmap_account(conn, account_id))
+        })
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn set_jmap_enabled(
+    state: tauri::State<'_, StoreHandles>,
+    account_id: i64,
+    enabled: bool,
+    session_url: Option<String>,
+) -> Result<bool, String> {
+    state
+        .writer
+        .write(move |conn| {
+            Ok(
+                jmap_sync::set_jmap_enabled(conn, account_id, enabled, session_url.as_deref())
+                    .map(|()| enabled),
+            )
+        })
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn sync_jmap_account(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, StoreHandles>,
+    account_id: i64,
+    session_url: Option<String>,
+) -> Result<jmap_sync::JmapSyncResultDto, String> {
+    let writer = state.writer.clone();
+    let blobs = state.blobs.clone();
+    let now = unix_now();
+    let res = tokio::task::spawn_blocking(move || {
+        jmap_sync::sync_jmap_account_blocking(
+            &writer,
+            &blobs,
+            account_id,
+            session_url.as_deref(),
+            now,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let _ = tauri::Emitter::emit(&app, "accounts:changed", ());
+    Ok(res)
+}
+
+#[tauri::command]
+async fn send_jmap_mail(
+    state: tauri::State<'_, StoreHandles>,
+    input: jmap_sync::JmapSendRequest,
+) -> Result<jmap_sync::JmapSendResultDto, String> {
+    let writer = state.writer.clone();
+    tokio::task::spawn_blocking(move || jmap_sync::send_jmap_mail_blocking(&writer, &input))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -5036,6 +5456,7 @@ async fn save_contact(
         title: input.title.clone(),
         emails: input.emails.clone(),
         phones: input.phones.clone(),
+        groups: input.groups.clone().unwrap_or_default(),
     };
     let (info, graph_meta, google_meta) = state
         .writer
@@ -5078,15 +5499,26 @@ async fn save_contact(
     if let Some((acct_id, res_name, etag)) = google_meta {
         let writer = state.writer.clone();
         let now = unix_now();
+        let local_id = info.id;
         tokio::task::spawn_blocking(move || {
-            let _ = google_sync::update_google_contact_blocking(
-                &writer,
-                acct_id,
-                &res_name,
-                &etag,
-                &google_req,
-                now,
-            );
+            if res_name.starts_with("people/") {
+                let _ = google_sync::update_google_contact_blocking(
+                    &writer,
+                    acct_id,
+                    &res_name,
+                    &etag,
+                    &google_req,
+                    now,
+                );
+            } else {
+                let _ = google_sync::create_google_contact_blocking(
+                    &writer,
+                    acct_id,
+                    local_id,
+                    &google_req,
+                    now,
+                );
+            }
         });
     }
     Ok(info)
@@ -7300,6 +7732,7 @@ fn main() {
     // ⚠ Before Tauri: this writes to the store and exits. It never starts a
     // window, so there is no path from launching the app to reaching it.
     let args: Vec<String> = std::env::args().collect();
+    let _ = ACTIVE_PROFILE.set(parse_profile_arg(&args));
     if let Some(i) = args.iter().position(|a| a == "--seed-from") {
         let Some(path) = args.get(i + 1) else {
             eprintln!("--seed-from needs a path to a recorded dialogue");
@@ -7872,6 +8305,11 @@ fn main() {
                 let handle = app.handle().clone();
                 amalgative::start_mentions_sse(&sse, w, handle);
             }
+            if let Some(profile) = ACTIVE_PROFILE.get().and_then(|o| o.as_deref()) {
+                if let Some(win) = tauri::Manager::get_webview_window(app, "main") {
+                    let _ = win.set_title(&format!("Amalgative Mail — {profile}"));
+                }
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -8023,7 +8461,13 @@ fn main() {
             save_task,
             toggle_task_complete,
             delete_task,
+            preview_rule_matches,
             jmap_discover_mailboxes,
+            get_jmap_enabled,
+            set_jmap_enabled,
+            sync_jmap_account,
+            send_jmap_mail,
+            download_attachment,
             list_identities,
             save_identity,
             delete_identity,
@@ -8101,7 +8545,12 @@ fn main() {
             amalgative_config_sync_push,
             amalgative_config_sync_pull,
             amalgative_list_mentions,
-            amalgative_mark_mention_read
+            amalgative_mark_mention_read,
+            list_profiles,
+            launch_profile,
+            delete_profile,
+            sync_all_google_accounts,
+            list_all_attachments
         ])
         // LM_MAIL_THEME lets the screenshot harness capture each viewing mode
         // (docs/03-ui-spec.md §2.1) without driving the UI. It goes through the
@@ -8344,6 +8793,48 @@ fn main() {
                 }
                 if synced_any {
                     let _ = tauri::Emitter::emit(&google_handle, "dav:changed", ());
+                }
+            }
+        });
+    }
+    if !selftest {
+        let jmap_handle = app.handle().clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(180));
+            loop {
+                interval.tick().await;
+                let Some(state) = tauri::Manager::try_state::<StoreHandles>(&jmap_handle) else {
+                    continue;
+                };
+                let token = tokio_util::sync::CancellationToken::new();
+                let Ok(account_ids) = state
+                    .reader
+                    .read(&token, |conn| Ok(jmap_sync::list_jmap_account_ids(conn)))
+                    .await
+                else {
+                    continue;
+                };
+                if account_ids.is_empty() {
+                    continue;
+                }
+                let mut synced_any = false;
+                for aid in account_ids {
+                    let writer = state.writer.clone();
+                    let blobs = state.blobs.clone();
+                    let now = unix_now();
+                    let res = tauri::async_runtime::spawn_blocking(move || {
+                        jmap_sync::sync_jmap_account_blocking(&writer, &blobs, aid, None, now)
+                    })
+                    .await;
+                    if let Ok(Ok(r)) = res {
+                        if r.messages_synced > 0 {
+                            synced_any = true;
+                        }
+                    }
+                }
+                if synced_any {
+                    let _ = tauri::Emitter::emit(&jmap_handle, "accounts:changed", ());
                 }
             }
         });
@@ -9326,5 +9817,26 @@ mod window_capability_tests {
         assert_eq!(path_of(2), "Projects/Clients");
         assert_eq!(path_of(3), "Projects/Clients/Acme");
         assert_eq!(path_of(4), "Work2", "prefix sibling must not be rewritten");
+    }
+
+    #[test]
+    fn sanitize_profile_name_and_parse_profile_arg() {
+        assert_eq!(crate::sanitize_profile_name("").unwrap(), None);
+        assert_eq!(crate::sanitize_profile_name("default").unwrap(), None);
+        assert_eq!(crate::sanitize_profile_name("Default").unwrap(), None);
+        assert_eq!(
+            crate::sanitize_profile_name("Work_1-HQ").unwrap(),
+            Some("work_1-hq".into())
+        );
+        assert!(crate::sanitize_profile_name("../evil").is_err());
+        assert!(crate::sanitize_profile_name("has space").is_err());
+        assert!(crate::sanitize_profile_name(&"a".repeat(41)).is_err());
+
+        let args = vec!["lm-mail".into(), "--profile".into(), "Work".into()];
+        assert_eq!(crate::parse_profile_arg(&args), Some("work".into()));
+        let args_eq = vec!["lm-mail".into(), "--profile=Personal".into()];
+        assert_eq!(crate::parse_profile_arg(&args_eq), Some("personal".into()));
+        let args_def = vec!["lm-mail".into(), "--profile".into(), "default".into()];
+        assert_eq!(crate::parse_profile_arg(&args_def), None);
     }
 }

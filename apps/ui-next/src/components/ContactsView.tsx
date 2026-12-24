@@ -17,6 +17,7 @@ import {
   syncAllDavSources,
 } from "../lib/store";
 import type { Message } from "../lib/types";
+import { findDuplicateContactGroups } from "../lib/contactDuplicates";
 import {
   avatarColour,
   clearContactPhotoUrl,
@@ -249,49 +250,10 @@ export function ContactsView({
     }
   }, [newContactTick, onConsumedNewContact]);
 
-  const duplicateClusters = useMemo(() => {
-    if (contacts.length < 2) return [] as ContactInfo[][];
-    const parent = new Map<number, number>();
-    const find = (x: number): number => {
-      let r = x;
-      while (parent.get(r) !== r) r = parent.get(r) ?? r;
-      return r;
-    };
-    const union = (a: number, b: number) => {
-      const ra = find(a);
-      const rb = find(b);
-      if (ra !== rb) parent.set(rb, ra);
-    };
-    for (const c of contacts) parent.set(Number(c.id), Number(c.id));
-
-    const byEmail = new Map<string, number>();
-    const byName = new Map<string, number>();
-    for (const c of contacts) {
-      const id = Number(c.id);
-      for (const em of c.emails) {
-        const key = em.trim().toLowerCase();
-        if (!key) continue;
-        const prev = byEmail.get(key);
-        if (prev !== undefined) union(prev, id);
-        else byEmail.set(key, id);
-      }
-      const nkey = c.displayName.trim().toLowerCase();
-      if (nkey) {
-        const prev = byName.get(nkey);
-        if (prev !== undefined) union(prev, id);
-        else byName.set(nkey, id);
-      }
-    }
-
-    const clusters = new Map<number, ContactInfo[]>();
-    for (const c of contacts) {
-      const r = find(Number(c.id));
-      const arr = clusters.get(r) ?? [];
-      arr.push(c);
-      clusters.set(r, arr);
-    }
-    return [...clusters.values()].filter((cl) => cl.length > 1);
-  }, [contacts]);
+  const duplicateClusters = useMemo(
+    () => findDuplicateContactGroups(contacts).map((g) => [...g.contacts]),
+    [contacts],
+  );
 
   const updateGroups = useCallback((next: ContactGroup[]) => {
     setGroups(next);

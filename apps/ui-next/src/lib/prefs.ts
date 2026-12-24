@@ -1,5 +1,10 @@
 import { setActiveLocale, type AppLocale } from "../i18n";
 import type { HeaderAddressMode } from "./format";
+import {
+  getCategoryOverrides,
+  setSenderCategoryOverride,
+  type ConcreteInboxCategory,
+} from "./categories";
 
 const UNDO_KEY = "lm-mail:undo-send-secs";
 const ACCENT_KEY = "lm-mail:accent";
@@ -805,6 +810,14 @@ export interface AppPrefsSnapshot {
   autoDownloadUpdates?: boolean;
   skippedUpdateVersion?: string;
   showAvatars?: boolean;
+  inboxCategories?: boolean;
+  inboxCategoryOverrides?: Record<string, ConcreteInboxCategory>;
+  darkMessages?: boolean;
+  headerAddressMode?: HeaderAddressMode;
+  compactMsgButtons?: boolean;
+  showDateGroups?: boolean;
+  collapsedSections?: string[];
+  pinnedFolders?: number[];
 }
 
 export function exportAppPrefsSnapshot(): AppPrefsSnapshot {
@@ -836,6 +849,14 @@ export function exportAppPrefsSnapshot(): AppPrefsSnapshot {
     autoDownloadUpdates: getAutoDownloadUpdatesPref(),
     skippedUpdateVersion: getSkippedUpdateVersionPref(),
     showAvatars: getShowAvatarsPref(),
+    inboxCategories: getInboxCategoriesPref(),
+    inboxCategoryOverrides: getCategoryOverrides(),
+    darkMessages: getDarkMessagesPref(),
+    headerAddressMode: getHeaderAddressModePref(),
+    compactMsgButtons: getCompactMsgButtonsPref(),
+    showDateGroups: getDateGroupsPref(),
+    collapsedSections: getCollapsedSectionsPref(),
+    pinnedFolders: getPinnedFoldersPref(),
   };
 }
 
@@ -922,6 +943,32 @@ export function importAppPrefsSnapshot(snap: Partial<AppPrefsSnapshot>): void {
   if (typeof snap.autoDownloadUpdates === "boolean") setAutoDownloadUpdatesPref(snap.autoDownloadUpdates);
   if (typeof snap.skippedUpdateVersion === "string") setSkippedUpdateVersionPref(snap.skippedUpdateVersion);
   if (typeof snap.showAvatars === "boolean") setShowAvatarsPref(snap.showAvatars);
+  if (typeof snap.inboxCategories === "boolean") setInboxCategoriesPref(snap.inboxCategories);
+  if (snap.inboxCategoryOverrides && typeof snap.inboxCategoryOverrides === "object") {
+    for (const [addr, cat] of Object.entries(snap.inboxCategoryOverrides)) {
+      if (cat === "primary" || cat === "updates" || cat === "promotions" || cat === "social") {
+        setSenderCategoryOverride(addr, cat);
+      }
+    }
+  }
+  if (typeof snap.darkMessages === "boolean") setDarkMessagesPref(snap.darkMessages);
+  if (
+    snap.headerAddressMode === "name" ||
+    snap.headerAddressMode === "email" ||
+    snap.headerAddressMode === "both"
+  ) {
+    setHeaderAddressModePref(snap.headerAddressMode);
+  }
+  if (typeof snap.compactMsgButtons === "boolean") setCompactMsgButtonsPref(snap.compactMsgButtons);
+  if (typeof snap.showDateGroups === "boolean") setDateGroupsPref(snap.showDateGroups);
+  if (Array.isArray(snap.collapsedSections)) {
+    const clean = snap.collapsedSections.filter((s): s is string => typeof s === "string");
+    setCollapsedSectionsPref(clean);
+  }
+  if (Array.isArray(snap.pinnedFolders)) {
+    const clean = snap.pinnedFolders.filter((n): n is number => typeof n === "number" && Number.isFinite(n));
+    setPinnedFoldersPref(clean);
+  }
   applyAppearancePrefs();
 }
 
@@ -1252,4 +1299,23 @@ export function setComposeUiPrefs(patch: Partial<ComposeUiPrefs>): ComposeUiPref
     // ignore
   }
   return next;
+}
+
+const INBOX_CATEGORIES_KEY = "lm-mail:inbox-categories";
+
+export function getInboxCategoriesPref(): boolean {
+  try {
+    return localStorage.getItem(INBOX_CATEGORIES_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function setInboxCategoriesPref(on: boolean): void {
+  try {
+    localStorage.setItem(INBOX_CATEGORIES_KEY, on ? "1" : "0");
+    window.dispatchEvent(new Event("lm-inbox-categories-changed"));
+  } catch {
+    // ignore
+  }
 }

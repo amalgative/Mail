@@ -4,9 +4,15 @@ import { MESSAGES } from "./lib/messages";
 import type { MessageBody } from "./ipc/MessageBody";
 import type { ImipInvite } from "./ipc/ImipInvite";
 import type { LinkClick } from "./ipc/LinkClick";
-import { allowRemoteFrom, amalgativeConfigSyncPull, amalgativeConfigSyncPush, amalgativeGetConfig, amalgativeListMentions, applyAppimageUpdate, archiveMessages, archiveSubscriptionSender, autoArchiveSubscriptionSender, cancelSubmission, checkForUpdates, composeAndQueue, createMailbox, deleteMailbox, deleteMessages, discardSubmission, dismissFollowUp, emptyMailbox, exportMailboxMbox, exportMessageEml, fetchMessageRawSource, getLocalVaultStatus, getMessageEmlAttachment, listFollowUps, listSavedDrafts, listSnoozed, listSubscriptions, listTasks, loadAccountStatus, loadAiSettings, loadBody, loadContacts, loadMailboxes, loadMessageImip, loadMessages, loadOccurrences, loadOutbox, loadSmartMailboxes, loadThreadMessages, loadUnifiedMessages, markAllRead, markMessagesJunk, moveMessages, notifyDesktop, oneClickUnsubscribe, openAttachment, openExternalUrl, openMessageWindow, parseNaturalEventText, previewAttachment, readEmlFilePreview, reconsentAccount, removeSavedDraft, removeSmartMailbox, renameMailbox, reportReady, rescheduleSubmission, resolveAmalgativeMailLink, respondToImip, restartIntoUpdate, retrySubmission, runRulesOnMailbox, runRulesOnMessages, saveAttachment, saveContactEntry, saveSmartMailbox, searchCalendarEvents, searchImapServer, searchMessages, sendSubmissionNow, setFollowUp, setMessageFlagColour, setMessagesFlags, setWindowTitle, snoozeFollowUp, snoozeMessages, syncMailboxNow, syncNow, takeLaunchAction, unlockLocalVault, unsnoozeMessages, type AttachmentPreviewDto, type CalendarSearchHit, type FollowUpItemDto, type Loaded, type SubscriptionSenderDto, type UnifiedKind, type UpdateInstallResultDto } from "./lib/store";
+import { allowRemoteFrom, amalgativeConfigSyncPull, amalgativeConfigSyncPush, amalgativeGetConfig, amalgativeListMentions, applyAppimageUpdate, archiveMessages, archiveSubscriptionSender, autoArchiveSubscriptionSender, cancelSubmission, checkForUpdates, composeAndQueue, createMailbox, deleteMailbox, deleteMessages, discardSubmission, dismissFollowUp, downloadAttachment, emptyMailbox, exportMailboxMbox, exportMessageEml, fetchMessageRawSource, getLocalVaultStatus, getMessageEmlAttachment, launchProfile, listFollowUps, listProfiles, listSavedDrafts, listSnoozed, listSubscriptions, listTasks, loadAccountStatus, loadAiSettings, loadBody, loadContacts, loadMailboxes, loadMessageImip, loadMessages, loadOccurrences, loadOutbox, loadSmartMailboxes, loadThreadMessages, loadUnifiedMessages, markAllRead, markMessagesJunk, moveMessages, notifyDesktop, oneClickUnsubscribe, openAttachment, openExternalUrl, openMessageWindow, parseNaturalEventText, previewAttachment, readEmlFilePreview, reconsentAccount, removeSavedDraft, removeSmartMailbox, renameMailbox, reportReady, rescheduleSubmission, resolveAmalgativeMailLink, respondToImip, restartIntoUpdate, retrySubmission, runRulesOnMailbox, runRulesOnMessages, saveAttachment, saveContactEntry, saveSmartMailbox, saveTask, searchCalendarEvents, searchImapServer, searchMessages, sendSubmissionNow, setFollowUp, setMessageFlagColour, setMessagesFlags, setWindowTitle, snoozeFollowUp, snoozeMessages, syncAllDavSources, syncMailboxNow, syncNow, takeLaunchAction, unlockLocalVault, unsnoozeMessages, type AttachmentPreviewDto, type CalendarSearchHit, type FollowUpItemDto, type Loaded, type SubscriptionSenderDto, type UnifiedKind, type UpdateInstallResultDto } from "./lib/store";
 import type { UpdateCheckResultDto } from "./ipc/UpdateCheckResultDto";
-import { exportAppPrefsSnapshot, formatHoldDuration, getAiEnabledPref, getAutoCheckUpdatesPref, getAutoDownloadUpdatesPref, getCollapsedSectionsPref, getCompactMsgButtonsPref, getDarkMessagesPref, getDateGroupsPref, getHeaderAddressModePref, getMailTags, getMarkReadDelayMs, getMessageTagsMap, getMinimizeOnClosePref, getMutedThreads, getNotificationsPref, getPinnedFoldersPref, getQuietHoursPref, getShowAvatarsPref, getSkippedUpdateVersionPref, getUndoHoldSecs, hasAiEnabledPref, importAppPrefsSnapshot, isNotificationsQuietNow, removeTagFromAllMessages, saveMailTags, setAiEnabledPref, setCollapsedSectionsPref, setCompactMsgButtonsPref, setDarkMessagesPref, setHeaderAddressModePref, setQuietHoursPref, setSkippedUpdateVersionPref, toggleMessageTag, togglePinnedFolderPref, toggleThreadMuted, type AppPrefsSnapshot, type MailTag, type QuietHoursPref } from "./lib/prefs";
+import { exportAppPrefsSnapshot, formatHoldDuration, getAiEnabledPref, getAutoCheckUpdatesPref, getAutoDownloadUpdatesPref, getCollapsedSectionsPref, getCompactMsgButtonsPref, getDarkMessagesPref, getDateGroupsPref, getHeaderAddressModePref, getInboxCategoriesPref, getMailTags, getMarkReadDelayMs, getMessageTagsMap, getMinimizeOnClosePref, getMutedThreads, getNotificationsPref, getPinnedFoldersPref, getQuietHoursPref, getShowAvatarsPref, getSkippedUpdateVersionPref, getUndoHoldSecs, hasAiEnabledPref, importAppPrefsSnapshot, isNotificationsQuietNow, removeTagFromAllMessages, saveMailTags, setAiEnabledPref, setCollapsedSectionsPref, setCompactMsgButtonsPref, setDarkMessagesPref, setHeaderAddressModePref, setInboxCategoriesPref, setQuietHoursPref, setSkippedUpdateVersionPref, toggleMessageTag, togglePinnedFolderPref, toggleThreadMuted, type AppPrefsSnapshot, type MailTag, type QuietHoursPref } from "./lib/prefs";
+import {
+  getCategoryOverrides,
+  setSenderCategoryOverride,
+  type ConcreteInboxCategory,
+  type InboxCategory,
+} from "./lib/categories";
 import type { HeaderAddressMode } from "./lib/format";
 import type { ComposeSeed } from "./ipc/ComposeSeed";
 import type { OutboxEntry } from "./ipc/OutboxEntry";
@@ -25,6 +31,7 @@ const SubscriptionsView = lazy(() => import("./components/SubscriptionsView").th
 const DraftsView = lazy(() => import("./components/DraftsView").then((m) => ({ default: m.DraftsView })));
 const MentionsView = lazy(() => import("./components/MentionsView").then((m) => ({ default: m.MentionsView })));
 const TasksView = lazy(() => import("./components/TasksView"));
+const AttachmentsView = lazy(() => import("./components/AttachmentsView").then((m) => ({ default: m.AttachmentsView })));
 import type { SavedDraft } from "./ipc/SavedDraft";
 import { pageSize, useMessageWindow } from "./lib/window";
 import type { Sort } from "./ipc/Sort";
@@ -134,6 +141,20 @@ export function App() {
   const [aboutOpen, setAboutOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteProfiles, setPaletteProfiles] = useState<readonly string[]>([]);
+  useEffect(() => {
+    if (!paletteOpen) return;
+    let live = true;
+    void listProfiles()
+      .then((res) => {
+        if (!live || !res) return;
+        setPaletteProfiles(res.profiles.map((p) => p.name));
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [paletteOpen]);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [doctorOpen, setDoctorOpen] = useState(false);
   const [pendingImportIcsPath, setPendingImportIcsPath] = useState<string | null>(null);
@@ -215,6 +236,7 @@ export function App() {
   const [boxes, setBoxes] = useState<readonly StoreBox[] | undefined>(undefined);
   const boxesRef = useRef<readonly StoreBox[] | undefined>(undefined);
   boxesRef.current = boxes;
+  const findMessageRef = useRef<((id: number) => Message | undefined) | null>(null);
   const winRefreshRef = useRef<(() => void) | null>(null);
   // 03 §223's status dot, and the error detail it opens.
   const [statuses, setStatuses] = useState<readonly AccountStatus[] | undefined>(undefined);
@@ -233,19 +255,69 @@ export function App() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [mailUndoToast, setMailUndoToast] = useState<{
     label: string;
-    messageIds: number[];
-    sourceMailboxId: number;
+    kind: "move" | "junk" | "notJunk";
+    restoreGroups: readonly { readonly mailboxId: number; readonly messageIds: readonly number[] }[];
+    allMessageIds: readonly number[];
+    stackCount: number;
   } | null>(null);
+  const mailUndoStackRef = useRef<
+    {
+      label: string;
+      kind: "move" | "junk" | "notJunk";
+      restoreGroups: readonly { readonly mailboxId: number; readonly messageIds: readonly number[] }[];
+      allMessageIds: readonly number[];
+    }[]
+  >([]);
   const mailUndoTimerRef = useRef<number | null>(null);
 
   const showMailUndo = useCallback(
-    (label: string, messageIds: readonly number[], sourceMailboxId: number | null) => {
-      if (sourceMailboxId === null || messageIds.length === 0) return;
+    (
+      label: string,
+      messageIds: readonly number[],
+      sourceMailboxId: number | null,
+      kind: "move" | "junk" | "notJunk" = "move",
+    ) => {
+      if (messageIds.length === 0) return;
+      const restoreGroups: { mailboxId: number; messageIds: number[] }[] = [];
+      if (sourceMailboxId !== null) {
+        restoreGroups.push({ mailboxId: sourceMailboxId, messageIds: [...messageIds] });
+      } else if (kind === "move") {
+        const byMailbox = new Map<number, number[]>();
+        const allBoxes = boxesRef.current ?? [];
+        const fallbackInbox = allBoxes.find((b) => (b.role ?? "").toLowerCase() === "inbox")?.id;
+        for (const id of messageIds) {
+          const msg = findMessageRef.current?.(id);
+          const acctId = msg?.accountId;
+          const targetId =
+            (acctId !== undefined
+              ? allBoxes.find(
+                  (b) => b.accountId === acctId && (b.role ?? "").toLowerCase() === "inbox",
+                )?.id
+              : undefined) ?? fallbackInbox;
+          if (targetId !== undefined) {
+            const arr = byMailbox.get(targetId) ?? [];
+            arr.push(id);
+            byMailbox.set(targetId, arr);
+          }
+        }
+        for (const [mailboxId, ids] of byMailbox) {
+          restoreGroups.push({ mailboxId, messageIds: ids });
+        }
+        if (restoreGroups.length === 0) return;
+      }
+      const entry = {
+        label,
+        kind,
+        restoreGroups,
+        allMessageIds: [...messageIds],
+      };
+      mailUndoStackRef.current = [...mailUndoStackRef.current.slice(-4), entry];
       if (mailUndoTimerRef.current !== null) {
         window.clearTimeout(mailUndoTimerRef.current);
       }
-      setMailUndoToast({ label, messageIds: [...messageIds], sourceMailboxId });
+      setMailUndoToast({ ...entry, stackCount: mailUndoStackRef.current.length });
       mailUndoTimerRef.current = window.setTimeout(() => {
+        mailUndoStackRef.current = [];
         setMailUndoToast(null);
         mailUndoTimerRef.current = null;
       }, 8000);
@@ -303,6 +375,31 @@ export function App() {
   const [vaultBannerErr, setVaultBannerErr] = useState("");
   const [draftsOpen, setDraftsOpen] = useState(false);
   const [tasksOpen, setTasksOpen] = useState(false);
+  const [attachmentsOpen, setAttachmentsOpen] = useState(false);
+  const [inboxCategory, setInboxCategory] = useState<InboxCategory>("all");
+  const [categoryOverrides, setCategoryOverrides] = useState<Record<string, ConcreteInboxCategory>>(
+    () => getCategoryOverrides(),
+  );
+  useEffect(() => {
+    const sync = () => setCategoryOverrides(getCategoryOverrides());
+    window.addEventListener("lm-cat-overrides-changed", sync);
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener("lm-cat-overrides-changed", sync);
+      window.removeEventListener("storage", sync);
+    };
+  }, []);
+  const [inboxCatsEnabled, setInboxCatsEnabled] = useState<boolean>(() => getInboxCategoriesPref());
+  useEffect(() => {
+    const sync = () => setInboxCatsEnabled(getInboxCategoriesPref());
+    window.addEventListener("lm-inbox-categories-changed", sync);
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener("lm-inbox-categories-changed", sync);
+      window.removeEventListener("storage", sync);
+    };
+  }, []);
+  const pendingVirtualSelectRef = useRef<number | null>(null);
   const [tasksCount, setTasksCount] = useState(0);
   const [savedDrafts, setSavedDrafts] = useState<readonly SavedDraft[]>([]);
   const [ruleSeed, setRuleSeed] = useState<{
@@ -450,18 +547,51 @@ export function App() {
   }, [reloadStore]);
 
   const onUndoMailAction = useCallback(async () => {
-    const toast = mailUndoToast;
-    if (!toast) return;
+    const stack = mailUndoStackRef.current;
+    const entry = stack.pop() ?? (mailUndoToast ? {
+      label: mailUndoToast.label,
+      kind: mailUndoToast.kind,
+      restoreGroups: mailUndoToast.restoreGroups,
+      allMessageIds: mailUndoToast.allMessageIds,
+    } : null);
+    if (!entry) return;
     if (mailUndoTimerRef.current !== null) {
       window.clearTimeout(mailUndoTimerRef.current);
       mailUndoTimerRef.current = null;
     }
-    setMailUndoToast(null);
+    if (stack.length > 0) {
+      const next = stack[stack.length - 1]!;
+      setMailUndoToast({ ...next, stackCount: stack.length });
+      mailUndoTimerRef.current = window.setTimeout(() => {
+        mailUndoStackRef.current = [];
+        setMailUndoToast(null);
+        mailUndoTimerRef.current = null;
+      }, 8000);
+    } else {
+      setMailUndoToast(null);
+    }
     setActionError(null);
-    const res = await moveMessages(toast.messageIds, null, toast.sourceMailboxId);
-    if (!res.ok && res.error) {
-      setActionError(res.error);
-      return;
+    if (entry.kind === "junk") {
+      const res = await markMessagesJunk(entry.allMessageIds, null, false);
+      if (!res.ok && res.error) {
+        setActionError(res.error);
+        return;
+      }
+    } else if (entry.kind === "notJunk") {
+      const res = await markMessagesJunk(entry.allMessageIds, null, true);
+      if (!res.ok && res.error) {
+        setActionError(res.error);
+        return;
+      }
+    } else {
+      const results = await Promise.all(
+        entry.restoreGroups.map((g) => moveMessages(g.messageIds, null, g.mailboxId)),
+      );
+      const err = results.find((r) => !r.ok && r.error)?.error;
+      if (err) {
+        setActionError(err);
+        return;
+      }
     }
     await reloadStore(false);
   }, [mailUndoToast, reloadStore]);
@@ -820,7 +950,15 @@ export function App() {
           if (!t.dueUtc) continue;
           const key = `task:${t.id}:${t.dueUtc}`;
           if (firedRemindersRef.current.has(key)) continue;
-          if (now >= t.dueUtc && now <= t.dueUtc + 3600) {
+          const dueSec = Number(t.dueUtc);
+          const triggerSec = t.isAllDay
+            ? (() => {
+                const d = new Date(dueSec * 1000);
+                const local = new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 9, 0, 0);
+                return Math.floor(local.getTime() / 1000);
+              })()
+            : dueSec;
+          if (now >= triggerSec && now <= triggerSec + 86400) {
             firedRemindersRef.current.add(key);
             try {
               localStorage.setItem(
@@ -830,8 +968,9 @@ export function App() {
             } catch {
               // ignore
             }
+            const cleanDesc = t.description.replace(/\n?\[msg:\d+\]/g, "").trim();
             if (shouldNotifyDesktop(false)) {
-              void notifyDesktop(`Task due: ${t.summary}`, t.description || "Open Tasks to complete");
+              void notifyDesktop(`Task due: ${t.summary}`, cleanDesc || "Due today — open Tasks to complete");
             }
           }
         }
@@ -1303,7 +1442,9 @@ export function App() {
     setSubscriptionsOpen(false);
     setDraftsOpen(false);
     setTasksOpen(false);
+    setAttachmentsOpen(false);
     setQuickFilter("all");
+    setInboxCategory("all");
     // ⚠ Leaving the smart mailbox too. Selecting a real mailbox is leaving the
     // saved search, and a row left highlighted would claim otherwise.
     setOpenSmart(undefined);
@@ -1334,7 +1475,9 @@ export function App() {
     setSubscriptionsOpen(false);
     setDraftsOpen(false);
     setTasksOpen(false);
+    setAttachmentsOpen(false);
     setQuickFilter("all");
+    setInboxCategory("all");
     setOpenSmart(undefined);
     setQuery(EMPTY_QUERY);
     void loadUnifiedMessages(kind, "dateReceived", 0, 200).then((p) => {
@@ -1376,6 +1519,7 @@ export function App() {
     setSubscriptionsOpen(false);
     setDraftsOpen(false);
     setTasksOpen(false);
+    setAttachmentsOpen(false);
     setUnifiedView(null);
     setOpenSmart(undefined);
     setQuery(EMPTY_QUERY);
@@ -1435,6 +1579,7 @@ export function App() {
     setMentionsOpen(false);
     setDraftsOpen(false);
     setTasksOpen(false);
+    setAttachmentsOpen(false);
     setUnifiedView(null);
     setOpenSmart(undefined);
     setQuery(EMPTY_QUERY);
@@ -1449,6 +1594,7 @@ export function App() {
     setMentionsOpen(false);
     setDraftsOpen(false);
     setTasksOpen(false);
+    setAttachmentsOpen(false);
     setUnifiedView(null);
     setOpenSmart(undefined);
     setQuery(EMPTY_QUERY);
@@ -1463,6 +1609,7 @@ export function App() {
     setMentionsOpen(false);
     setDraftsOpen(false);
     setTasksOpen(false);
+    setAttachmentsOpen(false);
     setUnifiedView(null);
     setOpenSmart(undefined);
     setQuery(EMPTY_QUERY);
@@ -1472,6 +1619,7 @@ export function App() {
   const onSelectDrafts = useCallback(() => {
     setDraftsOpen(true);
     setTasksOpen(false);
+    setAttachmentsOpen(false);
     setFollowUpsOpen(false);
     setSubscriptionsOpen(false);
     setScheduledOpen(false);
@@ -1485,6 +1633,22 @@ export function App() {
 
   const onSelectTasks = useCallback(() => {
     setTasksOpen(true);
+    setAttachmentsOpen(false);
+    setDraftsOpen(false);
+    setFollowUpsOpen(false);
+    setSubscriptionsOpen(false);
+    setScheduledOpen(false);
+    setMentionsOpen(false);
+    setSnoozedOpen(false);
+    setUnifiedView(null);
+    setOpenSmart(undefined);
+    setQuery(EMPTY_QUERY);
+    setMode("mail");
+  }, []);
+
+  const onSelectAttachments = useCallback(() => {
+    setAttachmentsOpen(true);
+    setTasksOpen(false);
     setDraftsOpen(false);
     setFollowUpsOpen(false);
     setSubscriptionsOpen(false);
@@ -1587,6 +1751,7 @@ export function App() {
     setSubscriptionsOpen(false);
     setDraftsOpen(false);
     setTasksOpen(false);
+    setAttachmentsOpen(false);
     setQuery({ tokens: [{ field: "from", value: addr.trim() }], text: "" });
   }, []);
 
@@ -1768,6 +1933,7 @@ export function App() {
     (id: number) => virtualWindow?.findById(id) ?? messages.find((m) => m.id === id),
     [virtualWindow, messages],
   );
+  findMessageRef.current = findMessage;
 
   const optimisticRemoveFromList = useCallback(
     (removedIds: readonly number[]) => {
@@ -1778,13 +1944,22 @@ export function App() {
       setSelection((prev) => {
         const kept = [...prev].filter((id) => !gone.has(id));
         if (kept.length > 0) return new Set(kept);
-        const next =
+        let nextMsg: Message | undefined =
           firstGoneIdx >= 0 && remaining.length > 0
             ? remaining[Math.min(firstGoneIdx, remaining.length - 1)]
-            : remaining[0];
-        if (next) {
-          setAnchor(next.id);
-          return new Set([next.id]);
+            : undefined;
+        if (!nextMsg && virtualWindow) {
+          const vIdx = virtualWindow.indexOfId(removedIds[0]!);
+          if (vIdx >= 0) {
+            const after = virtualWindow.at(vIdx + 1);
+            const before = vIdx > 0 ? virtualWindow.at(vIdx - 1) : undefined;
+            nextMsg = (after && !gone.has(after.id) ? after : undefined) ?? (before && !gone.has(before.id) ? before : undefined);
+          }
+        }
+        if (!nextMsg) nextMsg = remaining[0];
+        if (nextMsg) {
+          setAnchor(nextMsg.id);
+          return new Set([nextMsg.id]);
         }
         return new Set();
       });
@@ -1800,7 +1975,7 @@ export function App() {
         };
       });
     },
-    [messages],
+    [messages, virtualWindow],
   );
 
   const refreshAfterAction = useCallback(
@@ -2071,6 +2246,7 @@ export function App() {
             : `Moved ${ids.length} message${ids.length === 1 ? "" : "s"} out of Junk`,
           ids,
           srcMb,
+          isJunk ? "junk" : "notJunk",
         );
         await refreshAfterAction();
       });
@@ -2112,10 +2288,27 @@ export function App() {
       setSelection((prev) => {
         const next = new Set<number>();
         if (mods.range) {
+          if (virtualWindow) {
+            const va = virtualWindow.indexOfId(anchor);
+            const vb = virtualWindow.indexOfId(id);
+            if (va >= 0 && vb >= 0) {
+              const [lo, hi] = va <= vb ? [va, vb] : [vb, va];
+              for (let k = lo; k <= hi; k++) {
+                const row = virtualWindow.at(k);
+                if (row) next.add(row.id);
+              }
+              if (next.size > 0) return next;
+            }
+          }
           const a = order.indexOf(anchor);
           const b = order.indexOf(id);
-          const [lo, hi] = a <= b ? [a, b] : [b, a];
-          for (let k = lo; k <= hi; k++) next.add(order[k]!);
+          if (a >= 0 && b >= 0) {
+            const [lo, hi] = a <= b ? [a, b] : [b, a];
+            for (let k = lo; k <= hi; k++) next.add(order[k]!);
+            return next;
+          }
+          next.add(id);
+          setAnchor(id);
           return next;
         }
         if (mods.toggle) {
@@ -2129,8 +2322,19 @@ export function App() {
         return next;
       });
     },
-    [anchor, order],
+    [anchor, order, virtualWindow],
   );
+
+  // Commit deferred keyboard navigation once the target virtual page lands.
+  useEffect(() => {
+    const target = pendingVirtualSelectRef.current;
+    if (target === null || !virtualWindow) return;
+    const hit = virtualWindow.at(target);
+    if (hit) {
+      pendingVirtualSelectRef.current = null;
+      select(hit.id, { range: false, toggle: false });
+    }
+  });
 
   // Two frames, not one: the first lets React commit, the second lets style and
   // layout settle before anything measures geometry.
@@ -2856,6 +3060,21 @@ export function App() {
           const msg = findMessage(id);
           if (msg) onCreateRuleFromMessage(msg.from.addr, msg.subject);
         }
+      } else if (action === "addToTasks") {
+        const id = selectedId;
+        if (id !== undefined) {
+          const msg = findMessage(id);
+          if (msg) {
+            void saveTask({
+              id: null,
+              summary: msg.subject?.trim() || "(No subject)",
+              description: `From ${msg.from.name || msg.from.addr}\n[msg:${msg.id}]`,
+              priority: 0,
+              dueUtc: null,
+              isAllDay: false,
+            }).then(() => listTasks(false).then((rows) => setTasksCount(rows.length)));
+          }
+        }
       } else if (action === "muteThread") {
         const id = selectedId;
         if (id !== undefined) {
@@ -2887,7 +3106,7 @@ export function App() {
   );
 
   const menuState: MenuState = {
-    mode, layout, sidebar, menubar, addresses, headerAddressMode, compactMsgButtons, theme, darkMessages, sort, grouped, modifier, sortbar,
+    mode, layout, sidebar, menubar, addresses, headerAddressMode, compactMsgButtons, theme, darkMessages, sort, grouped, inboxCategories: inboxCatsEnabled, tasksOpen, modifier, sortbar,
   };
   const menus = buildMenus(menuState, {
     setMode,
@@ -2902,6 +3121,20 @@ export function App() {
     setDarkMessages,
     setSort,
     setGrouped,
+    openAttachments: () => onSelectAttachments(),
+    openTasks: () => onSelectTasks(),
+    setInboxCategories: (on: boolean) => {
+      setInboxCategoriesPref(on);
+      setInboxCatsEnabled(on);
+      if (!on) setInboxCategory("all");
+    },
+    syncAllDav: () => {
+      void syncAllDavSources();
+    },
+    openProfilesSettings: () => {
+      setSettingsInitialTab("general");
+      setSettingsOpen(true);
+    },
     openSettings: () => {
       setSettingsInitialTab("general");
       setSettingsOpen(true);
@@ -3076,21 +3309,39 @@ export function App() {
           !e.ctrlKey &&
           !e.metaKey &&
           !e.altKey &&
-          order.length > 0 &&
+          ((virtualWindow && virtualWindow.total > 0) || order.length > 0) &&
           (e.key === "ArrowDown" || e.key === "j" || e.key === "ArrowUp" || e.key === "k")
         ) {
           e.preventDefault();
-          const curIdx = selectedId !== undefined ? order.indexOf(selectedId) : -1;
           const forward = e.key === "ArrowDown" || e.key === "j";
-          const nextIdx =
-            curIdx === -1
-              ? forward
-                ? 0
-                : order.length - 1
-              : Math.max(0, Math.min(order.length - 1, curIdx + (forward ? 1 : -1)));
-          const nextId = order[nextIdx];
-          if (nextId !== undefined) {
-            select(nextId, { range: false, toggle: false });
+          if (virtualWindow && virtualWindow.total > 0) {
+            const curIdx = selectedId !== undefined ? virtualWindow.indexOfId(selectedId) : -1;
+            const nextIdx =
+              curIdx === -1
+                ? forward
+                  ? 0
+                  : virtualWindow.total - 1
+                : Math.max(0, Math.min(virtualWindow.total - 1, curIdx + (forward ? 1 : -1)));
+            virtualWindow.ensure(nextIdx, nextIdx + 1);
+            const hit = virtualWindow.at(nextIdx);
+            if (hit) {
+              pendingVirtualSelectRef.current = null;
+              select(hit.id, { range: false, toggle: false });
+            } else {
+              pendingVirtualSelectRef.current = nextIdx;
+            }
+          } else {
+            const curIdx = selectedId !== undefined ? order.indexOf(selectedId) : -1;
+            const nextIdx =
+              curIdx === -1
+                ? forward
+                  ? 0
+                  : order.length - 1
+                : Math.max(0, Math.min(order.length - 1, curIdx + (forward ? 1 : -1)));
+            const nextId = order[nextIdx];
+            if (nextId !== undefined) {
+              select(nextId, { range: false, toggle: false });
+            }
           }
         } else if (
           mode === "mail" &&
@@ -3108,6 +3359,7 @@ export function App() {
           !subscriptionsOpen &&
           !draftsOpen &&
           !tasksOpen &&
+          !attachmentsOpen &&
           !mentionsOpen &&
           !document.querySelector(".onboarding-scrim") &&
           !e.ctrlKey &&
@@ -3217,9 +3469,10 @@ export function App() {
       else if (cmd === "reply") onReplySelected();
       else if (cmd === "replyAll") onReplyAllSelected();
       else if (cmd === "forward") onForwardSelected();
-      else if (cmd === "modeMail") setMode("mail");
+      else if (cmd === "modeMail") { setMode("mail"); setTasksOpen(false); }
       else if (cmd === "modeCalendar") setMode("calendar");
       else if (cmd === "modeContacts") setMode("contacts");
+      else if (cmd === "modeTasks") { setMode("mail"); onSelectTasks(); }
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
@@ -3240,7 +3493,9 @@ export function App() {
     subscriptionsOpen,
     draftsOpen,
     tasksOpen,
+    attachmentsOpen,
     mentionsOpen,
+    virtualWindow,
     selection,
     body,
     onPreviewAttachment,
@@ -3461,11 +3716,11 @@ export function App() {
             type="button"
             role="tab"
             aria-label="Mail"
-            title="Mail"
+            title="Mail (Ctrl+1)"
             data-tip="Mail"
-            aria-selected={mode === "mail"}
-            className={`mode-seg${mode === "mail" ? " active" : ""}`}
-            onClick={() => setMode("mail")}
+            aria-selected={mode === "mail" && !tasksOpen}
+            className={`mode-seg${mode === "mail" && !tasksOpen ? " active" : ""}`}
+            onClick={() => { setMode("mail"); setTasksOpen(false); }}
           >
             <Icon name="envelope" size={15} />
           </button>
@@ -3473,7 +3728,7 @@ export function App() {
             type="button"
             role="tab"
             aria-label="Calendar"
-            title="Calendar"
+            title="Calendar (Ctrl+2)"
             data-tip="Calendar"
             aria-selected={mode === "calendar"}
             className={`mode-seg${mode === "calendar" ? " active" : ""}`}
@@ -3485,13 +3740,29 @@ export function App() {
             type="button"
             role="tab"
             aria-label="Contacts"
-            title="Contacts"
+            title="Contacts (Ctrl+3)"
             data-tip="Contacts"
             aria-selected={mode === "contacts"}
             className={`mode-seg${mode === "contacts" ? " active" : ""}`}
             onClick={() => setMode("contacts")}
           >
             <Icon name="contacts" size={15} />
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-label="Tasks"
+            title="Tasks & Reminders (Ctrl+4)"
+            data-tip="Tasks"
+            aria-selected={mode === "mail" && tasksOpen}
+            className={`mode-seg${mode === "mail" && tasksOpen ? " active" : ""}`}
+            onClick={() => { setMode("mail"); onSelectTasks(); }}
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="16" rx="3" />
+              <path d="M8 12l3 3 5-6" />
+            </svg>
+            {tasksCount > 0 && <span className="mode-badge">{tasksCount}</span>}
           </button>
         </div>
         {mode === "mail" ? (
@@ -4033,7 +4304,8 @@ export function App() {
                         setFollowUpsOpen(false);
                         setSubscriptionsOpen(false);
                         setDraftsOpen(false);
-    setTasksOpen(false);
+                        setTasksOpen(false);
+                        setAttachmentsOpen(false);
                         setMentionsOpen(true);
                         setMode("mail");
                       },
@@ -4053,6 +4325,8 @@ export function App() {
                 tasksOpen,
                 tasksCount,
                 onSelectTasks,
+                attachmentsOpen,
+                onSelectAttachments,
                 onMarkAllReadMailbox,
                 onRenameMailbox,
                 onDeleteMailbox,
@@ -4073,7 +4347,8 @@ export function App() {
     setMentionsOpen(false);
               setSnoozedOpen(false);
               setDraftsOpen(false);
-    setTasksOpen(false);
+              setTasksOpen(false);
+              setAttachmentsOpen(false);
               setMode("mail");
             }
           }}
@@ -4172,7 +4447,14 @@ export function App() {
           </Suspense>
         ) : tasksOpen && source === "store" ? (
           <Suspense fallback={<div style={{ padding: 16, opacity: 0.65, fontSize: 13 }}>Loading Tasks…</div>}>
-          <TasksView onCountChange={setTasksCount} onClose={() => setTasksOpen(false)} />
+          <TasksView
+            onCountChange={setTasksCount}
+            onClose={() => setTasksOpen(false)}
+            onOpenMessage={(msgId) => {
+              setTasksOpen(false);
+              select(msgId, { range: false, toggle: false });
+            }}
+          />
           </Suspense>
         ) : scheduledOpen && source === "store" ? (
           <Suspense fallback={<div style={{ padding: 16, opacity: 0.65, fontSize: 13 }}>Loading Scheduled…</div>}>
@@ -4271,6 +4553,16 @@ export function App() {
             onNewMessage={() => openCompose()}
           />
           </Suspense>
+        ) : attachmentsOpen && source === "store" ? (
+          <Suspense fallback={<div style={{ padding: 16, opacity: 0.65, fontSize: 13 }}>Loading Attachments…</div>}>
+            <AttachmentsView
+              onOpenMessage={(msgId) => {
+                setAttachmentsOpen(false);
+                select(msgId, { range: false, toggle: false });
+              }}
+              onPreviewAttachment={onPreviewAttachment}
+            />
+          </Suspense>
         ) : (
           <>
         <MessageList
@@ -4305,6 +4597,21 @@ export function App() {
           {...(source === "store" ? { onSetFlagColour } : {})}
           quickFilter={quickFilter}
           onQuickFilterChange={setQuickFilter}
+          showInboxCategories={
+            source === "store" &&
+            inboxCatsEnabled &&
+            queryIsEmpty(query) &&
+            (unifiedView === "all_inboxes" ||
+              (activeMailboxId !== null &&
+                (boxes?.find((b) => b.id === activeMailboxId)?.role ?? "").toLowerCase() === "inbox"))
+          }
+          inboxCategory={inboxCategory}
+          onInboxCategoryChange={setInboxCategory}
+          categoryOverrides={categoryOverrides}
+          onRecategorizeSender={(addr, cat) => {
+            setSenderCategoryOverride(addr, cat);
+            setCategoryOverrides(getCategoryOverrides());
+          }}
           {...(source === "store" ? { onSaveSearch } : {})}
           {...(source === "store" && activeMailboxId !== null && boxes
             ? {
@@ -4425,6 +4732,13 @@ export function App() {
           onSaveAttachment={(msgId, partId) => void onSaveAttachment(msgId, partId)}
           onSaveAllAttachments={onSaveAllAttachments}
           onOpenAttachment={(msgId, partId) => void onOpenAttachment(msgId, partId)}
+          onDownloadAttachment={async (msgId, partId) => {
+            await downloadAttachment(msgId, partId);
+            if (selection.size === 1 && selection.has(msgId)) {
+              const next = await loadBody(msgId, darkMessages);
+              if (next) setBody(next);
+            }
+          }}
           {...(source === "store"
             ? {
                 onQuickReply,
@@ -4439,6 +4753,16 @@ export function App() {
               }
             : {})}
           onCreateEventFromMessage={onCreateEventFromMessage}
+          onAddToTasks={(msg) => {
+            void saveTask({
+              id: null,
+              summary: msg.subject?.trim() || "(No subject)",
+              description: `From ${msg.from.name || msg.from.addr}\n[msg:${msg.id}]`,
+              priority: 0,
+              dueUtc: null,
+              isAllDay: false,
+            }).then(() => listTasks(false).then((rows) => setTasksCount(rows.length)));
+          }}
           onForwardAsAttachment={source === "store" ? onForwardAsAttachment : undefined}
           darkTheme={bodyDark}
           darkMessages={darkMessages}
@@ -4677,7 +5001,9 @@ export function App() {
             className="mail-undo-btn"
             onClick={() => void onUndoMailAction()}
           >
-            Undo (Ctrl+Z)
+            {mailUndoToast.stackCount > 1
+              ? `Undo (${mailUndoToast.stackCount})`
+              : "Undo (Ctrl+Z)"}
           </button>
           <button
             type="button"
@@ -5051,7 +5377,27 @@ export function App() {
           items={(() => {
             const list: PaletteItem[] = [
               { id: "act-compose", group: "Action", label: "New Message", hint: "Ctrl+N", run: () => openCompose() },
-              { id: "act-tasks", group: "View", label: "Open Tasks & Reminders", run: () => onSelectTasks() },
+              { id: "act-tasks", group: "View", label: "Open Tasks & Reminders", hint: "Ctrl+4", run: () => { setMode("mail"); onSelectTasks(); } },
+              { id: "act-attachments", group: "View", label: "Open Attachments Browser", run: () => onSelectAttachments() },
+              {
+                id: "act-inbox-cats",
+                group: "View",
+                label: inboxCatsEnabled ? "Disable Inbox Categories" : "Enable Inbox Categories",
+                run: () => {
+                  const next = !inboxCatsEnabled;
+                  setInboxCategoriesPref(next);
+                  setInboxCatsEnabled(next);
+                  if (!next) setInboxCategory("all");
+                },
+              },
+              { id: "act-sync-dav", group: "Action", label: "Sync All Calendars & Contacts", run: () => void syncAllDavSources() },
+              { id: "act-profiles", group: "Action", label: "Switch / Manage Profiles…", run: () => { setSettingsInitialTab("general"); setSettingsOpen(true); } },
+              ...paletteProfiles.map((name) => ({
+                id: `profile-${name}`,
+                group: "Profile",
+                label: `Launch Profile: ${name}`,
+                run: () => void launchProfile(name),
+              })),
               { id: "act-sync", group: "Action", label: "Get New Mail (Sync Now)", run: () => onSyncNow() },
               { id: "act-sidebar", group: "Action", label: sidebar ? "Hide Sidebar" : "Show Sidebar", run: () => setSidebar((v) => !v) },
               { id: "act-settings", group: "Action", label: "Open Settings…", hint: "Ctrl+,", run: () => setSettingsOpen(true) },

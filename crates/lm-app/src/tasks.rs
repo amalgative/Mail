@@ -284,7 +284,6 @@ pub fn upsert_vtodos(
 }
 
 /// Sync `VTODO` collections from a CalDAV endpoint into SQLite.
-#[allow(dead_code)]
 pub fn sync_caldav_tasks(
     client: &CalDavClient<'_>,
     base_url: &str,
@@ -327,7 +326,6 @@ pub fn sync_caldav_tasks(
 }
 
 /// Serialize a local task to RFC 5545 `VTODO` iCalendar text for CalDAV PUT.
-#[allow(dead_code)]
 pub fn task_to_ics(task: &TaskDto, now_utc: i64) -> String {
     let ts = jiff::Timestamp::from_second(now_utc).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
     build_vtodo_ics(

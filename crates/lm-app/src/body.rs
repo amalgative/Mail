@@ -2899,6 +2899,496 @@ pub fn export_eml_to_dir(
 
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, Clone, Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentBrowserItem {
+    pub part_id: i64,
+    pub message_id: i64,
+    pub account_id: i64,
+    pub filename: String,
+    pub mime_type: String,
+    pub size_bytes: i64,
+    pub downloaded: bool,
+    pub sender_name: String,
+    pub sender_addr: String,
+    pub subject: String,
+    pub date_received: i64,
+}
+
+pub fn list_all_attachments(
+    conn: &rusqlite::Connection,
+    category: Option<&str>,
+    query: Option<&str>,
+    limit: i64,
+) -> Result<Vec<AttachmentBrowserItem>, lm_store::StoreError> {
+    let lim = limit.clamp(1, 500);
+    let cat = category
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s != "all");
+    let q = query
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+
+    let mut stmt = conn.prepare(
+        "SELECT mp.id, mp.message_id, m.account_id,
+                COALESCE(NULLIF(TRIM(mp.filename), ''), 'attachment'),
+                COALESCE(mp.mime_type, 'application/octet-stream'),
+                COALESCE(mp.size_bytes, 0),
+                mp.blob_hash IS NOT NULL,
+                COALESCE(m.sender_name, ''),
+                COALESCE(m.sender_addr, ''),
+                COALESCE(m.subject, '(no subject)'),
+                COALESCE(m.date_received, 0)
+           FROM message_parts mp
+           JOIN messages m ON m.id = mp.message_id
+          WHERE (mp.disposition = 'attachment'
+                 OR (mp.filename IS NOT NULL AND TRIM(mp.filename) != ''))
+            AND EXISTS (
+                SELECT 1
+                  FROM message_mailboxes mm
+                  JOIN mailboxes mb ON mb.id = mm.mailbox_id
+                 WHERE mm.message_id = m.id
+                   AND COALESCE(mb.role, '') NOT IN ('trash', 'junk')
+            )
+          ORDER BY m.date_received DESC, mp.id DESC
+          LIMIT 2000",
+    )?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(AttachmentBrowserItem {
+                part_id: r.get(0)?,
+                message_id: r.get(1)?,
+                account_id: r.get(2)?,
+                filename: r.get(3)?,
+                mime_type: r.get(4)?,
+                size_bytes: r.get(5)?,
+                downloaded: r.get(6)?,
+                sender_name: r.get(7)?,
+                sender_addr: r.get(8)?,
+                subject: r.get(9)?,
+                date_received: r.get(10)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut out = Vec::new();
+    for item in rows {
+        if let Some(ref c) = cat {
+            let mime = item.mime_type.to_ascii_lowercase();
+            let fname = item.filename.to_ascii_lowercase();
+            let matches_cat = match c.as_str() {
+                "images" => mime.starts_with("image/"),
+                "pdf" => mime == "application/pdf" || fname.ends_with(".pdf"),
+                "docs" => {
+                    mime.contains("word")
+                        || mime.contains("excel")
+                        || mime.contains("spreadsheet")
+                        || mime.contains("powerpoint")
+                        || mime.contains("presentation")
+                        || mime.contains("opendocument")
+                        || mime == "text/csv"
+                        || mime == "text/plain"
+                        || mime == "application/rtf"
+                        || [
+                            ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods",
+                            ".csv", ".txt", ".rtf", ".md",
+                        ]
+                        .iter()
+                        .any(|ext| fname.ends_with(ext))
+                }
+                "archives" => {
+                    mime.contains("zip")
+                        || mime.contains("tar")
+                        || mime.contains("gzip")
+                        || mime.contains("7z")
+                        || mime.contains("rar")
+                        || [".zip", ".tar", ".gz", ".bz2", ".xz", ".7z", ".rar"]
+                            .iter()
+                            .any(|ext| fname.ends_with(ext))
+                }
+                _ => true,
+            };
+            if !matches_cat {
+                continue;
+            }
+        }
+        if let Some(ref needle) = q {
+            let hay = format!(
+                "{} {} {} {}",
+                item.filename, item.subject, item.sender_name, item.sender_addr
+            )
+            .to_ascii_lowercase();
+            if !hay.contains(needle) {
+                continue;
+            }
+        }
+        out.push(item);
+        if out.len() as i64 >= lim {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadedAttachmentDto {
+    pub part_id: i64,
+    pub size_bytes: usize,
+    pub downloaded: bool,
+}
+
+const MAX_ATTACHMENT_DOWNLOAD_BYTES: usize = 35 * 1024 * 1024;
+
+pub fn hydrate_parts_from_raw_mime(
+    conn: &rusqlite::Connection,
+    blobs: &lm_blob::Blobs,
+    message_id: i64,
+    raw: &[u8],
+) -> Result<usize, String> {
+    let parsed = lm_mime::parse_message(raw, lm_mime::Limits::default());
+    let raw_hash = blobs.put(raw).map_err(|e| e.to_string())?;
+    conn.execute(
+        "UPDATE messages SET raw_blob = COALESCE(raw_blob, ?1), body_state = 'full' WHERE id = ?2",
+        rusqlite::params![raw_hash, message_id],
+    )
+    .map_err(|e| e.to_string())?;
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, part_path, filename, mime_type
+               FROM message_parts
+              WHERE message_id = ?1 AND blob_hash IS NULL",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows: Vec<(i64, String, Option<String>, String)> = stmt
+        .query_map([message_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    drop(stmt);
+
+    let leaves = parsed.leaves();
+    let mut hydrated = 0usize;
+    for (pid, part_path, filename, mime_type) in rows {
+        let leaf = leaves
+            .iter()
+            .copied()
+            .find(|l| l.path == part_path)
+            .or_else(|| {
+                let fname_low = filename.as_deref().map(|s| s.trim().to_ascii_lowercase());
+                leaves.iter().copied().find(|l| {
+                    if let Some(ref fl) = fname_low {
+                        if !fl.is_empty()
+                            && l.filename
+                                .as_deref()
+                                .is_some_and(|lf| lf.trim().eq_ignore_ascii_case(fl))
+                        {
+                            return l.content_type.full().eq_ignore_ascii_case(&mime_type)
+                                || mime_type == "application/octet-stream";
+                        }
+                    }
+                    false
+                })
+            });
+        let Some(leaf) = leaf else {
+            continue;
+        };
+        let mut budget = MAX_ATTACHMENT_DOWNLOAD_BYTES;
+        let (bytes, _) = lm_mime::decode_body(raw, leaf, &mut budget);
+        if bytes.is_empty() {
+            continue;
+        }
+        let hash = blobs.put(&bytes).map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE message_parts SET blob_hash = ?1, size_bytes = ?2 WHERE id = ?3",
+            rusqlite::params![hash, bytes.len() as i64, pid],
+        )
+        .map_err(|e| e.to_string())?;
+        hydrated += 1;
+    }
+    Ok(hydrated)
+}
+
+fn check_part_downloaded(
+    conn: &rusqlite::Connection,
+    blobs: &lm_blob::Blobs,
+    message_id: i64,
+    part_id: i64,
+) -> Option<DownloadedAttachmentDto> {
+    let (blob_hash, size_bytes): (Option<String>, i64) = conn
+        .query_row(
+            "SELECT blob_hash, size_bytes FROM message_parts WHERE id = ?1 AND message_id = ?2",
+            rusqlite::params![part_id, message_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok()?;
+    let hash = blob_hash?;
+    let bytes = blobs.get(&hash).ok()?;
+    Some(DownloadedAttachmentDto {
+        part_id,
+        size_bytes: if bytes.is_empty() {
+            size_bytes.max(0) as usize
+        } else {
+            bytes.len()
+        },
+        downloaded: true,
+    })
+}
+
+pub fn download_attachment_blocking(
+    writer: &lm_store::Writer,
+    blobs: &lm_blob::Blobs,
+    message_id: i64,
+    part_id: i64,
+    now_utc: i64,
+) -> Result<DownloadedAttachmentDto, String> {
+    use lm_policy::{EgressMode, EgressPolicy, HostKind};
+    use lm_secrets::SecretRecord;
+    use lm_sync::account::Security;
+    use std::time::Duration;
+
+    type PartMeta = (
+        Option<DownloadedAttachmentDto>,
+        i64,
+        Option<String>,
+        String,
+        Option<(String, Option<i64>)>,
+        bool,
+        bool,
+    );
+
+    let blobs_c = blobs.clone();
+    let (already, account_id, raw_blob, part_path, remote_loc, is_graph, is_jmap): PartMeta =
+        writer
+            .write_blocking(move |conn| {
+                let already = check_part_downloaded(conn, &blobs_c, message_id, part_id);
+                if already.is_some() {
+                    return Ok(Ok((already, 0, None, String::new(), None, false, false)));
+                }
+                let ppath: String = match conn.query_row(
+                    "SELECT part_path FROM message_parts WHERE id = ?1 AND message_id = ?2",
+                    rusqlite::params![part_id, message_id],
+                    |r| r.get(0),
+                ) {
+                    Ok(v) => v,
+                    Err(_) => return Ok(Err("attachment not found".to_string())),
+                };
+                let (acct_id, raw_hash): (i64, Option<String>) = match conn.query_row(
+                    "SELECT account_id, raw_blob FROM messages WHERE id = ?1",
+                    [message_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                ) {
+                    Ok(v) => v,
+                    Err(_) => return Ok(Err("message not found".to_string())),
+                };
+                let remote_loc: Option<(String, Option<i64>)> = conn
+                    .query_row(
+                        "SELECT mb.path, mri.uid
+                           FROM message_remote_ids mri
+                           JOIN mailboxes mb ON mb.id = mri.mailbox_id
+                          WHERE mri.message_id = ?1
+                          LIMIT 1",
+                        [message_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .ok();
+                let is_graph = crate::ms_graph::is_graph_account(conn, acct_id);
+                let is_jmap =
+                    ppath.starts_with("jmap:") || crate::jmap_sync::is_jmap_account(conn, acct_id);
+                Ok(Ok((
+                    None, acct_id, raw_hash, ppath, remote_loc, is_graph, is_jmap,
+                )))
+            })
+            .map_err(|e| e.to_string())??;
+
+    if let Some(dto) = already {
+        return Ok(dto);
+    }
+
+    // Fast local hydration if raw message blob is already stored
+    if let Some(rh) = raw_blob {
+        if let Ok(raw) = blobs.get(&rh) {
+            let blobs_c = blobs.clone();
+            let got = writer
+                .write_blocking(move |conn| {
+                    let _ = hydrate_parts_from_raw_mime(conn, &blobs_c, message_id, &raw);
+                    Ok(check_part_downloaded(conn, &blobs_c, message_id, part_id))
+                })
+                .map_err(|e| e.to_string())?;
+            if let Some(dto) = got {
+                return Ok(dto);
+            }
+        }
+    }
+
+    if is_graph {
+        crate::ms_graph::download_graph_message_attachments_blocking(
+            writer, blobs, account_id, message_id, now_utc,
+        )?;
+        let blobs_c = blobs.clone();
+        let got = writer
+            .write_blocking(move |conn| {
+                Ok(check_part_downloaded(conn, &blobs_c, message_id, part_id))
+            })
+            .map_err(|e| e.to_string())?;
+        if let Some(dto) = got {
+            return Ok(dto);
+        }
+    }
+
+    if is_jmap && part_path.starts_with("jmap:") {
+        crate::jmap_sync::download_jmap_blob_for_part_blocking(
+            writer, blobs, account_id, message_id, part_id, &part_path,
+        )?;
+        let blobs_c = blobs.clone();
+        let got = writer
+            .write_blocking(move |conn| {
+                Ok(check_part_downloaded(conn, &blobs_c, message_id, part_id))
+            })
+            .map_err(|e| e.to_string())?;
+        if let Some(dto) = got {
+            return Ok(dto);
+        }
+    }
+
+    // IMAP on-demand fetch
+    let Some((mb_path, Some(uid_i64))) = remote_loc else {
+        return Err("attachment could not be retrieved from server (no remote ID)".into());
+    };
+    let uid = u32::try_from(uid_i64).map_err(|_| "attachment has no valid IMAP UID".to_string())?;
+    if uid == 0 {
+        return Err("attachment has no valid IMAP UID".into());
+    }
+
+    let account = writer
+        .write_blocking(move |conn| {
+            Ok(lm_sync::setup::load_one(conn, account_id).map_err(|e| e.to_string()))
+        })
+        .map_err(|e| e.to_string())??;
+
+    let policy = EgressPolicy::new(EgressMode::Configured)
+        .with(&account.host, HostKind::MailOrCalendar)
+        .map_err(|e| e.to_string())?;
+    let creds = crate::refreshing_creds::RefreshingCredentials::new(
+        lm_sync::driver::KeyringCredentials::open()
+            .map_err(|e| format!("could not open OS keyring: {e}"))?,
+        policy.clone(),
+    )?;
+    let secret = lm_sync::driver::Credentials::fetch(&creds, &account, now_utc)
+        .map_err(|e| format!("credential fetch failed: {e}"))?;
+    let tls_cfg = lm_tls::client_config(&[]).map_err(|e| e.to_string())?;
+    let starttls = account.security == Security::StartTls;
+    let stream = if starttls {
+        lm_imap::starttls_connect(
+            &policy,
+            &account.host,
+            account.port,
+            tls_cfg,
+            Duration::from_secs(20),
+        )
+    } else {
+        lm_imap::connect(
+            &policy,
+            &account.host,
+            account.port,
+            tls_cfg,
+            Duration::from_secs(20),
+        )
+    }
+    .map_err(|e| format!("IMAP connect failed: {e}"))?;
+    let duplex = lm_tls::TlsDuplex::new(stream);
+    let mut session = if starttls {
+        lm_imap::Session::after_starttls(duplex.clone(), duplex.clone())
+    } else {
+        lm_imap::Session::connect(duplex.clone(), duplex.clone())
+    }
+    .map_err(|e| format!("IMAP greeting failed: {e}"))?;
+
+    match secret {
+        SecretRecord::Password { password } => {
+            let pw = String::from_utf8_lossy(password.expose()).into_owned();
+            session
+                .login(&account.username, &pw)
+                .map_err(|e| format!("IMAP login failed: {e}"))?;
+        }
+        SecretRecord::OAuth { access, .. } => {
+            let tok = String::from_utf8_lossy(access.expose()).into_owned();
+            session
+                .authenticate_xoauth2(&account.username, &tok)
+                .map_err(|e| format!("IMAP XOAUTH2 failed: {e}"))?;
+        }
+    }
+
+    session
+        .select(&mb_path, None)
+        .map_err(|e| format!("IMAP SELECT failed: {e}"))?;
+
+    let fetched = session.fetch_body(
+        uid,
+        &lm_imap::FetchPlan {
+            whole_message: true,
+            sections: Vec::new(),
+            skipped: Vec::new(),
+        },
+    );
+
+    if let Ok(fb) = fetched {
+        if let Some(raw) = fb.whole {
+            if raw.len() <= MAX_ATTACHMENT_DOWNLOAD_BYTES {
+                let blobs_c = blobs.clone();
+                let got = writer
+                    .write_blocking(move |conn| {
+                        let _ = hydrate_parts_from_raw_mime(conn, &blobs_c, message_id, &raw);
+                        Ok(check_part_downloaded(conn, &blobs_c, message_id, part_id))
+                    })
+                    .map_err(|e| e.to_string())?;
+                if let Some(dto) = got {
+                    session.logout();
+                    return Ok(dto);
+                }
+            }
+        }
+    }
+
+    // Fallback: fetch only the specific section path
+    if let Ok(fb) = session.fetch_body(
+        uid,
+        &lm_imap::FetchPlan {
+            whole_message: false,
+            sections: vec![part_path.clone()],
+            skipped: Vec::new(),
+        },
+    ) {
+        if let Some((_, data)) = fb.sections.into_iter().next() {
+            if !data.is_empty() && data.len() <= MAX_ATTACHMENT_DOWNLOAD_BYTES {
+                let hash = blobs.put(&data).map_err(|e| e.to_string())?;
+                let len = data.len();
+                let _ = writer.write_blocking(move |conn| {
+                    let _ = conn.execute(
+                        "UPDATE message_parts SET blob_hash = ?1, size_bytes = ?2 WHERE id = ?3",
+                        rusqlite::params![hash, len as i64, part_id],
+                    );
+                    Ok(())
+                });
+                session.logout();
+                return Ok(DownloadedAttachmentDto {
+                    part_id,
+                    size_bytes: len,
+                    downloaded: true,
+                });
+            }
+        }
+    }
+
+    session.logout();
+    Err("attachment could not be retrieved from server".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3761,5 +4251,111 @@ Please confirm.\r\n";
         assert!(cache.get("b").is_none());
         assert!(cache.get("c").is_some());
         assert_eq!(cache.total_bytes, 8);
+    }
+
+    #[test]
+    fn list_all_attachments_filters_by_category_query_and_excludes_trash() {
+        let (_dir, store, _blobs) = fixture();
+        let conn = store.conn();
+        conn.execute_batch(
+            "INSERT INTO mailboxes (id, account_id, name, path, role, delimiter) VALUES
+               (10, 1, 'INBOX-AB', 'INBOX-AB', 'inbox', '/'),
+               (11, 1, 'Trash-AB', 'Trash-AB', 'trash', '/');
+             INSERT INTO messages
+               (id, account_id, thread_id, subject, base_subject, sender_display, sender_name, sender_addr,
+                to_addrs, date_received, size_bytes, flags, has_attachments, preview, body_state,
+                created_at, updated_at)
+             VALUES
+               (10, 1, NULL, 'Drawings', 'drawings', 'Bob', 'Bob', 'bob@e.test', '[]', 200, 100, 0, 1, 'p', 'full', 0, 0),
+               (11, 1, NULL, 'Trashed', 'trashed', 'Eve', 'Eve', 'eve@e.test', '[]', 300, 100, 0, 1, 'p', 'full', 0, 0);
+             INSERT INTO message_mailboxes (message_id, mailbox_id, date_received, sender_display) VALUES
+               (10, 10, 200, 'Bob'),
+               (11, 11, 300, 'Eve');
+             INSERT INTO message_parts (message_id, part_path, mime_type, filename, disposition, size_bytes, blob_hash) VALUES
+               (10, '2', 'application/pdf', 'site-plan.pdf', 'attachment', 2048, 'h1'),
+               (10, '3', 'image/png', 'photo.png', 'attachment', 512, NULL),
+               (11, '2', 'application/pdf', 'secret-trash.pdf', 'attachment', 1024, 'h2');",
+        )
+        .unwrap();
+
+        let all = list_all_attachments(conn, None, None, 50).unwrap();
+        assert_eq!(all.len(), 2);
+        assert!(all.iter().all(|a| a.filename != "secret-trash.pdf"));
+
+        let pdfs = list_all_attachments(conn, Some("pdf"), None, 50).unwrap();
+        assert_eq!(pdfs.len(), 1);
+        assert_eq!(pdfs[0].filename, "site-plan.pdf");
+        assert!(pdfs[0].downloaded);
+
+        let imgs = list_all_attachments(conn, Some("images"), None, 50).unwrap();
+        assert_eq!(imgs.len(), 1);
+        assert_eq!(imgs[0].filename, "photo.png");
+        assert!(!imgs[0].downloaded);
+
+        let q = list_all_attachments(conn, None, Some("bob"), 50).unwrap();
+        assert_eq!(q.len(), 2);
+    }
+
+    #[test]
+    fn hydrate_parts_from_raw_mime_populates_blob_and_size() {
+        let (_dir, store, blobs) = fixture();
+        let conn = store.conn();
+        let raw = concat!(
+            "From: alice@e.test\r\n",
+            "To: bob@e.test\r\n",
+            "Subject: Attachment test\r\n",
+            "MIME-Version: 1.0\r\n",
+            "Content-Type: multipart/mixed; boundary=\"bnd\"\r\n",
+            "\r\n",
+            "--bnd\r\n",
+            "Content-Type: text/plain; charset=utf-8\r\n",
+            "\r\n",
+            "Hello body\r\n",
+            "--bnd\r\n",
+            "Content-Type: text/plain; name=\"hello.txt\"\r\n",
+            "Content-Disposition: attachment; filename=\"hello.txt\"\r\n",
+            "Content-Transfer-Encoding: base64\r\n",
+            "\r\n",
+            "SGVsbG8gYXR0YWNobWVudCE=\r\n",
+            "--bnd--\r\n",
+        )
+        .as_bytes();
+
+        conn.execute_batch(
+            "INSERT INTO messages
+               (id, account_id, thread_id, subject, base_subject, sender_display, sender_name, sender_addr,
+                to_addrs, date_received, size_bytes, flags, has_attachments, preview, body_state,
+                created_at, updated_at)
+             VALUES
+               (99, 1, NULL, 'Attachment test', 'attachment test', 'Alice', 'Alice', 'alice@e.test',
+                '[]', 100, 100, 0, 1, 'Hello', 'headers', 0, 0);
+             INSERT INTO message_parts
+               (id, message_id, part_path, mime_type, filename, disposition, size_bytes, blob_hash)
+             VALUES
+               (991, 99, '2', 'text/plain', 'hello.txt', 'attachment', 0, NULL);",
+        )
+        .unwrap();
+
+        let n = hydrate_parts_from_raw_mime(conn, &blobs, 99, raw).unwrap();
+        assert_eq!(n, 1);
+
+        let (hash, size): (Option<String>, i64) = conn
+            .query_row(
+                "SELECT blob_hash, size_bytes FROM message_parts WHERE id = 991",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        let h = hash.expect("blob_hash should be populated");
+        let bytes = blobs.get(&h).unwrap();
+        assert_eq!(bytes, b"Hello attachment!");
+        assert_eq!(size, bytes.len() as i64);
+
+        let raw_h: Option<String> = conn
+            .query_row("SELECT raw_blob FROM messages WHERE id = 99", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(raw_h.is_some());
     }
 }

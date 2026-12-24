@@ -592,6 +592,100 @@ pub fn delete_event_writeback(
         .map(|e| format!("CalDAV delete write-back failed: {e}"))
 }
 
+pub fn push_task_writeback(conn: &Connection, task_id: i64, now_utc: i64) -> Option<String> {
+    let settings = crate::ai::get_ai_settings(conn).ok()?;
+    if settings.egress_mode == "local-only" {
+        return None;
+    }
+    struct TaskWriteRow {
+        uid: String,
+        remote_href: Option<String>,
+        etag: Option<String>,
+        kind: String,
+        cal_url: String,
+        source_id: Option<i64>,
+        read_only: i64,
+    }
+    let row: Option<TaskWriteRow> = conn
+        .query_row(
+            "SELECT t.uid, t.remote_href, t.etag,
+                    c.kind, COALESCE(c.url, ''), c.source_id, c.read_only
+             FROM tasks t JOIN calendars c ON c.id = t.calendar_id
+             WHERE t.id = ?1",
+            [task_id],
+            |r| {
+                Ok(TaskWriteRow {
+                    uid: r.get(0)?,
+                    remote_href: r.get(1)?,
+                    etag: r.get(2)?,
+                    kind: r.get(3)?,
+                    cal_url: r.get(4)?,
+                    source_id: r.get(5)?,
+                    read_only: r.get(6)?,
+                })
+            },
+        )
+        .optional()
+        .ok()
+        .flatten();
+    let TaskWriteRow {
+        uid,
+        remote_href,
+        etag,
+        kind,
+        cal_url,
+        source_id,
+        read_only,
+    } = row?;
+    if kind != "caldav" || read_only != 0 || cal_url.is_empty() {
+        return None;
+    }
+    let task = crate::tasks::list_tasks(conn, true)
+        .ok()?
+        .into_iter()
+        .find(|t| t.id == task_id)?;
+    let ics = crate::tasks::task_to_ics(&task, now_utc);
+    let (username, handle): (String, Option<String>) = source_id
+        .and_then(|sid| {
+            conn.query_row(
+                "SELECT username, secret_handle FROM dav_sources WHERE id = ?1",
+                [sid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok()
+        })
+        .unwrap_or_else(|| (String::new(), None));
+    let password = load_password_for_handle(handle.as_deref());
+    let host = extract_host(&cal_url)?;
+    let mut policy = lm_policy::EgressPolicy::new(lm_policy::EgressMode::Configured);
+    allow_dav_host(&mut policy, &host).ok()?;
+    let http = lm_policy::HttpClient::new(policy, std::time::Duration::from_secs(15)).ok()?;
+    let client = CalDavClient::new(&http, build_auth_header(&username, &password));
+    let res_url = resolve_resource_url(&cal_url, remote_href.as_deref(), &uid, "ics");
+    match client.put_event(&res_url, &ics, etag.as_deref()) {
+        Ok(PutOutcome::Created { etag: new_etag }) | Ok(PutOutcome::Updated { etag: new_etag }) => {
+            let _ = conn.execute(
+                "UPDATE tasks SET remote_href = ?2, etag = COALESCE(?3, etag) WHERE id = ?1",
+                params![task_id, res_url, new_etag],
+            );
+            None
+        }
+        Ok(PutOutcome::Conflict { .. }) => {
+            Some("CalDAV task conflict detected; refresh tasks to reconcile.".into())
+        }
+        Err(e) => Some(format!("CalDAV task write-back failed: {e}")),
+    }
+}
+
+pub fn delete_task_writeback(
+    conn: &Connection,
+    calendar_id: i64,
+    remote_href: Option<&str>,
+    etag: Option<&str>,
+) -> Option<String> {
+    delete_event_writeback(conn, calendar_id, remote_href, etag)
+}
+
 pub fn push_contact_writeback(conn: &Connection, contact_id: i64) -> Option<String> {
     let settings = crate::ai::get_ai_settings(conn).ok()?;
     if settings.egress_mode == "local-only" {

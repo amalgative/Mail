@@ -71,6 +71,7 @@ interface Props {
   readonly onSaveAttachment?: (messageId: number, partId: number) => void;
   readonly onSaveAllAttachments?: (messageId: number, partIds: readonly number[]) => Promise<void>;
   readonly onOpenAttachment?: (messageId: number, partId: number) => void;
+  readonly onDownloadAttachment?: (messageId: number, partId: number) => Promise<void>;
   readonly onQuickReply?: (messageId: number, text: string) => Promise<void>;
   readonly onPopOutReply?: (messageId: number, text: string) => void;
   readonly onReply?: () => void;
@@ -81,6 +82,7 @@ interface Props {
   readonly onPreviewAttachment?: (messageId: number, partId: number) => void;
   readonly onForwardAsAttachment?: (messageId: number) => void;
   readonly onCreateEventFromMessage?: (message: Message) => void;
+  readonly onAddToTasks?: (message: Message) => void;
   readonly darkTheme?: boolean;
   readonly darkMessages?: boolean;
   readonly onToggleDarkMessages?: () => void;
@@ -132,8 +134,8 @@ export function ReadingPane({
   onSetFlagColour, onBlockSender, onUnsubscribe, onOneClickUnsubscribe, threadMembers, activeThreadMsgId, onSelectThreadMessage,
   isJunkMailbox = false, onMarkNotJunk,
   onSnooze, onSetFollowUp, onMoveTo, moveTargets,
-  onSaveAttachment, onSaveAllAttachments, onOpenAttachment, onQuickReply, onPopOutReply, onReply, onReplyAll, onForward, onExportEml, onViewSource,
-  onPreviewAttachment, onForwardAsAttachment, onCreateEventFromMessage, darkTheme = true, darkMessages = false, onToggleDarkMessages, headerAddressMode, compactMsgButtons = false, onToggleCompactMsgButtons, showAccountBadge = false, findOpenTick = 0, onCreateRuleFromMessage, onFilterFromSender, onComposeToAddr, onAddContactFromSender, contactLookup, storeBacked,
+  onSaveAttachment, onSaveAllAttachments, onOpenAttachment, onDownloadAttachment, onQuickReply, onPopOutReply, onReply, onReplyAll, onForward, onExportEml, onViewSource,
+  onPreviewAttachment, onForwardAsAttachment, onCreateEventFromMessage, onAddToTasks, darkTheme = true, darkMessages = false, onToggleDarkMessages, headerAddressMode, compactMsgButtons = false, onToggleCompactMsgButtons, showAccountBadge = false, findOpenTick = 0, onCreateRuleFromMessage, onFilterFromSender, onComposeToAddr, onAddContactFromSender, contactLookup, storeBacked,
   isMuted, onToggleMuteThread, mailTags, activeTagIds, onToggleTag,
 }: Props) {
   const [zoom, setZoom] = useState<number>(() => getReaderZoomPref());
@@ -166,6 +168,7 @@ export function ReadingPane({
   const [quickText, setQuickText] = useState("");
   const [quickSending, setQuickSending] = useState(false);
   const [saveAllNote, setSaveAllNote] = useState("");
+  const [downloadingPartId, setDownloadingPartId] = useState<number | null>(null);
   const [unsubBusy, setUnsubBusy] = useState(false);
   const [unsubDone, setUnsubDone] = useState<string>("");
   const [senderPhotoUrl, setSenderPhotoUrl] = useState<string | null>(null);
@@ -1023,6 +1026,19 @@ export function ReadingPane({
                     Create Event
                   </button>
                 )}
+                {onAddToTasks && (
+                  <button
+                    type="button"
+                    className="rp-snooze-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      onAddToTasks(m);
+                    }}
+                  >
+                    Add to Tasks
+                  </button>
+                )}
                 {onCreateRuleFromMessage && (body?.senderAddr ?? m.from.addr) && (
                   <button
                     type="button"
@@ -1846,6 +1862,23 @@ export function ReadingPane({
                     ? formatSize(Number(a.sizeBytes))
                     : `${formatSize(Number(a.sizeBytes))} · not downloaded`}
                 </span>
+                {!a.downloaded && onDownloadAttachment && (
+                  <button
+                    type="button"
+                    className="chip-act"
+                    disabled={downloadingPartId === pId}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setDownloadingPartId(pId);
+                      setSaveAllNote("");
+                      void onDownloadAttachment(msgId, pId)
+                        .catch((err) => setSaveAllNote(String(err)))
+                        .finally(() => setDownloadingPartId(null));
+                    }}
+                  >
+                    {downloadingPartId === pId ? "Downloading…" : "Download"}
+                  </button>
+                )}
                 {a.downloaded && onPreviewAttachment && (
                   <button
                     type="button"

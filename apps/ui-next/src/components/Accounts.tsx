@@ -4,12 +4,15 @@ import type { AccountFootprint } from "../ipc/AccountFootprint";
 import {
   accountFootprint,
   deleteIdentity,
+  getJmapEnabled,
   jmapDiscoverMailboxes,
   listIdentities,
   removeAccount,
   saveIdentity,
   setAccountEnabled,
+  setJmapEnabled,
   syncGoogleAccount,
+  syncJmapAccount,
   syncMicrosoftGraphAccount,
   type IdentityDto,
 } from "../lib/store";
@@ -65,10 +68,27 @@ export function Accounts({ accounts, onChanged, onReconsent, microsoftGraphEnabl
   const [aliasDefault, setAliasDefault] = useState(false);
   const [aliasTick, setAliasTick] = useState(0);
   const [dbIdentities, setDbIdentities] = useState<readonly IdentityDto[]>([]);
+  const [jmapEnabledMap, setJmapEnabledMap] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     void listIdentities().then((list) => setDbIdentities(list));
   }, [aliasTick, accounts]);
+
+  useEffect(() => {
+    if (!accounts) return;
+    let live = true;
+    void Promise.all(
+      accounts.map(async (a) => [String(a.id), await getJmapEnabled(Number(a.id))] as const),
+    ).then((pairs) => {
+      if (!live) return;
+      const next: Record<string, boolean> = {};
+      for (const [k, v] of pairs) next[k] = v;
+      setJmapEnabledMap(next);
+    });
+    return () => {
+      live = false;
+    };
+  }, [accounts]);
 
   const toggle = async (a: AccountStatus) => {
     setBusyId(a.id);
@@ -173,26 +193,74 @@ export function Accounts({ accounts, onChanged, onReconsent, microsoftGraphEnabl
                 !a.email.toLowerCase().endsWith("@mac.com") &&
                 !a.email.toLowerCase().endsWith("@outlook.com") &&
                 !a.email.toLowerCase().endsWith("@hotmail.com") && (
-                  <button
-                    type="button"
-                    disabled={busyId === a.id}
-                    title="Probe native JMAP (RFC 8620/8621) session & mailboxes"
-                    onClick={() => {
-                      setBusyId(a.id);
-                      setError(undefined);
-                      setNotice(undefined);
-                      void jmapDiscoverMailboxes(Number(a.id))
-                        .then((r) => {
-                          setNotice(
-                            `JMAP ready (${r.supportsMail ? "mail" : "core"}): ${r.mailboxes.length} mailbox(es) discovered.`,
-                          );
-                        })
-                        .catch((e) => setError(String(e)))
-                        .finally(() => setBusyId(undefined));
-                    }}
-                  >
-                    Test JMAP
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      disabled={busyId === a.id}
+                      title="Probe native JMAP (RFC 8620/8621) session & mailboxes"
+                      onClick={() => {
+                        setBusyId(a.id);
+                        setError(undefined);
+                        setNotice(undefined);
+                        void jmapDiscoverMailboxes(Number(a.id))
+                          .then((r) => {
+                            setNotice(
+                              `JMAP ready (${r.supportsMail ? "mail" : "core"}): ${r.mailboxes.length} mailbox(es) discovered.`,
+                            );
+                          })
+                          .catch((e) => setError(String(e)))
+                          .finally(() => setBusyId(undefined));
+                      }}
+                    >
+                      Test JMAP
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyId === a.id}
+                      title="Toggle native JMAP mail sync & send for this account"
+                      onClick={() => {
+                        const key = String(a.id);
+                        const next = !jmapEnabledMap[key];
+                        setBusyId(a.id);
+                        setError(undefined);
+                        setNotice(undefined);
+                        void setJmapEnabled(Number(a.id), next)
+                          .then((enabled) => {
+                            setJmapEnabledMap((prev) => ({ ...prev, [key]: enabled }));
+                            setNotice(
+                              enabled
+                                ? "Native JMAP sync & send enabled."
+                                : "Native JMAP disabled (using IMAP/SMTP).",
+                            );
+                          })
+                          .catch((e) => setError(String(e)))
+                          .finally(() => setBusyId(undefined));
+                      }}
+                    >
+                      {jmapEnabledMap[String(a.id)] ? "JMAP: On" : "Enable JMAP"}
+                    </button>
+                    {jmapEnabledMap[String(a.id)] && (
+                      <button
+                        type="button"
+                        disabled={busyId === a.id}
+                        title="Sync mailboxes & recent messages via native JMAP"
+                        onClick={() => {
+                          setBusyId(a.id);
+                          setError(undefined);
+                          setNotice(undefined);
+                          void syncJmapAccount(Number(a.id))
+                            .then((r) => {
+                              setNotice(r.detail);
+                              onChanged();
+                            })
+                            .catch((e) => setError(String(e)))
+                            .finally(() => setBusyId(undefined));
+                        }}
+                      >
+                        Sync JMAP
+                      </button>
+                    )}
+                  </>
                 )}
               <button
                 type="button"

@@ -102,6 +102,8 @@ export interface MessageWindow {
   readonly refresh: () => void;
   /** Look up a cached message by id across fetched pages. */
   readonly findById: (id: number) => Message | undefined;
+  /** Return the absolute row index for a cached message id, or -1 if not cached. */
+  readonly indexOfId: (id: number) => number;
 }
 
 export function useMessageWindow(
@@ -220,5 +222,14 @@ export function useMessageWindow(
     return undefined;
   }, []);
 
-  return { total, at, ensure, ready, refresh, findById };
+  const indexOfId = useCallback((id: number): number => {
+    const size = pageSize();
+    for (const [pageNum, rows] of pages.current.entries()) {
+      const idx = rows.findIndex((m) => m.id === id);
+      if (idx >= 0) return pageNum * size + idx;
+    }
+    return -1;
+  }, []);
+
+  return { total, at, ensure, ready, refresh, findById, indexOfId };
 }

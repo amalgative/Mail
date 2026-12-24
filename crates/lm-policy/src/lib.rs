@@ -1098,6 +1098,49 @@ impl HttpClient {
         Ok((content_type, buf))
     }
 
+    /// Execute a policy-checked HTTP GET with custom request headers, returning
+    /// `(content_type, bytes)` capped at `max_bytes`.
+    pub fn get_bytes_with_headers(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        max_bytes: usize,
+    ) -> Result<(String, Vec<u8>), HttpError> {
+        self.policy.check(url).map_err(HttpError::Denied)?;
+
+        let mut req = self.inner.get(url);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let resp = req
+            .send()
+            .map_err(|e| HttpError::Transport(e.to_string()))?;
+        let code = resp.status().as_u16();
+        if !resp.status().is_success() {
+            let mut body = resp.text().unwrap_or_default();
+            body.truncate(MAX_ERROR_BODY);
+            return Err(HttpError::Status { code, body });
+        }
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(';').next())
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "application/octet-stream".to_string());
+
+        let limit = (max_bytes as u64).saturating_add(1);
+        let mut buf = Vec::new();
+        std::io::Read::take(resp, limit)
+            .read_to_end(&mut buf)
+            .map_err(|e| HttpError::Transport(e.to_string()))?;
+        if buf.len() > max_bytes {
+            return Err(HttpError::Transport("response exceeds byte limit".into()));
+        }
+        Ok((content_type, buf))
+    }
+
     /// Execute a policy-checked HTTP GET with a User-Agent header, following up
     /// to `max_redirects` redirects ONLY when each hop passes `self.policy.check`.
     pub fn get_bytes_checked(
@@ -1198,6 +1241,18 @@ impl HttpClient {
         headers: &[(&str, &str)],
     ) -> Result<JsonResponse, HttpError> {
         self.json_request(reqwest::Method::DELETE, url, headers, None)
+    }
+
+    /// Execute a policy-checked HTTP POST with raw binary bytes (used for
+    /// JMAP `/upload/` attachment uploads). Redirects are refused.
+    pub fn post_bytes(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        content_type: &str,
+        bytes: &[u8],
+    ) -> Result<JsonResponse, HttpError> {
+        self.bytes_request(reqwest::Method::POST, url, headers, content_type, bytes)
     }
 
     /// Execute a policy-checked HTTP PUT with raw binary bytes (used for chunked

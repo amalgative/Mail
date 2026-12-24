@@ -173,6 +173,7 @@ fn upsert_carddav_resources(
     conn: &Connection,
     ab_id: i64,
     resources: &[lm_carddav::xml::RemoteVCardResource],
+    data_dir: Option<&Path>,
 ) -> Result<usize, String> {
     let mut parsed = Vec::with_capacity(resources.len());
     for res in resources {
@@ -333,6 +334,11 @@ fn upsert_carddav_resources(
                 }
             }
         }
+        if let Some(dir) = data_dir {
+            if let Some(photo_bytes) = extract_vcard_photo_bytes(&card) {
+                let _ = save_contact_photo(dir, cid, &photo_bytes);
+            }
+        }
         contact_count += 1;
     }
     Ok(contact_count)
@@ -414,7 +420,9 @@ pub fn sync_carddav_with_source(
             let resources = client
                 .fetch_multiget(&book.url, &hrefs)
                 .map_err(|e| e.to_string())?;
-            contact_count += upsert_carddav_resources(conn, ab_id, &resources)?;
+            let store_file = crate::store_path();
+            contact_count +=
+                upsert_carddav_resources(conn, ab_id, &resources, store_file.parent())?;
         }
         book_count += 1;
     }
@@ -537,6 +545,17 @@ pub fn save_contact(conn: &Connection, input: ContactInput) -> Result<ContactInf
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
+    let clean_groups: Option<Vec<String>> = input.groups.map(|raw_groups| {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for g in raw_groups {
+            let trimmed = g.trim();
+            if !trimmed.is_empty() && seen.insert(trimmed.to_ascii_lowercase()) {
+                out.push(trimmed.to_string());
+            }
+        }
+        out
+    });
 
     let norm_bday = match input
         .birthday
@@ -566,7 +585,7 @@ pub fn save_contact(conn: &Connection, input: ContactInput) -> Result<ContactInf
         if read_only != 0 {
             return Err("cannot edit a read-only address book contact".into());
         }
-        let vcard = build_vcard_from_fields(
+        let mut vcard = build_vcard_from_fields(
             &uid,
             &display,
             input.given_name.as_deref(),
@@ -579,6 +598,9 @@ pub fn save_contact(conn: &Connection, input: ContactInput) -> Result<ContactInf
             Some(&existing_raw),
             VCardVersion::V3,
         );
+        if let Some(ref gs) = clean_groups {
+            lm_carddav::vcard::set_vcard_categories(&mut vcard, gs);
+        }
         let raw_vcard = vcard.to_vcard_string(VCardVersion::V3);
         tx.execute(
             "UPDATE contacts
@@ -636,7 +658,7 @@ pub fn save_contact(conn: &Connection, input: ContactInput) -> Result<ContactInf
         } else {
             uid
         };
-        let vcard = build_vcard_from_fields(
+        let mut vcard = build_vcard_from_fields(
             &unique_uid,
             &display,
             input.given_name.as_deref(),
@@ -649,6 +671,9 @@ pub fn save_contact(conn: &Connection, input: ContactInput) -> Result<ContactInf
             None,
             VCardVersion::V3,
         );
+        if let Some(ref gs) = clean_groups {
+            lm_carddav::vcard::set_vcard_categories(&mut vcard, gs);
+        }
         let raw_vcard = vcard.to_vcard_string(VCardVersion::V3);
         tx.execute(
             "INSERT INTO contacts (address_book_id, uid, display_name, given_name, family_name,
@@ -687,26 +712,19 @@ pub fn save_contact(conn: &Connection, input: ContactInput) -> Result<ContactInf
         )
         .map_err(|e| e.to_string())?;
     }
-    if let Some(raw_groups) = input.groups {
+    if let Some(ref gs) = clean_groups {
         tx.execute(
             "DELETE FROM contact_addresses WHERE contact_id = ?1 AND kind = 'group'",
             [contact_id],
         )
         .map_err(|e| e.to_string())?;
-        let mut seen_groups = std::collections::HashSet::new();
-        for g in raw_groups {
-            let trimmed = g.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if seen_groups.insert(trimmed.to_ascii_lowercase()) {
-                tx.execute(
-                    "INSERT INTO contact_addresses (contact_id, kind, value, is_preferred)
-                     VALUES (?1, 'group', ?2, 0)",
-                    params![contact_id, trimmed],
-                )
-                .map_err(|e| e.to_string())?;
-            }
+        for trimmed in gs {
+            tx.execute(
+                "INSERT INTO contact_addresses (contact_id, kind, value, is_preferred)
+                 VALUES (?1, 'group', ?2, 0)",
+                params![contact_id, trimmed],
+            )
+            .map_err(|e| e.to_string())?;
         }
     }
     tx.commit().map_err(|e| e.to_string())?;
@@ -1162,6 +1180,42 @@ pub fn suggest_recipients(
         .collect())
 }
 
+pub fn extract_vcard_photo_bytes(card: &lm_carddav::vcard::VCard) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+    for prop in &card.props {
+        if !prop.name.eq_ignore_ascii_case("PHOTO") {
+            continue;
+        }
+        let raw = prop.value.trim();
+        if raw.is_empty() || raw.starts_with("http://") || raw.starts_with("https://") {
+            continue;
+        }
+        let payload = if let Some(idx) = raw.find(";base64,") {
+            &raw[idx + 8..]
+        } else if let Some(idx) = raw.find(";BASE64,") {
+            &raw[idx + 8..]
+        } else if raw.starts_with("data:") {
+            continue;
+        } else {
+            raw
+        };
+        let cleaned: String = payload.chars().filter(|c| !c.is_whitespace()).collect();
+        if cleaned.is_empty() {
+            continue;
+        }
+        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&cleaned) else {
+            continue;
+        };
+        if !bytes.is_empty()
+            && bytes.len() <= MAX_CONTACT_PHOTO_BYTES
+            && is_valid_photo_magic(&bytes)
+        {
+            return Some(bytes);
+        }
+    }
+    None
+}
+
 const MAX_CONTACT_PHOTO_BYTES: usize = 512 * 1024;
 
 fn contact_photo_path(data_dir: &Path, contact_id: i64) -> PathBuf {
@@ -1471,7 +1525,10 @@ mod tests {
                 vcard_data: "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:p-1\r\nFN:Jane Doe\r\nEMAIL:jane@icloud.com\r\nTEL:+1 555-0101\r\nCATEGORIES:VIP Friends\r\nADR:;;42 Pine St;Seattle;WA;98101;USA\r\nURL:https://jane.example\r\nNOTE:Sister\r\nEND:VCARD\r\n".into(),
             },
         ];
-        assert_eq!(upsert_carddav_resources(conn, 10, &resources).unwrap(), 1);
+        assert_eq!(
+            upsert_carddav_resources(conn, 10, &resources, None).unwrap(),
+            1
+        );
         let list = list_contacts(conn).unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].display_name, "Jane Doe");
@@ -1484,5 +1541,30 @@ mod tests {
         );
         assert_eq!(list[0].urls, vec!["https://jane.example"]);
         assert_eq!(list[0].notes.as_deref(), Some("Sister"));
+    }
+
+    #[test]
+    fn extract_vcard_photo_bytes_handles_v3_and_v4_data_uri() {
+        use base64::Engine as _;
+        let png = [0x89u8, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4];
+        let b64 = base64::engine::general_purpose::STANDARD.encode(png);
+
+        let v3 = format!("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:A\r\nPHOTO;ENCODING=b;TYPE=PNG:{b64}\r\nEND:VCARD\r\n");
+        let c3 = lm_carddav::vcard::parse_vcard(&v3).unwrap();
+        assert_eq!(
+            extract_vcard_photo_bytes(&c3).as_deref(),
+            Some(png.as_slice())
+        );
+
+        let v4 = format!("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:B\r\nPHOTO:data:image/png;base64,{b64}\r\nEND:VCARD\r\n");
+        let c4 = lm_carddav::vcard::parse_vcard(&v4).unwrap();
+        assert_eq!(
+            extract_vcard_photo_bytes(&c4).as_deref(),
+            Some(png.as_slice())
+        );
+
+        let url_only = "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:C\r\nPHOTO:https://example.com/a.png\r\nEND:VCARD\r\n";
+        let cu = lm_carddav::vcard::parse_vcard(url_only).unwrap();
+        assert!(extract_vcard_photo_bytes(&cu).is_none());
     }
 }

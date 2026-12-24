@@ -125,7 +125,7 @@ The milestones above assume 3–4 engineers. For a single developer working with
 | 1.2 | PGP and S/MIME signing/encryption on send (via system `gpg`/`gpgsm`/`openssl`) | Shipped |
 | 1.3 | Microsoft Graph backend for Exchange-only environments | Shipped |
 | 1.4 | Tasks: `VTODO` support and a Reminders-equivalent surface | Shipped |
-| 1.5 | Multi-window popouts shipped; multi-profile support planned | Partial |
+| 1.5 | Multi-window popouts & multi-profile support (`--profile`) | Shipped |
 | 2.0 | Optional E2EE sync of local-only config (Amalgative Cloud) | Shipped |
 
 ## Risk register

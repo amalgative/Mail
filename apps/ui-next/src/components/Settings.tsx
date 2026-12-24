@@ -13,6 +13,7 @@ import {
   getDateGroupsPref,
   getDensityPref,
   getEmailTemplatesPref,
+  getInboxCategoriesPref,
   getLocalePref,
   getMarkReadDelayMs,
   getMinimizeOnClosePref,
@@ -35,6 +36,7 @@ import {
   setComposeDefaultsPref,
   setCryptoPrefs,
   setDateGroupsPref,
+  setInboxCategoriesPref,
   setQuietHoursPref,
   setSettingsSizePref,
   setShowAvatarsPref,
@@ -63,6 +65,7 @@ import {
   checkForUpdates,
   clearPreviousRecipients,
   deleteMcpServer,
+  deleteProfile,
   deleteProviderProfile,
   exportContactsVcard,
   exportMailboxMbox,
@@ -71,6 +74,8 @@ import {
   importMboxPath,
   importThunderbirdProfile,
   installDesktopIntegration,
+  launchProfile,
+  listProfiles,
   loadAiSettings,
   loadAiUsage,
   loadDesktopIntegrationStatus,
@@ -82,12 +87,14 @@ import {
   notifyDesktop,
   openExternalUrl,
   pickLocalPath,
+  previewRuleMatches,
   restartIntoUpdate,
   runRulesOnMailbox,
   saveAiSettings,
   saveMcpServer,
   saveProviderProfile,
   saveSmartMailbox,
+  type ProfileList,
   setAutostart,
   syncCaldavSource,
   syncCarddavSource,
@@ -436,10 +443,15 @@ export function Settings({
   const [davEnabled, setDavEnabled] = useState(true);
   const [cryptoStatusInfo, setCryptoStatusInfo] = useState<CryptoStatusDto | null>(null);
   const [cryptoPrefsState, setCryptoPrefsState] = useState<CryptoPrefs>(() => getCryptoPrefs());
+  const [inboxCatsOn, setInboxCatsOn] = useState<boolean>(() => getInboxCategoriesPref());
+  const [profileList, setProfileList] = useState<ProfileList | null>(null);
+  const [newProfileName, setNewProfileName] = useState("");
+  const [profileNote, setProfileNote] = useState("");
 
   useEffect(() => {
     void listDavSources().then(setDavSources);
     void loadCryptoStatus().then(setCryptoStatusInfo);
+    void listProfiles().then(setProfileList);
   }, []);
 
   useEffect(() => {
@@ -811,6 +823,18 @@ export function Settings({
                     onChange={(e) => setCompactMsgButtons(e.target.checked)}
                   />
                   <span>Use icon-only message action buttons (show labels on hover)</span>
+                </label>
+                <label className="prefs-check">
+                  <input
+                    type="checkbox"
+                    checked={inboxCatsOn}
+                    onChange={(e) => {
+                      const on = e.target.checked;
+                      setInboxCatsOn(on);
+                      setInboxCategoriesPref(on);
+                    }}
+                  />
+                  <span>Group Inbox into categories (Primary, Updates, Promotions, Social)</span>
                 </label>
               </div>
 
@@ -1192,6 +1216,91 @@ export function Settings({
                 </p>
               </div>
                 </div>
+              </div>
+
+              <div className="prefs-card">
+                <h3 className="prefs-card-title" style={{ marginBottom: 8 }}>Profiles</h3>
+                <p className="prefs-note" style={{ marginBottom: 10 }}>
+                  Each profile has its own isolated mailbox store, accounts, and window. Active:{" "}
+                  <strong>{profileList?.active ?? "default"}</strong>
+                </p>
+                <div style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 10 }}>
+                  {(profileList?.profiles ?? []).map((pr) => (
+                    <div
+                      key={pr.name}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                      }}
+                    >
+                      <span style={{ fontSize: "0.82rem" }}>
+                        <strong>{pr.name}</strong>
+                        {pr.isActive ? " (active)" : ""}
+                      </span>
+                      <div style={{ display: "inline-flex", gap: 6 }}>
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => {
+                            setProfileNote("");
+                            void launchProfile(pr.name)
+                              .then((launched) => setProfileNote(`Launched profile "${launched}".`))
+                              .catch((err) => setProfileNote(String(err)));
+                          }}
+                        >
+                          Open Window
+                        </button>
+                        {!pr.isDefault && !pr.isActive && (
+                          <button
+                            type="button"
+                            className="btn danger"
+                            onClick={() => {
+                              setProfileNote("");
+                              void deleteProfile(pr.name)
+                                .then(async () => {
+                                  setProfileNote(`Deleted profile "${pr.name}".`);
+                                  setProfileList(await listProfiles());
+                                })
+                                .catch((err) => setProfileNote(String(err)));
+                            }}
+                          >
+                            Delete
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                  <input
+                    type="text"
+                    placeholder="New profile name (e.g. work)"
+                    value={newProfileName}
+                    onChange={(e) => setNewProfileName(e.currentTarget.value)}
+                    style={{ flex: 1 }}
+                  />
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={!newProfileName.trim()}
+                    onClick={() => {
+                      const target = newProfileName.trim();
+                      setProfileNote("");
+                      void launchProfile(target)
+                        .then(async (launched) => {
+                          setNewProfileName("");
+                          setProfileNote(`Created and launched profile "${launched}".`);
+                          setProfileList(await listProfiles());
+                        })
+                        .catch((err) => setProfileNote(String(err)));
+                    }}
+                  >
+                    Create &amp; Open
+                  </button>
+                </div>
+                {profileNote && <p className="prefs-note" style={{ marginTop: 6 }}>{profileNote}</p>}
               </div>
             </div>
           )}
@@ -2064,6 +2173,48 @@ export function Settings({
                   </div>
                   <span className="prefs-label" />
                   <div className="prefs-control am-inline">
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        if (!ruleMatch.trim()) {
+                          setRuleStatus("Enter match text to test");
+                          return;
+                        }
+                        const condition =
+                          ruleField === "from"
+                            ? ({ kind: "from", value: ruleMatch.trim() } as const)
+                            : ({ kind: "subject", value: ruleMatch.trim() } as const);
+                        const action = { kind: ruleAction } as const;
+                        setRuleStatus("Testing rule…");
+                        void previewRuleMatches(
+                          {
+                            id: null,
+                            name: ruleName.trim() || "Preview",
+                            enabled: true,
+                            sortOrder: rules.length + 1,
+                            matchMode: "all",
+                            conditions: [condition],
+                            actions: [action],
+                          },
+                          exportMbId ? Number(exportMbId) : null,
+                          200,
+                        )
+                          .then((res) => {
+                            if (res.matched === 0) {
+                              setRuleStatus(`0 of ${String(res.scanned)} recent message(s) matched.`);
+                            } else {
+                              const sample = res.sampleSubjects.slice(0, 3).join(" · ");
+                              setRuleStatus(
+                                `Matches ${String(res.matched)} of ${String(res.scanned)} recent: ${sample}`,
+                              );
+                            }
+                          })
+                          .catch((e) => setRuleStatus(String(e)));
+                      }}
+                    >
+                      Test rule
+                    </button>
                     <button
                       type="button"
                       className="btn primary"

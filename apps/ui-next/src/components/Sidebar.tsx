@@ -222,6 +222,8 @@ interface Props {
   readonly tasksOpen?: boolean;
   readonly tasksCount?: number;
   readonly onSelectTasks?: () => void;
+  readonly attachmentsOpen?: boolean;
+  readonly onSelectAttachments?: () => void;
 }
 
 const ROLE_ICON: Record<string, IconName> = {
@@ -506,6 +508,8 @@ export function Sidebar(p: Props) {
       !p.followUpsOpen &&
       !p.subscriptionsOpen &&
       !p.draftsOpen &&
+      !p.tasksOpen &&
+      !p.attachmentsOpen &&
       !p.mentionsOpen &&
       p.selectedSmart === undefined &&
       !p.searchResults &&
@@ -846,6 +850,27 @@ export function Sidebar(p: Props) {
             {(p.tasksCount ?? 0) > 0 && (
               <span className="count">{p.tasksCount}</span>
             )}
+          </div>,
+        );
+      }
+      if (p.onSelectAttachments) {
+        out.push(
+          <div
+            key="fav-attachments"
+            className="row"
+            role="button"
+            tabIndex={0}
+            aria-selected={Boolean(p.attachmentsOpen)}
+            onClick={() => p.onSelectAttachments!()}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                p.onSelectAttachments!();
+              }
+            }}
+          >
+            <Icon name="paperclip" />
+            <span className="lbl">Attachments</span>
           </div>,
         );
       }

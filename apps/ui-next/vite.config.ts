@@ -20,8 +20,19 @@ export default defineConfig({
     assetsDir: "assets",
     rollupOptions: {
       output: {
-        manualChunks: {
-          "react-vendor": ["react", "react-dom"],
+        manualChunks(id) {
+          const norm = id.replace(/\\/g, "/");
+          if (
+            norm.includes("/node_modules/react/") ||
+            norm.includes("/node_modules/react-dom/") ||
+            norm.includes("/node_modules/scheduler/")
+          ) {
+            return "react-vendor";
+          }
+          if (norm.includes("/node_modules/@tanstack/")) {
+            return "virtual-vendor";
+          }
+          return undefined;
         },
       },
     },

@@ -18,6 +18,12 @@ import {
 } from "../lib/prefs";
 import { avatarColour, getCachedContactPhotoUrl, loadContactPhotoUrl } from "../lib/avatar";
 import { recordListWork } from "../lib/frames";
+import {
+  classifyMessageCategory,
+  INBOX_CATEGORIES,
+  type ConcreteInboxCategory,
+  type InboxCategory,
+} from "../lib/categories";
 
 export type ListQuickFilter = "all" | "unread" | "flagged" | "attachments";
 
@@ -35,6 +41,7 @@ export type ContextMessageAction =
   | "notJunk"
   | "blockSender"
   | "createRule"
+  | "addToTasks"
   | "muteThread"
   | "copyLink"
   | "delete";
@@ -58,6 +65,11 @@ interface Props {
   readonly onSetFlagColour?: (colourMask: number) => void;
   readonly quickFilter?: ListQuickFilter;
   readonly onQuickFilterChange?: (f: ListQuickFilter) => void;
+  readonly showInboxCategories?: boolean;
+  readonly inboxCategory?: InboxCategory;
+  readonly onInboxCategoryChange?: (c: InboxCategory) => void;
+  readonly categoryOverrides?: Readonly<Record<string, ConcreteInboxCategory>>;
+  readonly onRecategorizeSender?: (addr: string, cat: ConcreteInboxCategory) => void;
   readonly emptyableLabel?: "Trash" | "Junk" | null;
   readonly onEmptyMailbox?: () => void;
   readonly onSaveSearch?: () => void;
@@ -149,16 +161,54 @@ export function MessageList(p: Props) {
 
   const searching = !isEmpty(p.query);
   const qf = p.quickFilter ?? "all";
+  const icat = p.inboxCategory ?? "all";
+
+  const allLoadedMessages: readonly Message[] = (() => {
+    if (!p.window) return p.messages;
+    const out: Message[] = [];
+    for (let i = 0; i < p.window.total; i++) {
+      const m = p.window.at(i);
+      if (m) out.push(m);
+    }
+    return out.length > 0 ? out : p.messages;
+  })();
+
+  const sourcePool =
+    p.window && ((p.showInboxCategories && icat !== "all") || qf !== "all")
+      ? allLoadedMessages
+      : p.messages;
+
+  const catUnreadCounts: Record<InboxCategory, number> = {
+    all: 0,
+    primary: 0,
+    updates: 0,
+    promotions: 0,
+    social: 0,
+  };
+  if (p.showInboxCategories) {
+    for (const m of allLoadedMessages) {
+      if (!m.unread) continue;
+      catUnreadCounts.all += 1;
+      const addr = (m.from.addr ?? "").trim().toLowerCase();
+      const isVip = Boolean(addr && p.contactLookup?.get(addr)?.isVip);
+      catUnreadCounts[classifyMessageCategory(m, isVip, p.categoryOverrides)] += 1;
+    }
+  }
 
   // A child appears only under an expanded parent — but while a search is
   // active it appears on its own merits. Search that silently skips replies
   // inside collapsed threads is search that cannot be trusted.
-  const visible = p.messages.filter((m) => {
+  const visible = sourcePool.filter((m) => {
     if (!matches(m, p.query)) return false;
     if (qf === "unread" && !m.unread) return false;
     if (qf === "flagged" && !m.flagged) return false;
     if (qf === "attachments" && !m.files?.length) return false;
-    return searching || qf !== "all" || m.parent === undefined || p.openThreads.has(m.parent);
+    if (p.showInboxCategories && icat !== "all") {
+      const addr = (m.from.addr ?? "").trim().toLowerCase();
+      const isVip = Boolean(addr && p.contactLookup?.get(addr)?.isVip);
+      if (classifyMessageCategory(m, isVip, p.categoryOverrides) !== icat) return false;
+    }
+    return searching || qf !== "all" || icat !== "all" || m.parent === undefined || p.openThreads.has(m.parent);
   });
 
   const sorted = [...visible].sort(SORTS[p.sort]);
@@ -187,13 +237,18 @@ export function MessageList(p: Props) {
   // ⚠ `!p.grouped` removed with migration 0010 — the store pages threads now,
   // so grouped is a virtualisable view like the flat one. Searching still is
   // not: results are their own ordered set.
-  const virtual = p.window !== undefined && !searching && qf === "all";
+  const virtual =
+    p.window !== undefined &&
+    !searching &&
+    qf === "all" &&
+    (!p.showInboxCategories || icat === "all");
   const scroller = useRef<HTMLDivElement>(null);
   const [confirmEmpty, setConfirmEmpty] = useState(false);
   const [ctxMenu, setCtxMenu] = useState<{
     x: number;
     y: number;
     msgId: number;
+    senderAddr: string;
     unread: boolean;
     flagged: boolean;
     muted: boolean;
@@ -242,6 +297,7 @@ export function MessageList(p: Props) {
       x: e.clientX,
       y: e.clientY,
       msgId: m.id,
+      senderAddr: m.from.addr ?? "",
       unread: Boolean(m.unread),
       flagged: Boolean(m.flagged),
       muted: Boolean(p.mutedThreads?.has(m.parent ?? m.id)),
@@ -280,6 +336,14 @@ export function MessageList(p: Props) {
   if (virtual && items.length > 0) {
     p.window!.ensure(items[0]!.index, items[items.length - 1]!.index);
   }
+  const singleSelectedId = p.selection.size === 1 ? [...p.selection][0] : undefined;
+  useEffect(() => {
+    if (!virtual || singleSelectedId === undefined || !p.window) return;
+    const idx = p.window.indexOfId(singleSelectedId);
+    if (idx >= 0) {
+      rowWindow.scrollToIndex(idx, { align: "auto" });
+    }
+  }, [virtual, singleSelectedId, p.window, rowWindow]);
 
   return (
     <div
@@ -374,6 +438,26 @@ export function MessageList(p: Props) {
               {label}
             </button>
           ))}
+        </div>
+      )}
+      {p.showInboxCategories && p.onInboxCategoryChange && (
+        <div className="list-filter-bar inbox-cat-bar" role="tablist" aria-label="Inbox categories">
+          {INBOX_CATEGORIES.map((c) => {
+            const cnt = catUnreadCounts[c.id];
+            return (
+              <button
+                key={c.id}
+                type="button"
+                role="tab"
+                aria-selected={icat === c.id}
+                className={`list-filter-pill${icat === c.id ? " active" : ""}`}
+                onClick={() => p.onInboxCategoryChange!(c.id)}
+              >
+                {c.label}
+                {cnt > 0 && <span className="inbox-cat-count">{cnt}</span>}
+              </button>
+            );
+          })}
         </div>
       )}
       {p.emptyableLabel && p.onEmptyMailbox && (p.messages.length > 0 || (p.window?.total ?? 0) > 0) && (
@@ -533,21 +617,44 @@ export function MessageList(p: Props) {
         (() => {
           const useDateHeaders = p.sort === "date" && p.showDateGroups !== false;
           let lastGroup = "";
-          return rows.map((m, i) => {
-            const grp = useDateHeaders ? dateGroupLabel(m.ts, now) : "";
-            const showHdr = useDateHeaders && grp !== lastGroup;
-            if (showHdr) lastGroup = grp;
-            return (
-              <div key={m.id}>
-                {showHdr && (
-                  <div className="ml-date-hdr" role="separator" aria-label={grp}>
-                    {grp}
+          return (
+            <>
+              {rows.map((m, i) => {
+                const grp = useDateHeaders ? dateGroupLabel(m.ts, now) : "";
+                const showHdr = useDateHeaders && grp !== lastGroup;
+                if (showHdr) lastGroup = grp;
+                return (
+                  <div key={m.id}>
+                    {showHdr && (
+                      <div className="ml-date-hdr" role="separator" aria-label={grp}>
+                        {grp}
+                      </div>
+                    )}
+                    <Row m={m} index={i} now={now} p={p} onContextMenu={onRowContextMenu} />
+                  </div>
+                );
+              })}
+              {p.window &&
+                p.showInboxCategories &&
+                icat !== "all" &&
+                allLoadedMessages.length < p.window.total && (
+                  <div className="cat-load-more">
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        p.window!.ensure(
+                          allLoadedMessages.length,
+                          Math.min(p.window!.total - 1, allLoadedMessages.length + 199),
+                        );
+                      }}
+                    >
+                      Load more messages ({allLoadedMessages.length} of {p.window.total} scanned)
+                    </button>
                   </div>
                 )}
-                <Row m={m} index={i} now={now} p={p} onContextMenu={onRowContextMenu} />
-              </div>
-            );
-          });
+            </>
+          );
         })()
       )}
       </div>
@@ -711,6 +818,19 @@ export function MessageList(p: Props) {
             role="menuitem"
             className="mi ctx-item"
             onClick={() => {
+              p.onContextAction!("addToTasks");
+              setCtxMenu(null);
+            }}
+          >
+            <span className="mcheck" />
+            <span>Add to Tasks</span>
+            <span className="maccel" />
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="mi ctx-item"
+            onClick={() => {
               p.onContextAction!("muteThread");
               setCtxMenu(null);
             }}
@@ -747,6 +867,37 @@ export function MessageList(p: Props) {
             <span>Delete</span>
             <span className="maccel" />
           </button>
+          {p.showInboxCategories && p.onRecategorizeSender && ctxMenu.senderAddr && (
+            <>
+              <div className="msep" />
+              <div className="ctx-subhead">Move sender to category</div>
+              <div className="ctx-tag-row">
+                {(["primary", "updates", "promotions", "social"] as const).map((cat) => {
+                  const targetMsg = allLoadedMessages.find((x) => x.id === ctxMenu.msgId);
+                  const addr = ctxMenu.senderAddr.trim().toLowerCase();
+                  const isVip = Boolean(addr && p.contactLookup?.get(addr)?.isVip);
+                  const active =
+                    (p.categoryOverrides?.[addr] ??
+                      (targetMsg ? classifyMessageCategory(targetMsg, isVip, p.categoryOverrides) : "primary")) ===
+                    cat;
+                  const label = cat[0]!.toUpperCase() + cat.slice(1);
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      className={`ctx-tag-chip${active ? " active" : ""}`}
+                      onClick={() => {
+                        p.onRecategorizeSender!(ctxMenu.senderAddr, cat);
+                        setCtxMenu(null);
+                      }}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
           {p.mailTags && p.mailTags.length > 0 && p.onToggleTag && (
             <>
               <div className="msep" />
@@ -851,6 +1002,57 @@ export function MessageList(p: Props) {
  * where you are in the list; a database key announces where the row was
  * inserted.
  */
+const HIGHLIGHT_STOP_RE = /[^a-z0-9@._-]+/i;
+
+function extractHighlightTerms(q: Query): string[] {
+  const raw: string[] = [];
+  if (q.text.trim()) {
+    for (const part of q.text.trim().split(/\s+/)) {
+      const cleaned = part.trim().replace(/^["']|["']$/g, "");
+      if (cleaned.length >= 2) raw.push(cleaned);
+    }
+  }
+  for (const tok of q.tokens) {
+    if (
+      tok.field === "from" ||
+      tok.field === "to" ||
+      tok.field === "cc" ||
+      tok.field === "subject" ||
+      tok.field === "body"
+    ) {
+      const cleaned = tok.value.trim().replace(/^["']|["']$/g, "");
+      if (cleaned.length >= 2) raw.push(cleaned);
+    }
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const t of raw) {
+    const k = t.toLowerCase();
+    if (seen.has(k) || !k.replace(HIGHLIGHT_STOP_RE, "")) continue;
+    seen.add(k);
+    out.push(t);
+    if (out.length >= 6) break;
+  }
+  return out;
+}
+
+function renderHighlighted(text: string, terms: readonly string[]): React.ReactNode {
+  if (!text || terms.length === 0) return text;
+  const escaped = terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const re = new RegExp(`(${escaped.join("|")})`, "gi");
+  const parts = text.split(re);
+  if (parts.length <= 1) return text;
+  return parts.map((part, idx) =>
+    idx % 2 === 1 ? (
+      <mark key={idx} className="ml-hl">
+        {part}
+      </mark>
+    ) : (
+      part
+    ),
+  );
+}
+
 function Row(props: {
   m: Message;
   index: number;
@@ -879,6 +1081,7 @@ function Row(props: {
   }, [p.showAvatars, contactId]);
 
   const showAv = Boolean(p.showAvatars);
+  const hlTerms = extractHighlightTerms(p.query);
   const content = (
     <>
       <div className="from">
@@ -889,7 +1092,7 @@ function Row(props: {
             aria-hidden="true"
           />
         )}
-        <span className="from-name">{m.from.name}</span>
+        <span className="from-name">{renderHighlighted(m.from.name, hlTerms)}</span>
         <span className="when">{formatListDate(m.ts, now)}</span>
       </div>
       {p.onRowAction && (
@@ -962,7 +1165,7 @@ function Row(props: {
         </div>
       )}
       <div className="subject">
-        <span className="txt">{m.subject}</span>
+        <span className="txt">{renderHighlighted(m.subject, hlTerms)}</span>
         {/* 03 §5's count chevron. ⚠ Shown only when the STORE collapsed this
             row — `threadCount` is absent on a flat row, and `> 1` because a
             thread of one is not a conversation and a badge saying "1" on every
@@ -1017,7 +1220,7 @@ function Row(props: {
         ) : null}
       </div>
       <div className="prev">
-        <span className="txt">{m.preview}</span>
+        <span className="txt">{renderHighlighted(m.preview, hlTerms)}</span>
         {(() => {
           const hex = flagColourHex(m.flagColours, m.flagged);
           return hex ? (
