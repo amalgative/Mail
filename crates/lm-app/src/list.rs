@@ -40,6 +40,8 @@ pub enum Sort {
     DateReceived,
     /// By display name under the user's collation.
     Sender,
+    /// Alphabetically by subject, newest first on ties.
+    Subject,
 }
 
 /// One row of the list.
@@ -217,6 +219,13 @@ fn order_by(conn: &rusqlite::Connection, sort: Sort) -> (String, Option<String>)
         // pages.
         return (
             "mm.date_received DESC, mm.message_id DESC".to_string(),
+            None,
+        );
+    }
+    if sort == Sort::Subject {
+        return (
+            "LOWER(COALESCE(m.subject, '')) ASC, mm.date_received DESC, mm.message_id DESC"
+                .to_string(),
             None,
         );
     }
@@ -549,6 +558,7 @@ pub fn unified_page(
     let order = match sort {
         Sort::DateReceived => "m.date_received DESC, m.id DESC",
         Sort::Sender => "LOWER(COALESCE(m.sender_display, '')), m.date_received DESC, m.id DESC",
+        Sort::Subject => "LOWER(COALESCE(m.subject, '')) ASC, m.date_received DESC, m.id DESC",
     };
 
     let count_sql = format!("SELECT count(*) FROM messages m WHERE {where_clause}");
@@ -603,7 +613,15 @@ pub fn page(
     let limit = limit.clamp(1, 500);
     let offset = offset.max(0);
 
-    let (clause, slot) = order_by(conn, sort);
+    let (clause, slot) = if sort == Sort::Subject {
+        (
+            "LOWER(COALESCE(m.subject, '')) ASC, mm.date_received DESC, mm.message_id DESC"
+                .to_string(),
+            None,
+        )
+    } else {
+        order_by(conn, sort)
+    };
     let hide_snoozed = has_active_snoozes(conn) && is_inbox_mailbox(conn, mailbox_id);
     let snooze_filter = if hide_snoozed {
         " AND NOT EXISTS (SELECT 1 FROM message_snoozes sn WHERE sn.message_id = mm.message_id AND sn.until_utc > strftime('%s','now'))"
@@ -737,7 +755,15 @@ pub fn thread_page(
     let limit = limit.clamp(1, 500);
     let offset = offset.max(0);
 
-    let (clause, slot) = order_by(conn, sort);
+    let (clause, slot) = if sort == Sort::Subject {
+        (
+            "LOWER(COALESCE(mm.subject, '')) ASC, mm.date_received DESC, mm.message_id DESC"
+                .to_string(),
+            None,
+        )
+    } else {
+        order_by(conn, sort)
+    };
     let hide_snoozed = has_active_snoozes(conn) && is_inbox_mailbox(conn, mailbox_id);
     let snooze_filter = if hide_snoozed {
         " AND NOT EXISTS (SELECT 1 FROM message_snoozes sn WHERE sn.message_id = t.last_message AND sn.until_utc > strftime('%s','now'))"
@@ -919,6 +945,21 @@ mod tests {
         let archive = page(c, 2, Sort::DateReceived, 0, 50).unwrap();
         assert_eq!(archive.total, 1);
         assert_eq!(archive.rows[0].subject.as_deref(), Some("archive one"));
+    }
+
+    #[test]
+    fn subject_sort_orders_alphabetically_in_page_and_unified() {
+        let (_d, s) = store();
+        let c = s.conn();
+        add(c, 1, "Alice", "Zebra", 300);
+        add(c, 1, "Bob", "alpha", 200);
+        add(c, 1, "Carol", "Middle", 100);
+        let p = page(c, 1, Sort::Subject, 0, 10).unwrap();
+        let got: Vec<_> = p.rows.iter().filter_map(|r| r.subject.as_deref()).collect();
+        assert_eq!(got, vec!["alpha", "Middle", "Zebra"]);
+        let u = unified_page(c, "all_inboxes", Sort::Subject, 0, 10).unwrap();
+        let ugot: Vec<_> = u.rows.iter().filter_map(|r| r.subject.as_deref()).collect();
+        assert_eq!(ugot, vec!["alpha", "Middle", "Zebra"]);
     }
 
     #[test]

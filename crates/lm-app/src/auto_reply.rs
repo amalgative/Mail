@@ -298,7 +298,7 @@ fn build_gmail_http() -> Result<HttpClient, String> {
     HttpClient::new(policy, Duration::from_secs(30)).map_err(|e| e.to_string())
 }
 
-fn load_google_access_token(
+pub(crate) fn load_google_access_token(
     writer: &lm_store::Writer,
     account_id: i64,
     now_utc: i64,

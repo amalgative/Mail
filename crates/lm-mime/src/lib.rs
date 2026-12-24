@@ -648,8 +648,13 @@ pub fn decode_words(value: &[u8]) -> (String, Quirks) {
         out.push_str(&flush(&mut pending, &pending_charset, &mut quirks));
         if literal.iter().any(|b| *b >= 0x80) {
             quirks.set(Quirks::EIGHT_BIT_HEADER);
+            match std::str::from_utf8(literal) {
+                Ok(s) => out.push_str(s),
+                Err(_) => out.push_str(&windows1252(literal)),
+            }
+        } else {
+            out.push_str(&windows1252(literal));
         }
-        out.push_str(&windows1252(literal));
         last_was_word = false;
     }
     out.push_str(&flush(&mut pending, &pending_charset, &mut quirks));
@@ -719,7 +724,10 @@ fn decode_charset(bytes: &[u8], charset: &str, quirks: &mut Quirks) -> String {
     let c = charset.trim();
     if c.is_empty() {
         quirks.set(Quirks::UNKNOWN_CHARSET);
-        return windows1252(bytes);
+        return match std::str::from_utf8(bytes) {
+            Ok(s) => s.to_owned(),
+            Err(_) => windows1252(bytes),
+        };
     }
     // ⚠ CHANGED 2026-08-18, and 12 §3.2's rule applies: this alters an expected
     // parse. Until `encoding_rs` was taken for bodies, a label this crate did
@@ -741,7 +749,10 @@ fn decode_charset(bytes: &[u8], charset: &str, quirks: &mut Quirks) -> String {
         }
         None => {
             quirks.set(Quirks::UNKNOWN_CHARSET);
-            windows1252(bytes)
+            match std::str::from_utf8(bytes) {
+                Ok(s) => s.to_owned(),
+                Err(_) => windows1252(bytes),
+            }
         }
     }
 }
@@ -2498,6 +2509,21 @@ mod tests {
             decoded, "café",
             "the byte was dropped instead of read as 1252"
         );
+    }
+
+    #[test]
+    fn raw_utf8_bytes_in_header_decode_without_mojibake() {
+        let mut m = b"Subject: You".to_vec();
+        m.extend_from_slice(&[0xE2, 0x80, 0x99]); // ’
+        m.extend_from_slice(b"ll ");
+        m.extend_from_slice(&[0xE2, 0x80, 0x94]); // —
+        m.extend_from_slice(b" ");
+        m.extend_from_slice(&[0xF0, 0x9F, 0x92, 0x85]); // 💅
+        m.extend_from_slice(b"\r\n\r\n");
+        let h = parse(&m);
+        assert!(h.quirks.has(Quirks::EIGHT_BIT_HEADER), "{}", h.quirks);
+        let (decoded, _) = decode_words(&h.get("subject").unwrap().value);
+        assert_eq!(decoded, "You\u{2019}ll \u{2014} \u{1f485}");
     }
 
     // --- limits ------------------------------------------------------------

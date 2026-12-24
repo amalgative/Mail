@@ -27,6 +27,8 @@ import {
   amalgativeOffloadAttachment,
   composeAndQueue,
   getOAuthProviderConfig,
+  listIdentities,
+  loadBody,
   loadCryptoStatus,
   pickLocalPath,
   sendMicrosoftGraphMail,
@@ -34,6 +36,7 @@ import {
   suggestRecipients,
   type AmalgativeConfigDto,
   type CryptoKeyInfo,
+  type IdentityDto,
 } from "../lib/store";
 import type { AccountStatus } from "../ipc/AccountStatus";
 import type { ComposeSeed } from "../ipc/ComposeSeed";
@@ -551,6 +554,7 @@ export function Compose() {
   const [offloadNote, setOffloadNote] = useState("");
   const [requestReadReceipt, setRequestReadReceipt] = useState(false);
   const [selectedIdentityKey, setSelectedIdentityKey] = useState<string>("");
+  const [dbIdentities, setDbIdentities] = useState<readonly IdentityDto[]>([]);
   const [spellcheckOn, setSpellcheckOn] = useState<boolean>(() => getSpellcheckPref());
   const [markdownMode, setMarkdownMode] = useState(false);
   const [mdText, setMdText] = useState("");
@@ -580,6 +584,7 @@ export function Compose() {
     void getOAuthProviderConfig().then((cfg) => {
       if (cfg?.microsoftGraphEnabled) setGraphEnabled(true);
     });
+    void listIdentities().then((list) => setDbIdentities(list));
   }, []);
 
   const insertOffloadCard = (res: {
@@ -905,6 +910,23 @@ export function Compose() {
     setSubject(seed.subject);
     setInReplyTo(seed.inReplyTo);
     setReferences(seed.references);
+    if (mode === "reply" || mode === "reply_all") {
+      void Promise.all([loadBody(messageId, false), listIdentities()]).then(([origBody, ids]) => {
+        if (!origBody || ids.length === 0) return;
+        const addrText = [origBody.toAddrs, origBody.ccAddrs].filter(Boolean).join(" ");
+        const matches = addrText.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) ?? [];
+        const targetEmails = new Set(matches.map((m) => m.toLowerCase()));
+        const match = ids.find((row) => targetEmails.has(row.email.trim().toLowerCase()));
+        if (match) {
+          setSelectedIdentityKey(`db:${match.id}`);
+          setSelectedAccountId(String(match.accountId));
+          if (match.replyTo) {
+            setReplyTo(match.replyTo);
+            setShowReplyTo(true);
+          }
+        }
+      });
+    }
     let initialBody = seed.body;
     try {
       const quickPrefix = localStorage.getItem("lm-mail:compose-quick-prefix");
@@ -1324,7 +1346,15 @@ export function Compose() {
           fromHeader: al.name ? `${al.name} <${al.email}>` : al.email,
           fromEmail: al.email,
         }));
-        return [primary, ...aliases];
+        const dbRows = dbIdentities
+          .filter((r) => String(r.accountId) === key)
+          .map((r) => ({
+            key: `db:${r.id}`,
+            acct: a,
+            fromHeader: r.displayName ? `${r.displayName} <${r.email}>` : r.email,
+            fromEmail: r.email,
+          }));
+        return [primary, ...dbRows, ...aliases];
       });
       const chosenIdentity =
         identityOptions.find((x) => x.key === selectedIdentityKey) ??
@@ -2341,15 +2371,29 @@ export function Compose() {
                   accountId: key,
                   label: `${a.displayName} <${a.email}>`,
                   sigId: "",
+                  replyTo: "",
+                  sigText: "",
                 },
               ];
+              const dbRows = dbIdentities
+                .filter((r) => String(r.accountId) === key)
+                .map((r) => ({
+                  key: `db:${r.id}`,
+                  accountId: key,
+                  label: `${r.displayName || a.displayName} <${r.email}>`,
+                  sigId: "",
+                  replyTo: r.replyTo ?? "",
+                  sigText: r.signatureText ?? "",
+                }));
               const aliases = getAccountAliases(key).map((al) => ({
                 key: `alias:${key}:${al.id}`,
                 accountId: key,
                 label: `${al.name || a.displayName} <${al.email}>`,
                 sigId: al.signatureId ?? "",
+                replyTo: "",
+                sigText: "",
               }));
-              return [...base, ...aliases];
+              return [...base, ...dbRows, ...aliases];
             });
             if (options.length > 1) {
               const curVal =
@@ -2370,11 +2414,19 @@ export function Compose() {
                     const picked = options.find((o) => o.key === nextKey);
                     if (picked) {
                       setSelectedAccountId(picked.accountId);
-                      const sigs = getNamedSignatures(picked.accountId);
-                      const match = picked.sigId
-                        ? sigs.find((s) => s.id === picked.sigId)
-                        : sigs.find((s) => s.isDefault);
-                      applySignatureChoice(match ? match.id : "");
+                      if (picked.replyTo) {
+                        setReplyTo(picked.replyTo);
+                        setShowReplyTo(true);
+                      }
+                      if (picked.sigText && bodyRef.current && !bodyRef.current.innerText.includes(picked.sigText)) {
+                        bodyRef.current.innerText = `${bodyRef.current.innerText.trimEnd()}\n\n${picked.sigText}`;
+                      } else {
+                        const sigs = getNamedSignatures(picked.accountId);
+                        const match = picked.sigId
+                          ? sigs.find((s) => s.id === picked.sigId)
+                          : sigs.find((s) => s.isDefault);
+                        applySignatureChoice(match ? match.id : "");
+                      }
                     }
                   }}
                 >

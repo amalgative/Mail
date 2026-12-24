@@ -995,6 +995,18 @@ impl<R: Read, W: Write> Session<R, W> {
     }
 
     /// UIDs above what we have seen — 04 §2.3's incremental step 1.
+    /// Run a caller-supplied RFC 3501 `UID SEARCH` criteria expression.
+    /// Rejects CR/LF to prevent command injection.
+    pub fn search_criteria(&mut self, criteria: &str) -> Result<Vec<u32>> {
+        let trimmed = criteria.trim();
+        if trimmed.is_empty() || trimmed.contains(['\r', '\n']) {
+            return Err(Error::Malformed(
+                "search criteria must be single-line and non-empty",
+            ));
+        }
+        self.search_uids(trimmed, None)
+    }
+
     pub fn new_uids(&mut self, since_uidnext: u32) -> Result<Vec<u32>> {
         let mut out: Vec<u32> = self
             .search_uids(

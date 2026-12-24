@@ -55,6 +55,7 @@ mod crypto;
 mod dav_sync;
 mod diagnostics;
 mod follow_up;
+mod google_sync;
 mod imap_ops;
 mod importer;
 mod junk;
@@ -4199,10 +4200,10 @@ async fn save_event(
     let now = unix_now();
     let writer = state.writer.clone();
     let is_edit = input.id.is_some();
-    let (id, graph_patch): (
-        i64,
-        Option<(i64, String, ms_graph::GraphCreateEventRequest)>,
-    ) = writer
+    type GraphEventPatch = (i64, String, ms_graph::GraphCreateEventRequest);
+    type GoogleEventPatchTarget = (i64, String, String, google_sync::GoogleEventPatch);
+    let (id, graph_patch, google_patch): (i64, Option<GraphEventPatch>, Option<GoogleEventPatchTarget>) =
+        writer
         .write(move |conn| {
             let id = match calendar::save_event(conn, input, now) {
                 Ok(id) => id,
@@ -4210,10 +4211,14 @@ async fn save_event(
             };
             let _ = dav_sync::push_event_writeback(conn, id);
             let mut gp = None;
+            let mut gcp = None;
             if is_edit {
                 struct GraphEventMeta {
                     acct_id: Option<i64>,
                     uid: String,
+                    cal_kind: String,
+                    cal_url: Option<String>,
+                    href: Option<String>,
                     summary: String,
                     description: String,
                     location: String,
@@ -4223,7 +4228,7 @@ async fn save_event(
                 }
                 let row = conn
                     .query_row(
-                        "SELECT c.account_id, e.uid, e.summary, COALESCE(e.description, ''),
+                        "SELECT c.account_id, e.uid, c.kind, c.url, e.href, e.summary, COALESCE(e.description, ''),
                                 COALESCE(e.location, ''), e.dtstart_utc, e.dtend_utc, e.is_all_day
                          FROM events e
                          JOIN calendars c ON c.id = e.calendar_id
@@ -4233,12 +4238,15 @@ async fn save_event(
                             Ok(GraphEventMeta {
                                 acct_id: r.get(0)?,
                                 uid: r.get(1)?,
-                                summary: r.get(2)?,
-                                description: r.get(3)?,
-                                location: r.get(4)?,
-                                dtstart: r.get(5)?,
-                                dtend: r.get(6)?,
-                                all_day: r.get::<_, i64>(7)? != 0,
+                                cal_kind: r.get(2)?,
+                                cal_url: r.get(3)?,
+                                href: r.get(4)?,
+                                summary: r.get(5)?,
+                                description: r.get(6)?,
+                                location: r.get(7)?,
+                                dtstart: r.get(8)?,
+                                dtend: r.get(9)?,
+                                all_day: r.get::<_, i64>(10)? != 0,
                             })
                         },
                     )
@@ -4251,6 +4259,26 @@ async fn save_event(
                                 gid.to_owned(),
                                 ms_graph::GraphCreateEventRequest {
                                     account_id: aid,
+                                    summary: m.summary.clone(),
+                                    description: m.description.clone(),
+                                    location: m.location.clone(),
+                                    dtstart_utc: m.dtstart,
+                                    dtend_utc: m.dtend,
+                                    is_all_day: m.all_day,
+                                },
+                            ));
+                        }
+                    } else if m.cal_kind == "google" {
+                        if let (Some(aid), Some(curl), Some(gid)) = (
+                            m.acct_id,
+                            m.cal_url.filter(|s| !s.is_empty()),
+                            m.href.or_else(|| m.uid.strip_prefix("gcal:").map(ToOwned::to_owned)),
+                        ) {
+                            gcp = Some((
+                                aid,
+                                curl,
+                                gid,
+                                google_sync::GoogleEventPatch {
                                     summary: m.summary,
                                     description: m.description,
                                     location: m.location,
@@ -4263,14 +4291,23 @@ async fn save_event(
                     }
                 }
             }
-            Ok(Ok((id, gp)))
+            Ok(Ok((id, gp, gcp)))
         })
         .await
         .map_err(|e| e.to_string())??;
     if let Some((aid, gid, req)) = graph_patch {
         let patch_now = unix_now();
+        let w = writer.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            let _ = ms_graph::update_graph_event_blocking(&writer, aid, &gid, &req, patch_now);
+            let _ = ms_graph::update_graph_event_blocking(&w, aid, &gid, &req, patch_now);
+        });
+    }
+    if let Some((aid, curl, gid, patch)) = google_patch {
+        let patch_now = unix_now();
+        tauri::async_runtime::spawn_blocking(move || {
+            let _ = google_sync::update_google_event_blocking(
+                &writer, aid, &curl, &gid, &patch, patch_now,
+            );
         });
     }
     Ok(id)
@@ -4279,58 +4316,85 @@ async fn save_event(
 #[tauri::command]
 async fn delete_event(state: tauri::State<'_, StoreHandles>, event_id: i64) -> Result<(), String> {
     let writer = state.writer.clone();
-    let graph_target: Option<(i64, String)> = writer
-        .write(move |conn| {
-            struct EventDeleteMeta {
-                cal_id: i64,
-                href: Option<String>,
-                etag: Option<String>,
-                acct_id: Option<i64>,
-                uid: String,
-            }
-            let meta = conn
-                .query_row(
-                    "SELECT e.calendar_id, e.href, e.etag, c.account_id, e.uid
-                     FROM events e
-                     JOIN calendars c ON c.id = e.calendar_id
-                     WHERE e.id = ?1",
-                    [event_id],
-                    |r| {
-                        Ok(EventDeleteMeta {
-                            cal_id: r.get(0)?,
-                            href: r.get(1)?,
-                            etag: r.get(2)?,
-                            acct_id: r.get(3)?,
-                            uid: r.get(4)?,
-                        })
-                    },
-                )
-                .ok();
-            if let Err(e) = calendar::delete_event(conn, event_id) {
-                return Ok(Err(e));
-            }
-            let mut graph_del = None;
-            if let Some(m) = meta {
-                let _ = dav_sync::delete_event_writeback(
-                    conn,
-                    m.cal_id,
-                    m.href.as_deref(),
-                    m.etag.as_deref(),
-                );
-                if let (Some(acct_id), Some(gid)) = (m.acct_id, m.uid.strip_prefix("msgraph:")) {
-                    if !gid.is_empty() {
-                        graph_del = Some((acct_id, gid.to_owned()));
+    type GraphDeleteTarget = (i64, String);
+    type GoogleDeleteTarget = (i64, String, String);
+    let (graph_target, google_target): (Option<GraphDeleteTarget>, Option<GoogleDeleteTarget>) =
+        writer
+            .write(move |conn| {
+                struct EventDeleteMeta {
+                    cal_id: i64,
+                    href: Option<String>,
+                    etag: Option<String>,
+                    acct_id: Option<i64>,
+                    uid: String,
+                    cal_kind: String,
+                    cal_url: Option<String>,
+                }
+                let meta = conn
+                    .query_row(
+                        "SELECT e.calendar_id, e.href, e.etag, c.account_id, e.uid, c.kind, c.url
+                         FROM events e
+                         JOIN calendars c ON c.id = e.calendar_id
+                         WHERE e.id = ?1",
+                        [event_id],
+                        |r| {
+                            Ok(EventDeleteMeta {
+                                cal_id: r.get(0)?,
+                                href: r.get(1)?,
+                                etag: r.get(2)?,
+                                acct_id: r.get(3)?,
+                                uid: r.get(4)?,
+                                cal_kind: r.get(5)?,
+                                cal_url: r.get(6)?,
+                            })
+                        },
+                    )
+                    .ok();
+                if let Err(e) = calendar::delete_event(conn, event_id) {
+                    return Ok(Err(e));
+                }
+                let mut graph_del = None;
+                let mut google_del = None;
+                if let Some(m) = meta {
+                    let _ = dav_sync::delete_event_writeback(
+                        conn,
+                        m.cal_id,
+                        m.href.as_deref(),
+                        m.etag.as_deref(),
+                    );
+                    if let (Some(acct_id), Some(gid)) = (m.acct_id, m.uid.strip_prefix("msgraph:"))
+                    {
+                        if !gid.is_empty() {
+                            graph_del = Some((acct_id, gid.to_owned()));
+                        }
+                    } else if m.cal_kind == "google" {
+                        if let (Some(acct_id), Some(curl), Some(gid)) = (
+                            m.acct_id,
+                            m.cal_url.filter(|s| !s.is_empty()),
+                            m.href
+                                .or_else(|| m.uid.strip_prefix("gcal:").map(ToOwned::to_owned)),
+                        ) {
+                            google_del = Some((acct_id, curl, gid));
+                        }
                     }
                 }
-            }
-            Ok(Ok(graph_del))
-        })
-        .await
-        .map_err(|e| e.to_string())??;
+                Ok(Ok((graph_del, google_del)))
+            })
+            .await
+            .map_err(|e| e.to_string())??;
     if let Some((account_id, gid)) = graph_target {
         let now = unix_now();
+        let w = writer.clone();
         let _ = tauri::async_runtime::spawn_blocking(move || {
-            let _ = ms_graph::delete_graph_event_blocking(&writer, account_id, &gid, now);
+            let _ = ms_graph::delete_graph_event_blocking(&w, account_id, &gid, now);
+        })
+        .await;
+    }
+    if let Some((account_id, curl, gid)) = google_target {
+        let now = unix_now();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            let _ =
+                google_sync::delete_google_event_blocking(&writer, account_id, &curl, &gid, now);
         })
         .await;
     }
@@ -4635,6 +4699,74 @@ async fn clear_client_auto_reply_log(
 }
 
 #[tauri::command]
+async fn sync_google_account(
+    state: tauri::State<'_, StoreHandles>,
+    account_id: i64,
+) -> Result<google_sync::GoogleSyncResultDto, String> {
+    let writer = state.writer.clone();
+    let now = unix_now();
+    tokio::task::spawn_blocking(move || {
+        google_sync::sync_google_account_blocking(&writer, account_id, now)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn list_identities(
+    state: tauri::State<'_, StoreHandles>,
+    account_id: Option<i64>,
+) -> Result<Vec<compose::IdentityDto>, String> {
+    state
+        .writer
+        .write(move |conn| Ok(compose::list_identities(conn, account_id)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn save_identity(
+    state: tauri::State<'_, StoreHandles>,
+    input: compose::IdentityInput,
+) -> Result<compose::IdentityDto, String> {
+    state
+        .writer
+        .write(move |conn| Ok(compose::save_identity(conn, &input)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn delete_identity(state: tauri::State<'_, StoreHandles>, id: i64) -> Result<bool, String> {
+    state
+        .writer
+        .write(move |conn| Ok(compose::delete_identity(conn, id)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn search_imap_server(
+    state: tauri::State<'_, StoreHandles>,
+    account_id: i64,
+    mailbox_id: i64,
+    query: String,
+    limit: Option<usize>,
+) -> Result<search::RemoteSearchResultDto, String> {
+    let writer = state.writer.clone();
+    let blobs = state.blobs.clone();
+    let now = unix_now();
+    let lim = limit.unwrap_or(25);
+    tokio::task::spawn_blocking(move || {
+        search::search_imap_server_blocking(
+            &writer, &blobs, account_id, mailbox_id, &query, lim, now,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn set_window_title(window: tauri::WebviewWindow, title: String) -> Result<(), String> {
     window.set_title(&title).map_err(|e| e.to_string())
 }
@@ -4665,7 +4797,16 @@ async fn save_contact(
         emails: input.emails.clone(),
         phones: input.phones.clone(),
     };
-    let (info, graph_meta) = state
+    let google_req = google_sync::GoogleContactPatch {
+        display_name: input.display_name.clone(),
+        given_name: input.given_name.clone(),
+        family_name: input.family_name.clone(),
+        organization: input.organization.clone(),
+        title: input.title.clone(),
+        emails: input.emails.clone(),
+        phones: input.phones.clone(),
+    };
+    let (info, graph_meta, google_meta) = state
         .writer
         .write(move |conn| {
             let info = match contacts::save_contact(conn, input) {
@@ -4674,7 +4815,24 @@ async fn save_contact(
             };
             let _ = dav_sync::push_contact_writeback(conn, info.id);
             let graph_meta = ms_graph::graph_contact_meta(conn, info.id);
-            Ok(Ok((info, graph_meta)))
+            let google_meta: Option<(i64, String, String)> = conn
+                .query_row(
+                    "SELECT ab.account_id, c.uid, COALESCE(c.etag, '')
+                       FROM contacts c
+                       JOIN address_books ab ON ab.id = c.address_book_id
+                      WHERE c.id = ?1 AND ab.url LIKE 'https://people.googleapis.com/%'",
+                    [info.id],
+                    |r| {
+                        Ok((
+                            r.get::<_, Option<i64>>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                        ))
+                    },
+                )
+                .ok()
+                .and_then(|(a, u, e)| a.map(|aid| (aid, u, e)));
+            Ok(Ok((info, graph_meta, google_meta)))
         })
         .await
         .map_err(|e| e.to_string())??;
@@ -4686,6 +4844,20 @@ async fn save_contact(
                 ms_graph::update_graph_contact_blocking(&writer, acct_id, &gid, &graph_req, now);
         });
     }
+    if let Some((acct_id, res_name, etag)) = google_meta {
+        let writer = state.writer.clone();
+        let now = unix_now();
+        tokio::task::spawn_blocking(move || {
+            let _ = google_sync::update_google_contact_blocking(
+                &writer,
+                acct_id,
+                &res_name,
+                &etag,
+                &google_req,
+                now,
+            );
+        });
+    }
     Ok(info)
 }
 
@@ -4694,7 +4866,7 @@ async fn delete_contact(
     state: tauri::State<'_, StoreHandles>,
     contact_id: i64,
 ) -> Result<(), String> {
-    let graph_meta = state
+    let (graph_meta, google_meta) = state
         .writer
         .write(move |conn| {
             let meta: Option<(i64, Option<String>, Option<String>)> = conn
@@ -4705,6 +4877,17 @@ async fn delete_contact(
                 )
                 .ok();
             let graph_meta = ms_graph::graph_contact_meta(conn, contact_id);
+            let google_meta: Option<(i64, String)> = conn
+                .query_row(
+                    "SELECT ab.account_id, c.uid
+                       FROM contacts c
+                       JOIN address_books ab ON ab.id = c.address_book_id
+                      WHERE c.id = ?1 AND ab.url LIKE 'https://people.googleapis.com/%'",
+                    [contact_id],
+                    |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, String>(1)?)),
+                )
+                .ok()
+                .and_then(|(a, u)| a.map(|aid| (aid, u)));
             if let Err(e) = contacts::delete_contact(conn, contact_id) {
                 return Ok(Err(e));
             }
@@ -4716,7 +4899,7 @@ async fn delete_contact(
                     etag.as_deref(),
                 );
             }
-            Ok(Ok(graph_meta))
+            Ok(Ok((graph_meta, google_meta)))
         })
         .await
         .map_err(|e| e.to_string())??;
@@ -4725,6 +4908,13 @@ async fn delete_contact(
         let now = unix_now();
         tokio::task::spawn_blocking(move || {
             let _ = ms_graph::delete_graph_contact_blocking(&writer, acct_id, &gid, now);
+        });
+    }
+    if let Some((acct_id, res_name)) = google_meta {
+        let writer = state.writer.clone();
+        let now = unix_now();
+        tokio::task::spawn_blocking(move || {
+            let _ = google_sync::delete_google_contact_blocking(&writer, acct_id, &res_name, now);
         });
     }
     Ok(())
@@ -7526,6 +7716,11 @@ fn main() {
             get_client_auto_reply,
             set_client_auto_reply,
             clear_client_auto_reply_log,
+            sync_google_account,
+            list_identities,
+            save_identity,
+            delete_identity,
+            search_imap_server,
             set_window_title,
             get_storage_breakdown,
             compact_storage_db,

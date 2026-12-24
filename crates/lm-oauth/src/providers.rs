@@ -68,6 +68,8 @@ impl Kind {
                 ];
                 if include_graph_scopes {
                     scopes.push("https://www.googleapis.com/auth/gmail.settings.basic".into());
+                    scopes.push("https://www.googleapis.com/auth/calendar".into());
+                    scopes.push("https://www.googleapis.com/auth/contacts".into());
                 }
                 Provider {
                     authorize_url: "https://accounts.google.com/o/oauth2/v2/auth".into(),
@@ -247,6 +249,14 @@ mod tests {
             .scopes
             .iter()
             .any(|s| s == "https://www.googleapis.com/auth/gmail.settings.basic"));
+        assert!(g_settings
+            .scopes
+            .iter()
+            .any(|s| s == "https://www.googleapis.com/auth/calendar"));
+        assert!(g_settings
+            .scopes
+            .iter()
+            .any(|s| s == "https://www.googleapis.com/auth/contacts"));
         let g_blank = Kind::Google.provider_with_options("gid", Some("   ".into()), None, false);
         assert_eq!(g_blank.client_secret, None);
 

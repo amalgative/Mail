@@ -14,7 +14,17 @@ interface Props {
   readonly idPrefix?: string;
 }
 
-type ProviderPreset = "auto" | "google" | "microsoft" | "icloud" | "custom";
+type ProviderPreset =
+  | "auto"
+  | "google"
+  | "microsoft"
+  | "icloud"
+  | "fastmail"
+  | "dreamhost"
+  | "migadu"
+  | "zoho"
+  | "proton"
+  | "custom";
 type GoogleAuthMode = "app-password" | "oauth";
 
 const defaultPort = (sec: string) => (sec === "start_tls" ? "143" : "993");
@@ -58,6 +68,51 @@ const PRESET_HOSTS: Record<
     smtpPort: "587",
     smtpSecurity: "start_tls",
     label: "iCloud",
+  },
+  fastmail: {
+    imapHost: "imap.fastmail.com",
+    imapPort: "993",
+    security: "implicit_tls",
+    smtpHost: "smtp.fastmail.com",
+    smtpPort: "465",
+    smtpSecurity: "implicit_tls",
+    label: "Fastmail",
+  },
+  dreamhost: {
+    imapHost: "imap.dreamhost.com",
+    imapPort: "993",
+    security: "implicit_tls",
+    smtpHost: "smtp.dreamhost.com",
+    smtpPort: "465",
+    smtpSecurity: "implicit_tls",
+    label: "DreamHost Mail",
+  },
+  migadu: {
+    imapHost: "imap.migadu.com",
+    imapPort: "993",
+    security: "implicit_tls",
+    smtpHost: "smtp.migadu.com",
+    smtpPort: "465",
+    smtpSecurity: "implicit_tls",
+    label: "Migadu",
+  },
+  zoho: {
+    imapHost: "imap.zoho.com",
+    imapPort: "993",
+    security: "implicit_tls",
+    smtpHost: "smtp.zoho.com",
+    smtpPort: "465",
+    smtpSecurity: "implicit_tls",
+    label: "Zoho Mail",
+  },
+  proton: {
+    imapHost: "127.0.0.1",
+    imapPort: "1143",
+    security: "start_tls",
+    smtpHost: "127.0.0.1",
+    smtpPort: "1025",
+    smtpSecurity: "start_tls",
+    label: "Proton Mail Bridge",
   },
 };
 
@@ -267,48 +322,27 @@ export function AddAccount({ onAdded, idPrefix = "ob" }: Props) {
   };
 
   const effectiveHost = () => {
-    if (preset === "google") return PRESET_HOSTS.google.imapHost;
-    if (preset === "microsoft") return PRESET_HOSTS.microsoft.imapHost;
-    if (preset === "icloud") return PRESET_HOSTS.icloud.imapHost;
+    if (preset !== "auto" && preset !== "custom") return PRESET_HOSTS[preset].imapHost;
     return manual ? host : (suggestion?.host ?? host);
   };
 
   const effectivePort = () => {
-    if (preset === "google") return 993;
-    if (preset === "microsoft") return 993;
-    if (preset === "icloud") return 993;
+    if (preset !== "auto" && preset !== "custom") return Number(PRESET_HOSTS[preset].imapPort);
     return Number(manual ? port : (suggestion?.port ?? port));
   };
 
   const effectiveSecurity = () => {
-    if (preset === "google" || preset === "microsoft" || preset === "icloud") {
-      return "implicit_tls";
-    }
+    if (preset !== "auto" && preset !== "custom") return PRESET_HOSTS[preset].security;
     return manual ? security : (suggestion?.security ?? security);
   };
 
   const effectiveSmtp = () => {
-    if (preset === "google") {
+    if (preset !== "auto" && preset !== "custom") {
+      const p = PRESET_HOSTS[preset];
       return {
-        smtpHost: PRESET_HOSTS.google.smtpHost,
-        smtpPort: 465,
-        smtpSecurity: "implicit_tls",
-        smtpUsername: email,
-      };
-    }
-    if (preset === "microsoft") {
-      return {
-        smtpHost: PRESET_HOSTS.microsoft.smtpHost,
-        smtpPort: 587,
-        smtpSecurity: "start_tls",
-        smtpUsername: email,
-      };
-    }
-    if (preset === "icloud") {
-      return {
-        smtpHost: PRESET_HOSTS.icloud.smtpHost,
-        smtpPort: 587,
-        smtpSecurity: "start_tls",
+        smtpHost: p.smtpHost,
+        smtpPort: Number(p.smtpPort),
+        smtpSecurity: p.smtpSecurity,
         smtpUsername: email,
       };
     }
@@ -402,6 +436,11 @@ export function AddAccount({ onAdded, idPrefix = "ob" }: Props) {
             { id: "google", label: "Gmail / Workspace" },
             { id: "microsoft", label: "Exchange / M365" },
             { id: "icloud", label: "iCloud" },
+            { id: "fastmail", label: "Fastmail" },
+            { id: "dreamhost", label: "DreamHost" },
+            { id: "migadu", label: "Migadu" },
+            { id: "zoho", label: "Zoho" },
+            { id: "proton", label: "Proton Bridge" },
             { id: "custom", label: "Custom IMAP" },
           ] as const
         ).map((p) => (
@@ -454,13 +493,9 @@ export function AddAccount({ onAdded, idPrefix = "ob" }: Props) {
 
       {!manual && (suggestion || preset !== "auto") && (
         <p className="onboarding-note" data-method={preset === "auto" ? suggestion?.method : "preset"}>
-          {preset === "google"
-            ? "Gmail / Google Workspace — IMAP imap.gmail.com:993 (TLS), SMTP smtp.gmail.com:465 (TLS)."
-            : preset === "microsoft"
-              ? "Exchange Online / Microsoft 365 — IMAP outlook.office365.com:993 (TLS), SMTP smtp.office365.com:587 (STARTTLS). Works with custom corporate domains."
-              : preset === "icloud"
-                ? "iCloud — IMAP imap.mail.me.com:993 (TLS), SMTP smtp.mail.me.com:587 (STARTTLS)."
-                : suggestion?.method === "provider"
+          {preset !== "auto" && preset !== "custom"
+            ? `${PRESET_HOSTS[preset].label} — IMAP ${PRESET_HOSTS[preset].imapHost}:${PRESET_HOSTS[preset].imapPort} (${PRESET_HOSTS[preset].security === "start_tls" ? "STARTTLS" : "TLS"}), SMTP ${PRESET_HOSTS[preset].smtpHost}:${PRESET_HOSTS[preset].smtpPort} (${PRESET_HOSTS[preset].smtpSecurity === "start_tls" ? "STARTTLS" : "TLS"}).`
+            : suggestion?.method === "provider"
                   ? `Settings for ${suggestion.provider} — IMAP ${suggestion.host}:${suggestion.port} (${suggestion.username}), SMTP ${suggestion.smtpHost}:${suggestion.smtpPort}.`
                   : suggestion?.method === "well-known"
                     ? suggestion.provider

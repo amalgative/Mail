@@ -3,9 +3,14 @@ import type { AccountStatus } from "../ipc/AccountStatus";
 import type { AccountFootprint } from "../ipc/AccountFootprint";
 import {
   accountFootprint,
+  deleteIdentity,
+  listIdentities,
   removeAccount,
+  saveIdentity,
   setAccountEnabled,
+  syncGoogleAccount,
   syncMicrosoftGraphAccount,
+  type IdentityDto,
 } from "../lib/store";
 import {
   getAccountAliases,
@@ -54,8 +59,15 @@ export function Accounts({ accounts, onChanged, onReconsent, microsoftGraphEnabl
   const [aliasOpenId, setAliasOpenId] = useState<string | null>(null);
   const [aliasName, setAliasName] = useState("");
   const [aliasEmail, setAliasEmail] = useState("");
+  const [aliasReplyTo, setAliasReplyTo] = useState("");
   const [aliasSigId, setAliasSigId] = useState("");
+  const [aliasDefault, setAliasDefault] = useState(false);
   const [aliasTick, setAliasTick] = useState(0);
+  const [dbIdentities, setDbIdentities] = useState<readonly IdentityDto[]>([]);
+
+  useEffect(() => {
+    void listIdentities().then((list) => setDbIdentities(list));
+  }, [aliasTick, accounts]);
 
   const toggle = async (a: AccountStatus) => {
     setBusyId(a.id);
@@ -133,6 +145,27 @@ export function Accounts({ accounts, onChanged, onReconsent, microsoftGraphEnabl
                   Sync Graph
                 </button>
               )}
+              {a.email.toLowerCase().endsWith("@gmail.com") && (
+                <button
+                  type="button"
+                  disabled={busyId === a.id}
+                  title="Sync Google Calendar & Google Contacts (requires Google OAuth)"
+                  onClick={() => {
+                    setBusyId(a.id);
+                    setError(undefined);
+                    setNotice(undefined);
+                    void syncGoogleAccount(Number(a.id))
+                      .then((r) => {
+                        setNotice(r.detail);
+                        onChanged();
+                      })
+                      .catch((e) => setError(String(e)))
+                      .finally(() => setBusyId(undefined));
+                  }}
+                >
+                  Sync Google
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -140,7 +173,9 @@ export function Accounts({ accounts, onChanged, onReconsent, microsoftGraphEnabl
                   setAliasOpenId((prev) => (prev === key ? null : key));
                   setAliasName("");
                   setAliasEmail("");
+                  setAliasReplyTo("");
                   setAliasSigId("");
+                  setAliasDefault(false);
                 }}
               >
                 Aliases
@@ -163,14 +198,37 @@ export function Accounts({ accounts, onChanged, onReconsent, microsoftGraphEnabl
             </span>
             {aliasOpenId === String(a.id) && (() => {
               const key = String(a.id);
-              const aliases: AccountAlias[] = aliasTick >= 0 ? getAccountAliases(key) : [];
+              const aidNum = Number(a.id);
+              const legacyAliases: AccountAlias[] = aliasTick >= 0 ? getAccountAliases(key) : [];
+              const acctIds = dbIdentities.filter((x) => x.accountId === aidNum);
               const sigs = getNamedSignatures(key);
               return (
                 <div className="account-aliases-panel">
-                  <div className="account-aliases-title">Send As Aliases</div>
-                  {aliases.length > 0 && (
+                  <div className="account-aliases-title">Send As Aliases &amp; Identities</div>
+                  {(acctIds.length > 0 || legacyAliases.length > 0) && (
                     <div className="account-aliases-list">
-                      {aliases.map((al) => (
+                      {acctIds.map((idRow) => (
+                        <div key={`db-${idRow.id}`} className="account-alias-item">
+                          <span>
+                            <strong>{idRow.displayName || a.displayName}</strong> &lt;{idRow.email}&gt;
+                            {idRow.replyTo ? ` · Reply-To: ${idRow.replyTo}` : ""}
+                            {idRow.isDefault ? " · Default" : ""}
+                          </span>
+                          <button
+                            type="button"
+                            className="linklike"
+                            onClick={() => {
+                              void deleteIdentity(idRow.id).then(() => {
+                                setAliasTick((t) => t + 1);
+                                onChanged();
+                              });
+                            }}
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      ))}
+                      {legacyAliases.map((al) => (
                         <div key={al.id} className="account-alias-item">
                           <span>
                             <strong>{al.name || a.displayName}</strong> &lt;{al.email}&gt;
@@ -181,7 +239,7 @@ export function Accounts({ accounts, onChanged, onReconsent, microsoftGraphEnabl
                             onClick={() => {
                               saveAccountAliases(
                                 key,
-                                aliases.filter((x) => x.id !== al.id),
+                                legacyAliases.filter((x) => x.id !== al.id),
                               );
                               setAliasTick((t) => t + 1);
                               onChanged();
@@ -206,6 +264,12 @@ export function Accounts({ accounts, onChanged, onReconsent, microsoftGraphEnabl
                       value={aliasEmail}
                       onChange={(e) => setAliasEmail(e.currentTarget.value)}
                     />
+                    <input
+                      type="email"
+                      placeholder="Reply-To (optional)"
+                      value={aliasReplyTo}
+                      onChange={(e) => setAliasReplyTo(e.currentTarget.value)}
+                    />
                     {sigs.length > 0 && (
                       <select
                         aria-label="Alias signature"
@@ -220,6 +284,14 @@ export function Accounts({ accounts, onChanged, onReconsent, microsoftGraphEnabl
                         ))}
                       </select>
                     )}
+                    <label className="prefs-check" style={{ fontSize: "0.75rem" }}>
+                      <input
+                        type="checkbox"
+                        checked={aliasDefault}
+                        onChange={(e) => setAliasDefault(e.currentTarget.checked)}
+                      />
+                      <span>Default</span>
+                    </label>
                     <button
                       type="button"
                       className="btn primary"
@@ -227,18 +299,28 @@ export function Accounts({ accounts, onChanged, onReconsent, microsoftGraphEnabl
                       onClick={() => {
                         const email = aliasEmail.trim();
                         if (!email.includes("@")) return;
-                        const entry: AccountAlias = {
-                          id: `alias-${Date.now()}`,
-                          name: aliasName.trim() || a.displayName,
+                        const pickedSig = aliasSigId
+                          ? sigs.find((s) => s.id === aliasSigId)
+                          : undefined;
+                        void saveIdentity({
+                          id: null,
+                          accountId: aidNum,
+                          displayName: aliasName.trim() || a.displayName,
                           email,
-                          ...(aliasSigId ? { signatureId: aliasSigId } : {}),
-                        };
-                        saveAccountAliases(key, [...aliases, entry]);
-                        setAliasName("");
-                        setAliasEmail("");
-                        setAliasSigId("");
-                        setAliasTick((t) => t + 1);
-                        onChanged();
+                          replyTo: aliasReplyTo.trim() || null,
+                          signatureText: pickedSig?.text ?? null,
+                          isDefault: aliasDefault,
+                        })
+                          .then(() => {
+                            setAliasName("");
+                            setAliasEmail("");
+                            setAliasReplyTo("");
+                            setAliasSigId("");
+                            setAliasDefault(false);
+                            setAliasTick((t) => t + 1);
+                            onChanged();
+                          })
+                          .catch((e) => setError(String(e)));
                       }}
                     >
                       Add

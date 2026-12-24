@@ -109,6 +109,293 @@ pub fn page(
     })
 }
 
+#[derive(serde::Serialize, Debug, Clone, PartialEq, ts_rs::TS)]
+#[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteSearchResultDto {
+    pub rows: Vec<ListRow>,
+    pub total: i64,
+    pub matched_remote: usize,
+    pub newly_fetched: usize,
+    pub detail: String,
+}
+
+fn imap_quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\r' | '\n' => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Convert a user search string (e.g. `from:alice subject:invoice quarterly`)
+/// into a single-line, RFC 3501 quoted IMAP `UID SEARCH` criteria string.
+pub fn build_imap_search_criteria(query: &str) -> String {
+    let mut parts = Vec::new();
+    for raw in query.split_whitespace() {
+        let tok = raw.trim();
+        if tok.is_empty() {
+            continue;
+        }
+        if let Some((k, v)) = tok.split_once(':') {
+            let val = v.trim_matches('"').trim();
+            if val.is_empty() {
+                continue;
+            }
+            match k.to_ascii_lowercase().as_str() {
+                "from" => parts.push(format!("FROM {}", imap_quote(val))),
+                "to" => parts.push(format!("TO {}", imap_quote(val))),
+                "cc" => parts.push(format!("CC {}", imap_quote(val))),
+                "subject" => parts.push(format!("SUBJECT {}", imap_quote(val))),
+                "is" => match val.to_ascii_lowercase().as_str() {
+                    "unread" => parts.push("UNSEEN".to_string()),
+                    "read" => parts.push("SEEN".to_string()),
+                    "flagged" | "starred" => parts.push("FLAGGED".to_string()),
+                    _ => {}
+                },
+                "has" | "tag" | "account" | "mailbox" | "in" | "before" | "after" | "date" => {}
+                _ => parts.push(format!("TEXT {}", imap_quote(tok))),
+            }
+        } else {
+            parts.push(format!("TEXT {}", imap_quote(tok.trim_matches('"'))));
+        }
+    }
+    if parts.is_empty() {
+        "ALL".to_string()
+    } else {
+        parts.join(" ")
+    }
+}
+
+pub fn search_imap_server_blocking(
+    writer: &lm_store::Writer,
+    blobs: &lm_blob::Blobs,
+    account_id: i64,
+    mailbox_id: i64,
+    query: &str,
+    limit: usize,
+    now_utc: i64,
+) -> Result<RemoteSearchResultDto, String> {
+    use lm_policy::{EgressMode, EgressPolicy, HostKind};
+    use lm_secrets::SecretRecord;
+    use lm_sync::account::Security;
+    use std::time::Duration;
+
+    let cap = limit.clamp(1, 50);
+    let criteria = build_imap_search_criteria(query);
+    if criteria == "ALL" {
+        return Err("Enter a search term before searching on the server.".into());
+    }
+
+    let (account, mb_path) = writer
+        .write_blocking(move |conn| {
+            Ok((|| -> Result<_, String> {
+                let acc = lm_sync::setup::load_one(conn, account_id).map_err(|e| e.to_string())?;
+                let path: String = conn
+                    .query_row(
+                        "SELECT path FROM mailboxes WHERE id = ?1 AND account_id = ?2",
+                        rusqlite::params![mailbox_id, account_id],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| format!("mailbox not found: {e}"))?;
+                Ok((acc, path))
+            })())
+        })
+        .map_err(|e| e.to_string())??;
+
+    let policy = EgressPolicy::new(EgressMode::Configured)
+        .with(&account.host, HostKind::MailOrCalendar)
+        .map_err(|e| e.to_string())?;
+    let creds = crate::refreshing_creds::RefreshingCredentials::new(
+        lm_sync::driver::KeyringCredentials::open()
+            .map_err(|e| format!("could not open OS keyring: {e}"))?,
+        policy.clone(),
+    )?;
+    let secret = lm_sync::driver::Credentials::fetch(&creds, &account, now_utc)
+        .map_err(|e| format!("credential fetch failed: {e}"))?;
+    let tls_cfg = lm_tls::client_config(&[]).map_err(|e| e.to_string())?;
+    let starttls = account.security == Security::StartTls;
+    let stream = if starttls {
+        lm_imap::starttls_connect(
+            &policy,
+            &account.host,
+            account.port,
+            tls_cfg,
+            Duration::from_secs(20),
+        )
+    } else {
+        lm_imap::connect(
+            &policy,
+            &account.host,
+            account.port,
+            tls_cfg,
+            Duration::from_secs(20),
+        )
+    }
+    .map_err(|e| format!("IMAP connect failed: {e}"))?;
+    let duplex = lm_tls::TlsDuplex::new(stream);
+    let mut session = if starttls {
+        lm_imap::Session::after_starttls(duplex.clone(), duplex.clone())
+    } else {
+        lm_imap::Session::connect(duplex.clone(), duplex.clone())
+    }
+    .map_err(|e| format!("IMAP greeting failed: {e}"))?;
+
+    match secret {
+        SecretRecord::Password { password } => {
+            let pw = String::from_utf8_lossy(password.expose()).into_owned();
+            session
+                .login(&account.username, &pw)
+                .map_err(|e| format!("IMAP login failed: {e}"))?;
+        }
+        SecretRecord::OAuth { access, .. } => {
+            let tok = String::from_utf8_lossy(access.expose()).into_owned();
+            session
+                .authenticate_xoauth2(&account.username, &tok)
+                .map_err(|e| format!("IMAP XOAUTH2 failed: {e}"))?;
+        }
+    }
+
+    let select = session
+        .select(&mb_path, None)
+        .map_err(|e| format!("IMAP SELECT failed: {e}"))?;
+    let mut matched_uids = session
+        .search_criteria(&criteria)
+        .map_err(|e| format!("IMAP UID SEARCH failed: {e}"))?;
+    matched_uids.sort_unstable_by(|a, b| b.cmp(a));
+    matched_uids.truncate(cap);
+    let matched_remote = matched_uids.len();
+
+    if matched_uids.is_empty() {
+        session.logout();
+        return Ok(RemoteSearchResultDto {
+            rows: Vec::new(),
+            total: 0,
+            matched_remote: 0,
+            newly_fetched: 0,
+            detail: format!("No messages on server matched \"{query}\"."),
+        });
+    }
+
+    let uids_check = matched_uids.clone();
+    let existing_uids: std::collections::HashSet<u32> = writer
+        .write_blocking(move |conn| {
+            let mut set = std::collections::HashSet::new();
+            for uid in uids_check {
+                let hit: bool = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM message_remote_ids WHERE mailbox_id = ?1 AND uid = ?2",
+                        rusqlite::params![mailbox_id, i64::from(uid)],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .map(|n| n > 0)
+                    .unwrap_or(false);
+                if hit {
+                    set.insert(uid);
+                }
+            }
+            Ok(set)
+        })
+        .map_err(|e| e.to_string())?;
+
+    let missing_uids: Vec<u32> = matched_uids
+        .iter()
+        .copied()
+        .filter(|u| !existing_uids.contains(u))
+        .collect();
+    let mut newly_fetched = 0usize;
+
+    if !missing_uids.is_empty() {
+        let summaries = session
+            .envelope_pass(&missing_uids)
+            .map_err(|e| format!("IMAP envelope fetch failed: {e}"))?;
+        let bodies = session
+            .fetch_bodies_batch(
+                &summaries,
+                lm_imap::FetchLimits {
+                    whole_message_max: 8 * 1024 * 1024,
+                    inline_part_max: 2 * 1024 * 1024,
+                },
+            )
+            .map_err(|e| format!("IMAP body fetch failed: {e}"))?;
+        let next_state = lm_imap::MailboxState {
+            uidvalidity: select.uidvalidity,
+            uidnext: select.uidnext,
+            highest_modseq: select.highest_modseq,
+            known: lm_imap::UidSet::from_uids(&[]),
+        };
+        let pass = lm_imap::SyncPass {
+            select,
+            summaries,
+            bodies,
+            flag_changes: Vec::new(),
+            vanished: lm_imap::UidSet::from_uids(&[]),
+            reconcile: lm_imap::Reconcile {
+                flag_source: lm_imap::FlagSource::Unavailable,
+                vanished_source: lm_imap::VanishedSource::UidScanDeferred,
+            },
+            next_state,
+        };
+        let blobs_clone = blobs.clone();
+        newly_fetched = writer
+            .write_blocking(move |conn| {
+                let res = lm_sync::apply(
+                    conn,
+                    &blobs_clone,
+                    account_id,
+                    mailbox_id,
+                    &pass,
+                    now_utc,
+                    lm_sync::reset::Dedupe::Never,
+                )
+                .map(|a| a.message_ids.len())
+                .map_err(|e| e.to_string());
+                Ok(res)
+            })
+            .map_err(|e| e.to_string())??;
+    }
+
+    session.logout();
+
+    let rows = writer
+        .write_blocking(move |conn| {
+            let mut ids = Vec::new();
+            for uid in matched_uids {
+                if let Ok(mid) = conn.query_row(
+                    "SELECT message_id FROM message_remote_ids WHERE mailbox_id = ?1 AND uid = ?2 LIMIT 1",
+                    rusqlite::params![mailbox_id, i64::from(uid)],
+                    |r| r.get::<_, i64>(0),
+                ) {
+                    ids.push(mid);
+                }
+            }
+            let r = load_rows(conn, &ids).map_err(|e| e.to_string());
+            Ok(r)
+        })
+        .map_err(|e| e.to_string())??;
+
+    let total = rows.len() as i64;
+    let detail = if newly_fetched > 0 {
+        format!("Found {matched_remote} on server; fetched {newly_fetched} older message(s).")
+    } else {
+        format!("All {matched_remote} server match(es) are already synced locally.")
+    };
+    Ok(RemoteSearchResultDto {
+        rows,
+        total,
+        matched_remote,
+        newly_fetched,
+        detail,
+    })
+}
+
 /// Load list rows for ids, **preserving the order of `ids`**.
 fn load_rows(conn: &rusqlite::Connection, ids: &[i64]) -> Result<Vec<ListRow>, rusqlite::Error> {
     if ids.is_empty() {
@@ -311,5 +598,18 @@ mod tests {
         }
         let p = page(c, "", 1, 0).expect("search");
         assert_eq!(p.page.rows.len(), 1, "limit 1 must return one row");
+    }
+
+    #[test]
+    fn builds_safe_imap_search_criteria() {
+        assert_eq!(
+            build_imap_search_criteria("from:alice@example.com subject:\"Q4\" is:unread invoice"),
+            "FROM \"alice@example.com\" SUBJECT \"Q4\" UNSEEN TEXT \"invoice\""
+        );
+        assert_eq!(
+            build_imap_search_criteria("from:a\"b\\c"),
+            "FROM \"a\\\"b\\\\c\""
+        );
+        assert_eq!(build_imap_search_criteria("   "), "ALL");
     }
 }

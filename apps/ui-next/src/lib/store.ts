@@ -2550,6 +2550,84 @@ export async function clearClientAutoReplyLog(accountId: number): Promise<number
   })) as number;
 }
 
+export interface GoogleSyncResultDto {
+  readonly accountId: number;
+  readonly calendarsSynced: number;
+  readonly eventsSynced: number;
+  readonly contactsSynced: number;
+  readonly detail: string;
+}
+
+export async function syncGoogleAccount(accountId: number): Promise<GoogleSyncResultDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("sync_google_account", { accountId })) as GoogleSyncResultDto;
+}
+
+export interface IdentityDto {
+  readonly id: number;
+  readonly accountId: number;
+  readonly displayName: string;
+  readonly email: string;
+  readonly replyTo: string | null;
+  readonly signatureText: string | null;
+  readonly isDefault: boolean;
+}
+
+export interface IdentityInput {
+  readonly id: number | null;
+  readonly accountId: number;
+  readonly displayName: string;
+  readonly email: string;
+  readonly replyTo: string | null;
+  readonly signatureText: string | null;
+  readonly isDefault: boolean;
+}
+
+export async function listIdentities(accountId?: number): Promise<IdentityDto[]> {
+  const invoke = invoker();
+  if (!invoke) return [];
+  return (await invoke("list_identities", {
+    accountId: accountId ?? null,
+  })) as IdentityDto[];
+}
+
+export async function saveIdentity(input: IdentityInput): Promise<IdentityDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("save_identity", { input })) as IdentityDto;
+}
+
+export async function deleteIdentity(id: number): Promise<boolean> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("delete_identity", { id })) as boolean;
+}
+
+export interface RemoteSearchResultDto {
+  readonly rows: readonly unknown[];
+  readonly total: number;
+  readonly matchedRemote: number;
+  readonly newlyFetched: number;
+  readonly detail: string;
+}
+
+export async function searchImapServer(
+  accountId: number,
+  mailboxId: number,
+  query: string,
+  limit = 25,
+): Promise<RemoteSearchResultDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("search_imap_server", {
+    accountId,
+    mailboxId,
+    query,
+    limit,
+  })) as RemoteSearchResultDto;
+}
+
 export async function setWindowTitle(title: string): Promise<void> {
   const invoke = invoker();
   if (!invoke) return;

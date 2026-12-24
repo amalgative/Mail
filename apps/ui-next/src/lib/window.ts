@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { recordFetch } from "./frames";
-import { loadMessages } from "./store";
+import { loadMessages, loadUnifiedMessages, type UnifiedKind } from "./store";
 import type { Sort } from "../ipc/Sort";
 import type { Message } from "./types";
 
@@ -117,6 +117,7 @@ export function useMessageWindow(
    * dependencies for that reason.
    */
   grouped = false,
+  unifiedView: UnifiedKind | null = null,
 ): MessageWindow {
   const [total, setTotal] = useState(0);
   const [ready, setReady] = useState(false);
@@ -138,7 +139,7 @@ export function useMessageWindow(
     setTotal(0);
     setReady(false);
     bump();
-  }, [mailboxId, sort, grouped]);
+  }, [mailboxId, sort, grouped, unifiedView]);
 
   const ensure = useCallback(
     (start: number, end: number) => {
@@ -156,7 +157,11 @@ export function useMessageWindow(
         // query.
         const t0 = performance.now();
         latched = true;
-        void loadMessages(mailboxId, sort, p * size, size, grouped).then((res) => {
+        const req =
+          unifiedView !== null
+            ? loadUnifiedMessages(unifiedView, sort, p * size, size)
+            : loadMessages(mailboxId, sort, p * size, size, grouped);
+        void req.then((res) => {
           const t1 = performance.now();
           if (epoch.current !== mine) return;
           inflight.current.delete(p);
@@ -180,7 +185,7 @@ export function useMessageWindow(
         });
       }
     },
-    [mailboxId, sort, enabled, grouped],
+    [mailboxId, sort, enabled, grouped, unifiedView],
   );
 
   // ⚠⚠ THE BOOTSTRAP, AND WITHOUT IT THIS DEADLOCKS. The virtualiser asks for

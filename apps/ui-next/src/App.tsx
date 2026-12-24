@@ -4,7 +4,7 @@ import { MESSAGES } from "./lib/messages";
 import type { MessageBody } from "./ipc/MessageBody";
 import type { ImipInvite } from "./ipc/ImipInvite";
 import type { LinkClick } from "./ipc/LinkClick";
-import { allowRemoteFrom, amalgativeConfigSyncPull, amalgativeConfigSyncPush, amalgativeGetConfig, amalgativeListMentions, applyAppimageUpdate, archiveMessages, archiveSubscriptionSender, autoArchiveSubscriptionSender, cancelSubmission, checkForUpdates, composeAndQueue, createMailbox, deleteMailbox, deleteMessages, discardSubmission, dismissFollowUp, emptyMailbox, exportMailboxMbox, exportMessageEml, fetchMessageRawSource, getLocalVaultStatus, getMessageEmlAttachment, listFollowUps, listSavedDrafts, listSnoozed, listSubscriptions, loadAccountStatus, loadAiSettings, loadBody, loadContacts, loadMailboxes, loadMessageImip, loadMessages, loadOccurrences, loadOutbox, loadSmartMailboxes, loadThreadMessages, loadUnifiedMessages, markAllRead, markMessagesJunk, moveMessages, notifyDesktop, oneClickUnsubscribe, openAttachment, openExternalUrl, openMessageWindow, parseNaturalEventText, previewAttachment, readEmlFilePreview, reconsentAccount, removeSavedDraft, removeSmartMailbox, renameMailbox, reportReady, rescheduleSubmission, resolveAmalgativeMailLink, respondToImip, restartIntoUpdate, retrySubmission, runRulesOnMailbox, runRulesOnMessages, saveAttachment, saveContactEntry, saveSmartMailbox, searchCalendarEvents, searchMessages, sendSubmissionNow, setFollowUp, setMessageFlagColour, setMessagesFlags, setWindowTitle, snoozeFollowUp, snoozeMessages, syncMailboxNow, syncNow, takeLaunchAction, unlockLocalVault, unsnoozeMessages, type AttachmentPreviewDto, type CalendarSearchHit, type FollowUpItemDto, type Loaded, type SubscriptionSenderDto, type UnifiedKind, type UpdateInstallResultDto } from "./lib/store";
+import { allowRemoteFrom, amalgativeConfigSyncPull, amalgativeConfigSyncPush, amalgativeGetConfig, amalgativeListMentions, applyAppimageUpdate, archiveMessages, archiveSubscriptionSender, autoArchiveSubscriptionSender, cancelSubmission, checkForUpdates, composeAndQueue, createMailbox, deleteMailbox, deleteMessages, discardSubmission, dismissFollowUp, emptyMailbox, exportMailboxMbox, exportMessageEml, fetchMessageRawSource, getLocalVaultStatus, getMessageEmlAttachment, listFollowUps, listSavedDrafts, listSnoozed, listSubscriptions, loadAccountStatus, loadAiSettings, loadBody, loadContacts, loadMailboxes, loadMessageImip, loadMessages, loadOccurrences, loadOutbox, loadSmartMailboxes, loadThreadMessages, loadUnifiedMessages, markAllRead, markMessagesJunk, moveMessages, notifyDesktop, oneClickUnsubscribe, openAttachment, openExternalUrl, openMessageWindow, parseNaturalEventText, previewAttachment, readEmlFilePreview, reconsentAccount, removeSavedDraft, removeSmartMailbox, renameMailbox, reportReady, rescheduleSubmission, resolveAmalgativeMailLink, respondToImip, restartIntoUpdate, retrySubmission, runRulesOnMailbox, runRulesOnMessages, saveAttachment, saveContactEntry, saveSmartMailbox, searchCalendarEvents, searchImapServer, searchMessages, sendSubmissionNow, setFollowUp, setMessageFlagColour, setMessagesFlags, setWindowTitle, snoozeFollowUp, snoozeMessages, syncMailboxNow, syncNow, takeLaunchAction, unlockLocalVault, unsnoozeMessages, type AttachmentPreviewDto, type CalendarSearchHit, type FollowUpItemDto, type Loaded, type SubscriptionSenderDto, type UnifiedKind, type UpdateInstallResultDto } from "./lib/store";
 import type { UpdateCheckResultDto } from "./ipc/UpdateCheckResultDto";
 import { exportAppPrefsSnapshot, formatHoldDuration, getAiEnabledPref, getAutoCheckUpdatesPref, getAutoDownloadUpdatesPref, getCollapsedSectionsPref, getCompactMsgButtonsPref, getDarkMessagesPref, getDateGroupsPref, getHeaderAddressModePref, getMailTags, getMarkReadDelayMs, getMessageTagsMap, getMinimizeOnClosePref, getMutedThreads, getNotificationsPref, getPinnedFoldersPref, getQuietHoursPref, getShowAvatarsPref, getSkippedUpdateVersionPref, getUndoHoldSecs, hasAiEnabledPref, importAppPrefsSnapshot, isNotificationsQuietNow, removeTagFromAllMessages, saveMailTags, setAiEnabledPref, setCollapsedSectionsPref, setCompactMsgButtonsPref, setDarkMessagesPref, setHeaderAddressModePref, setQuietHoursPref, setSkippedUpdateVersionPref, toggleMessageTag, togglePinnedFolderPref, toggleThreadMuted, type AppPrefsSnapshot, type MailTag, type QuietHoursPref } from "./lib/prefs";
 import type { HeaderAddressMode } from "./lib/format";
@@ -1645,32 +1645,32 @@ export function App() {
   // Each of those is a real gap rather than a simplification, and each is named
   // in HANDOFF rather than left for the next reader to rediscover.
   const serverSort: Sort | undefined =
-    sort === "date" ? "dateReceived" : sort === "from" ? "sender" : undefined;
-  // ⚠⚠ `!grouped` IS GONE, AS OF MIGRATION 0010. It was here because
-  // `list::page` pages MESSAGES while the grouped view shows one row per
-  // THREAD, so the row set the user saw was not the row set the store could
-  // page — which left the DEFAULT view fetching a single page of a
-  // 200,000-message mailbox. `list_threads` now pages threads directly, off
-  // `mailbox_threads`, at the same cost as the flat page (0.001 s, measured).
-  // ⚠ The other two gaps are unchanged and still real: a search is its own
-  // ordered set, and `subject` has no ordering in `Sort`.
+    sort === "date" ? "dateReceived" : sort === "from" ? "sender" : "subject";
+  const [searchServerBusy, setSearchServerBusy] = useState(false);
+  const [searchServerNote, setSearchServerNote] = useState("");
   const canVirtualise =
     source === "store" &&
     queryIsEmpty(query) &&
     serverSort !== undefined &&
-    unifiedView === null &&
     openSmart === undefined;
   const win = useMessageWindow(
     mailbox.id,
     serverSort ?? "dateReceived",
     canVirtualise,
-    grouped,
+    unifiedView === null ? grouped : false,
+    unifiedView,
   );
   winRefreshRef.current = canVirtualise ? win.refresh : null;
   const virtualWindow = canVirtualise ? win : undefined;
   const statusTotal = virtualWindow ? virtualWindow.total : messages.length;
   const statusUnread = virtualWindow
-    ? (boxes?.find((b) => b.id === mailbox.id)?.unread ?? 0)
+    ? unifiedView !== null
+      ? unifiedView === "all_inboxes"
+        ? (boxes ?? [])
+            .filter((b) => (b.role ?? "").toLowerCase() === "inbox")
+            .reduce((acc, b) => acc + b.unread, 0)
+        : messages.filter((m) => m.unread).length
+      : (boxes?.find((b) => b.id === mailbox.id)?.unread ?? 0)
     : messages.filter((m) => m.unread).length;
 
   const findMessage = useCallback(
@@ -4157,6 +4157,27 @@ export function App() {
           quickFilter={quickFilter}
           onQuickFilterChange={setQuickFilter}
           {...(source === "store" ? { onSaveSearch } : {})}
+          {...(source === "store" && activeMailboxId !== null && boxes
+            ? {
+                onSearchServer: () => {
+                  const cur = boxes.find((b) => b.id === activeMailboxId);
+                  if (!cur || !cur.accountId) return;
+                  const q = query.text.trim() || query.tokens.map((t) => `${t.field}:${t.value}`).join(" ");
+                  if (!q) return;
+                  setSearchServerBusy(true);
+                  setSearchServerNote("");
+                  void searchImapServer(cur.accountId, cur.id, q, 25)
+                    .then((res) => {
+                      setSearchServerNote(res.detail);
+                      void reloadStore();
+                    })
+                    .catch((err) => setSearchServerNote(`Error: ${String(err)}`))
+                    .finally(() => setSearchServerBusy(false));
+                },
+                searchServerBusy,
+                searchServerNote,
+              }
+            : {})}
           showAccountDot={unifiedView === "all_inboxes"}
           showResizeHandle={layout === "classic"}
           {...(source === "store" && activeMailboxId !== null && boxes

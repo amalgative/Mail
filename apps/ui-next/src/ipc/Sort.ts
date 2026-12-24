@@ -3,4 +3,4 @@
 /**
  * How 03 §5 lets the list be ordered.
  */
-export type Sort = "dateReceived" | "sender";
+export type Sort = "dateReceived" | "sender" | "subject";

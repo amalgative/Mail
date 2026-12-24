@@ -1233,6 +1233,149 @@ pub fn set_account_signature(
     Ok(())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
+#[serde(rename_all = "camelCase")]
+pub struct IdentityDto {
+    pub id: i64,
+    pub account_id: i64,
+    pub display_name: String,
+    pub email: String,
+    pub reply_to: Option<String>,
+    pub signature_text: Option<String>,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, ts_rs::TS)]
+#[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
+#[serde(rename_all = "camelCase")]
+pub struct IdentityInput {
+    pub id: Option<i64>,
+    pub account_id: i64,
+    pub display_name: String,
+    pub email: String,
+    pub reply_to: Option<String>,
+    pub signature_text: Option<String>,
+    pub is_default: bool,
+}
+
+pub fn list_identities(
+    conn: &rusqlite::Connection,
+    account_id: Option<i64>,
+) -> Result<Vec<IdentityDto>, String> {
+    let sql = if account_id.is_some() {
+        "SELECT id, account_id, display_name, email, reply_to, signature_text, is_default
+           FROM identities
+          WHERE account_id = ?1
+          ORDER BY is_default DESC, id ASC"
+    } else {
+        "SELECT id, account_id, display_name, email, reply_to, signature_text, is_default
+           FROM identities
+          ORDER BY account_id ASC, is_default DESC, id ASC"
+    };
+    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+    let map_row = |r: &rusqlite::Row<'_>| {
+        Ok(IdentityDto {
+            id: r.get(0)?,
+            account_id: r.get(1)?,
+            display_name: r.get(2)?,
+            email: r.get(3)?,
+            reply_to: r.get(4)?,
+            signature_text: r.get(5)?,
+            is_default: r.get::<_, i64>(6)? != 0,
+        })
+    };
+    let out = if let Some(aid) = account_id {
+        stmt.query_map([aid], map_row)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+    } else {
+        stmt.query_map([], map_row)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+    }
+    .map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+pub fn save_identity(
+    conn: &rusqlite::Connection,
+    input: &IdentityInput,
+) -> Result<IdentityDto, String> {
+    let email = input.email.trim();
+    if !email.contains('@') || email.contains(' ') {
+        return Err("Please enter a valid email address for the identity.".into());
+    }
+    let display_name = input.display_name.trim();
+    let reply_to = input
+        .reply_to
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let sig = input
+        .signature_text
+        .as_deref()
+        .map(str::trim_end)
+        .filter(|s| !s.trim().is_empty());
+    if input.is_default {
+        conn.execute(
+            "UPDATE identities SET is_default = 0 WHERE account_id = ?1",
+            [input.account_id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    let id = if let Some(existing_id) = input.id {
+        conn.execute(
+            "UPDATE identities
+                SET display_name = ?2, email = ?3, reply_to = ?4, signature_text = ?5, is_default = ?6
+              WHERE id = ?1 AND account_id = ?7",
+            rusqlite::params![
+                existing_id,
+                display_name,
+                email,
+                reply_to,
+                sig,
+                i64::from(input.is_default),
+                input.account_id
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        existing_id
+    } else {
+        conn.execute(
+            "INSERT INTO identities
+                (account_id, display_name, email, reply_to, signature_text, is_default)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![
+                input.account_id,
+                display_name,
+                email,
+                reply_to,
+                sig,
+                i64::from(input.is_default)
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.last_insert_rowid()
+    };
+    Ok(IdentityDto {
+        id,
+        account_id: input.account_id,
+        display_name: display_name.to_string(),
+        email: email.to_string(),
+        reply_to: reply_to.map(ToOwned::to_owned),
+        signature_text: sig.map(ToOwned::to_owned),
+        is_default: input.is_default,
+    })
+}
+
+pub fn delete_identity(conn: &rusqlite::Connection, id: i64) -> Result<bool, String> {
+    let n = conn
+        .execute("DELETE FROM identities WHERE id = ?1", [id])
+        .map_err(|e| e.to_string())?;
+    Ok(n > 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1798,6 +1941,38 @@ mod tests {
 
         set_account_signature(conn, 1, "   ").expect("clear sig");
         assert_eq!(get_account_signature(conn, 1).expect("cleared"), None);
+
+        let a = save_identity(
+            conn,
+            &IdentityInput {
+                id: None,
+                account_id: 1,
+                display_name: "Support".into(),
+                email: "support@example.test".into(),
+                reply_to: Some("helpdesk@example.test".into()),
+                signature_text: Some("-- Support Team".into()),
+                is_default: true,
+            },
+        )
+        .expect("save alias");
+        assert!(a.is_default);
+        let b = save_identity(
+            conn,
+            &IdentityInput {
+                id: None,
+                account_id: 1,
+                display_name: "Sales".into(),
+                email: "sales@example.test".into(),
+                reply_to: None,
+                signature_text: None,
+                is_default: true,
+            },
+        )
+        .expect("save second alias");
+        let list = list_identities(conn, Some(1)).expect("list");
+        assert!(list.iter().find(|x| x.id == b.id).unwrap().is_default);
+        assert!(!list.iter().find(|x| x.id == a.id).unwrap().is_default);
+        assert!(delete_identity(conn, a.id).expect("delete"));
     }
 
     #[test]

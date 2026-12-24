@@ -61,6 +61,9 @@ interface Props {
   readonly emptyableLabel?: "Trash" | "Junk" | null;
   readonly onEmptyMailbox?: () => void;
   readonly onSaveSearch?: () => void;
+  readonly onSearchServer?: () => void;
+  readonly searchServerBusy?: boolean;
+  readonly searchServerNote?: string;
   readonly showResizeHandle?: boolean;
   readonly showAccountDot?: boolean;
   readonly moveTargets?: readonly { readonly id: number; readonly name: string }[];
@@ -325,12 +328,29 @@ export function MessageList(p: Props) {
           Group by thread
         </span>
       </div>
-      {searching && p.onSaveSearch && (
+      {searching && (p.onSaveSearch || p.onSearchServer) && (
         <div className="search-save-bar">
-          <span className="search-save-desc">Search: {describe(p.query)}</span>
-          <button type="button" className="list-filter-pill active" onClick={p.onSaveSearch}>
-            Save as Smart Mailbox
-          </button>
+          <span className="search-save-desc">
+            Search: {describe(p.query)}
+            {p.searchServerNote ? ` · ${p.searchServerNote}` : ""}
+          </span>
+          <div style={{ display: "inline-flex", gap: 6, flexWrap: "wrap" }}>
+            {p.onSearchServer && (
+              <button
+                type="button"
+                className="list-filter-pill"
+                disabled={p.searchServerBusy}
+                onClick={p.onSearchServer}
+              >
+                {p.searchServerBusy ? "Searching server…" : "Search on Server"}
+              </button>
+            )}
+            {p.onSaveSearch && (
+              <button type="button" className="list-filter-pill active" onClick={p.onSaveSearch}>
+                Save as Smart Mailbox
+              </button>
+            )}
+          </div>
         </div>
       )}
       {p.onQuickFilterChange && (
