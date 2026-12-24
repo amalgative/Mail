@@ -150,9 +150,7 @@ pub fn sync_carddav_with_source(
     }
     let host = extract_host_only(trimmed).ok_or_else(|| "Invalid CardDAV URL.".to_string())?;
     let mut policy = lm_policy::EgressPolicy::new(lm_policy::EgressMode::Configured);
-    policy
-        .allow(&host, lm_policy::HostKind::MailOrCalendar)
-        .map_err(|e| e.to_string())?;
+    crate::dav_sync::allow_dav_host(&mut policy, &host)?;
     let http = lm_policy::HttpClient::new(policy, std::time::Duration::from_secs(20))
         .map_err(|e| e.to_string())?;
     let auth = if !username.trim().is_empty() {

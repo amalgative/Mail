@@ -146,6 +146,7 @@ interface Props {
   /** 10 §2.3's re-consent, owned by the shell because it opens a browser. */
   readonly onReconsent: (a: AccountStatus) => void;
   readonly initialTab?: SettingsTab;
+  readonly autoCheckUpdatesTick?: number;
   readonly ruleSeed?: { readonly name: string; readonly field: "from" | "subject"; readonly value: string } | null;
   readonly onConsumedRuleSeed?: () => void;
   readonly aiEnabled: boolean;
@@ -242,6 +243,7 @@ export function Settings({
   onAccountsChanged,
   onReconsent,
   initialTab = "general",
+  autoCheckUpdatesTick = 0,
   ruleSeed = null,
   onConsumedRuleSeed,
   aiEnabled,
@@ -287,6 +289,21 @@ export function Settings({
   const sheet = useRef<HTMLDivElement | null>(null);
   const returnTo = useRef<Element | null>(null);
   const [tab, setTab] = useState<SettingsTab>(initialTab);
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
+  const lastAutoCheckTickRef = useRef(0);
+  useEffect(() => {
+    if (!autoCheckUpdatesTick || autoCheckUpdatesTick === lastAutoCheckTickRef.current) return;
+    lastAutoCheckTickRef.current = autoCheckUpdatesTick;
+    setTab("updates");
+    setUpdateErr("");
+    setUpdateChecking(true);
+    void checkForUpdates()
+      .then((r) => setUpdateResult(r))
+      .catch((e) => setUpdateErr(String(e)))
+      .finally(() => setUpdateChecking(false));
+  }, [autoCheckUpdatesTick]);
   const [settingsSearch, setSettingsSearch] = useState("");
   const [settingsSize, setSettingsSize] = useState<{ width: number; height: number } | null>(() =>
     getSettingsSizePref(),
@@ -2934,6 +2951,12 @@ export function Settings({
                     </button>
                   ))}
                 </div>
+                <p className="prefs-note" style={{ margin: "2px 0 4px" }}>
+                  Apple iCloud and Fastmail accounts automatically sync Calendars &amp; Contacts using
+                  your app-specific password. Google blocks app passwords on CalDAV/CardDAV — for
+                  Gmail accounts, paste Google Calendar&apos;s <em>Secret address in iCal format</em>{" "}
+                  (<code>.ics</code>) URL below or import a <code>.vcf</code> export in Contacts.
+                </p>
                 <div className="settings-inline-form">
                   <input
                     type="text"

@@ -55,6 +55,8 @@ interface Props {
   readonly onDelete?: () => void;
   readonly onMarkRead?: () => void;
   readonly onToggleFlag?: () => void;
+  readonly isJunkMailbox?: boolean;
+  readonly onMarkNotJunk?: () => void;
   readonly onSetFlagColour?: (colourMask: number) => void;
   readonly onBlockSender?: (messageId: number, senderAddr: string | null) => void;
   readonly onUnsubscribe?: (url: string | null, mailto: string | null) => void;
@@ -128,6 +130,7 @@ export function ReadingPane({
   messages, selection, showAddresses, headerOpen: open, onToggleHeader,
   body, imip, onAllowRemote, onRespondImip, onViewInCalendar, onArchive, onDelete, onMarkRead, onToggleFlag,
   onSetFlagColour, onBlockSender, onUnsubscribe, onOneClickUnsubscribe, threadMembers, activeThreadMsgId, onSelectThreadMessage,
+  isJunkMailbox = false, onMarkNotJunk,
   onSnooze, onSetFollowUp, onMoveTo, moveTargets,
   onSaveAttachment, onSaveAllAttachments, onOpenAttachment, onQuickReply, onPopOutReply, onReply, onReplyAll, onForward, onExportEml, onViewSource,
   onPreviewAttachment, onForwardAsAttachment, onCreateEventFromMessage, darkTheme = true, darkMessages = false, onToggleDarkMessages, headerAddressMode, compactMsgButtons = false, onToggleCompactMsgButtons, showAccountBadge = false, findOpenTick = 0, onCreateRuleFromMessage, onFilterFromSender, onComposeToAddr, onAddContactFromSender, contactLookup, storeBacked,
@@ -407,6 +410,23 @@ export function ReadingPane({
         <div className="bulk">
           <div className="bulk-count">{selection.size} messages selected</div>
           <div className="bulk-actions">
+            {isJunkMailbox && onMarkNotJunk && (
+              <div
+                className="bulk-btn"
+                role="button"
+                tabIndex={0}
+                onClick={() => onMarkNotJunk()}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onMarkNotJunk();
+                  }
+                }}
+              >
+                <Icon name="inbox" size={15} />
+                <span>Not Junk</span>
+              </div>
+            )}
             {BULK.map((b) => {
               const run =
                 b.key === "archive"
@@ -834,13 +854,25 @@ export function ReadingPane({
         </div>
       )}
 
-      {(onReply || onReplyAll || onForward || onExportEml || body) && (
+      {(onReply || onReplyAll || onForward || onExportEml || body || (isJunkMailbox && onMarkNotJunk)) && (
         <div
           className={`rp-actions${compactMsgButtons ? " is-compact" : ""}`}
           ref={actionsRef}
           role="toolbar"
           aria-label="Message actions"
         >
+          {isJunkMailbox && onMarkNotJunk && (
+            <button
+              type="button"
+              className="rp-act-btn is-active"
+              aria-label="Not Junk"
+              title="Move to Inbox (Not Junk)"
+              data-tip="Not Junk"
+              onClick={onMarkNotJunk}
+            >
+              <Icon name="inbox" size={12} /> <span className="rp-act-lbl">Not Junk</span>
+            </button>
+          )}
           {onReply && (
             <button
               type="button"

@@ -40,6 +40,127 @@ pub struct DavSourceInput {
     pub enabled: bool,
 }
 
+/// Permit a DAV server host, plus Apple's sharded `*.icloud.com` CalDAV/CardDAV
+/// endpoints (`pXX-caldav.icloud.com`, `pXX-contacts.icloud.com`) when the
+/// configured host is on `icloud.com`.
+pub fn allow_dav_host(policy: &mut lm_policy::EgressPolicy, host: &str) -> Result<(), String> {
+    policy
+        .allow(host, lm_policy::HostKind::MailOrCalendar)
+        .map_err(|e| e.to_string())?;
+    let lower = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if lower == "icloud.com" || lower.ends_with(".icloud.com") {
+        policy
+            .allow_subdomain_suffix("icloud.com", lm_policy::HostKind::MailOrCalendar)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Auto-create CalDAV & CardDAV `dav_sources` rows for enabled iCloud and
+/// Fastmail IMAP accounts, reusing the account's existing keyring handle.
+/// Safe to call repeatedly — skips any `(kind, url, username)` that already exists.
+pub fn ensure_provider_dav_sources_for_existing_accounts(conn: &Connection, now_utc: i64) -> usize {
+    let mut stmt = match conn.prepare(
+        "SELECT display_name, email, protocol_config, secret_handle
+           FROM accounts
+          WHERE enabled = 1 AND kind = 'imap'",
+    ) {
+        Ok(s) => s,
+        Err(_) => return 0,
+    };
+    let rows: Vec<(String, String, String, String)> =
+        match stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))) {
+            Ok(iter) => iter.filter_map(Result::ok).collect(),
+            Err(_) => return 0,
+        };
+    drop(stmt);
+
+    let mut created = 0usize;
+    for (display_name, email, protocol_config, secret_handle) in rows {
+        let user = email.trim();
+        let handle = secret_handle.trim();
+        if user.is_empty() || handle.is_empty() {
+            continue;
+        }
+        let email_lower = user.to_ascii_lowercase();
+        let host_lower = serde_json::from_str::<serde_json::Value>(&protocol_config)
+            .ok()
+            .and_then(|v| {
+                v.get("imap_host")
+                    .or_else(|| v.get("host"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(|s| s.trim().trim_end_matches('.').to_ascii_lowercase())
+            })
+            .unwrap_or_default();
+
+        let is_icloud = host_lower == "imap.mail.me.com"
+            || email_lower.ends_with("@icloud.com")
+            || email_lower.ends_with("@me.com")
+            || email_lower.ends_with("@mac.com");
+        let is_fastmail = host_lower == "imap.fastmail.com" || host_lower == "imap.fastmail.fm";
+
+        let specs: Vec<(&str, String, &str, i64)> = if is_icloud {
+            vec![
+                (
+                    "caldav",
+                    format!("{display_name} (iCloud Calendar)"),
+                    "https://caldav.icloud.com/",
+                    900,
+                ),
+                (
+                    "carddav",
+                    format!("{display_name} (iCloud Contacts)"),
+                    "https://contacts.icloud.com/",
+                    1800,
+                ),
+            ]
+        } else if is_fastmail {
+            vec![
+                (
+                    "caldav",
+                    format!("{display_name} (Fastmail Calendar)"),
+                    "https://caldav.fastmail.com/",
+                    900,
+                ),
+                (
+                    "carddav",
+                    format!("{display_name} (Fastmail Contacts)"),
+                    "https://carddav.fastmail.com/",
+                    1800,
+                ),
+            ]
+        } else {
+            continue;
+        };
+
+        for (kind, name, url, interval_secs) in specs {
+            let exists: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM dav_sources
+                      WHERE kind = ?1 AND lower(url) = lower(?2) AND lower(username) = lower(?3)",
+                    params![kind, url, user],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            if exists > 0 {
+                continue;
+            }
+            if conn
+                .execute(
+                    "INSERT INTO dav_sources
+                       (kind, name, url, username, secret_handle, interval_secs, enabled, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7)",
+                    params![kind, name, url, user, handle, interval_secs, now_utc],
+                )
+                .is_ok()
+            {
+                created += 1;
+            }
+        }
+    }
+    created
+}
+
 fn secret_handle_for(id: i64) -> String {
     format!("dav-source:{id}")
 }
@@ -267,7 +388,7 @@ pub fn delete_dav_source(conn: &Connection, id: i64) -> Result<(), String> {
     );
     conn.execute("DELETE FROM dav_sources WHERE id = ?1", [id])
         .map_err(|e| e.to_string())?;
-    if let Some(h) = handle.filter(|s| !s.trim().is_empty()) {
+    if let Some(h) = handle.filter(|s| s.trim().starts_with("dav-source:")) {
         if let Ok(store) = BlockingSecretStore::open() {
             let _ = store.delete(&h);
         }
@@ -405,9 +526,7 @@ pub fn push_event_writeback(conn: &Connection, event_id: i64) -> Option<String> 
     let password = load_password_for_handle(handle.as_deref());
     let host = extract_host(&cal_url)?;
     let mut policy = lm_policy::EgressPolicy::new(lm_policy::EgressMode::Configured);
-    policy
-        .allow(&host, lm_policy::HostKind::MailOrCalendar)
-        .ok()?;
+    allow_dav_host(&mut policy, &host).ok()?;
     let http = lm_policy::HttpClient::new(policy, std::time::Duration::from_secs(15)).ok()?;
     let client = CalDavClient::new(&http, build_auth_header(&username, &password));
     let res_url = resolve_resource_url(&cal_url, href.as_deref(), &uid, "ics");
@@ -463,9 +582,7 @@ pub fn delete_event_writeback(
     let password = load_password_for_handle(handle.as_deref());
     let host = extract_host(&cal_url)?;
     let mut policy = lm_policy::EgressPolicy::new(lm_policy::EgressMode::Configured);
-    policy
-        .allow(&host, lm_policy::HostKind::MailOrCalendar)
-        .ok()?;
+    allow_dav_host(&mut policy, &host).ok()?;
     let http = lm_policy::HttpClient::new(policy, std::time::Duration::from_secs(15)).ok()?;
     let client = CalDavClient::new(&http, build_auth_header(&username, &password));
     let res_url = lm_caldav::xml::resolve_href(&cal_url, href);
@@ -535,9 +652,7 @@ pub fn push_contact_writeback(conn: &Connection, contact_id: i64) -> Option<Stri
     let password = load_password_for_handle(handle.as_deref());
     let host = extract_host(&ab_url)?;
     let mut policy = lm_policy::EgressPolicy::new(lm_policy::EgressMode::Configured);
-    policy
-        .allow(&host, lm_policy::HostKind::MailOrCalendar)
-        .ok()?;
+    allow_dav_host(&mut policy, &host).ok()?;
     let http = lm_policy::HttpClient::new(policy, std::time::Duration::from_secs(15)).ok()?;
     let client = CardDavClient::new(&http, build_auth_header(&username, &password));
     let res_url = resolve_resource_url(&ab_url, href.as_deref(), &uid, "vcf");
@@ -590,9 +705,7 @@ pub fn delete_contact_writeback(
     let password = load_password_for_handle(handle.as_deref());
     let host = extract_host(&ab_url)?;
     let mut policy = lm_policy::EgressPolicy::new(lm_policy::EgressMode::Configured);
-    policy
-        .allow(&host, lm_policy::HostKind::MailOrCalendar)
-        .ok()?;
+    allow_dav_host(&mut policy, &host).ok()?;
     let http = lm_policy::HttpClient::new(policy, std::time::Duration::from_secs(15)).ok()?;
     let client = CardDavClient::new(&http, build_auth_header(&username, &password));
     let res_url = lm_carddav::xml::resolve_href(&ab_url, href);
@@ -633,9 +746,7 @@ pub fn discover_dav_collections(
     }
 
     let mut policy = lm_policy::EgressPolicy::new(lm_policy::EgressMode::Configured);
-    policy
-        .allow(host, lm_policy::HostKind::MailOrCalendar)
-        .map_err(|e| e.to_string())?;
+    allow_dav_host(&mut policy, host)?;
     let http = lm_policy::HttpClient::new(policy, std::time::Duration::from_secs(20))
         .map_err(|e| e.to_string())?;
     let auth = build_auth_header(username, password);
@@ -766,5 +877,46 @@ mod tests {
             build_auth_header("alice", "pw").as_deref(),
             Some("Basic YWxpY2U6cHc=")
         );
+    }
+
+    #[test]
+    fn ensure_provider_dav_sources_pairs_icloud_and_fastmail_idempotently() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = lm_store::Store::open(dir.path().join("store.db")).unwrap();
+        let conn = store.conn();
+        conn.execute_batch(
+            "INSERT INTO accounts (uuid, display_name, email, kind, protocol_config, secret_handle, sync_policy, state, enabled, created_at, updated_at) VALUES
+              ('u-ic', 'iCloud', 'lucas@me.com', 'imap', '{\"imap_host\":\"imap.mail.me.com\"}', 'acct:ic', '{}', '{}', 1, 1, 1),
+              ('u-fm', 'Fastmail', 'lucas@fastmail.com', 'imap', '{\"host\":\"imap.fastmail.com\"}', 'acct:fm', '{}', '{}', 1, 1, 1),
+              ('u-gm', 'Gmail', 'lucas@gmail.com', 'imap', '{\"host\":\"imap.gmail.com\"}', 'acct:gm', '{}', '{}', 1, 1, 1);",
+        )
+        .unwrap();
+
+        let added = ensure_provider_dav_sources_for_existing_accounts(conn, 1000);
+        assert_eq!(added, 4);
+        assert_eq!(
+            ensure_provider_dav_sources_for_existing_accounts(conn, 1001),
+            0,
+            "second call must be idempotent"
+        );
+        let sources = list_dav_sources(conn).unwrap();
+        assert_eq!(sources.len(), 4);
+        assert!(sources
+            .iter()
+            .any(|s| s.kind == "caldav" && s.url == "https://caldav.icloud.com/"));
+        assert!(sources
+            .iter()
+            .any(|s| s.kind == "carddav" && s.url == "https://contacts.icloud.com/"));
+        assert!(sources
+            .iter()
+            .any(|s| s.kind == "caldav" && s.url == "https://caldav.fastmail.com/"));
+        assert!(sources
+            .iter()
+            .any(|s| s.kind == "carddav" && s.url == "https://carddav.fastmail.com/"));
+        assert!(sources.iter().all(|s| !s.username.contains("gmail.com")));
+
+        // Deleting an auto-paired source succeeds cleanly without touching non-dav-source handles.
+        delete_dav_source(conn, sources[0].id).unwrap();
+        assert_eq!(list_dav_sources(conn).unwrap().len(), 3);
     }
 }

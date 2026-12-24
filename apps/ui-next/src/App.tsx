@@ -28,6 +28,7 @@ import type { AccountStatus } from "./ipc/AccountStatus";
 import { startFrameProbe } from "./lib/frames";
 import type { SyncProgress } from "./ipc/SyncProgress";
 import type { StoreBox } from "./components/Sidebar";
+import { buildAccountFolderTree, flattenFolderTree } from "./lib/folderTree";
 import type { LayoutMode, Message, SortKey } from "./lib/types";
 import { Icon } from "./components/Icon";
 import { AccountError } from "./components/AccountError";
@@ -124,6 +125,7 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const prevSettingsOpenRef = useRef(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("general");
+  const [settingsAutoCheckTick, setSettingsAutoCheckTick] = useState(0);
   const [unifiedView, setUnifiedView] = useState<UnifiedKind | null>(null);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -209,6 +211,7 @@ export function App() {
   const [boxes, setBoxes] = useState<readonly StoreBox[] | undefined>(undefined);
   const boxesRef = useRef<readonly StoreBox[] | undefined>(undefined);
   boxesRef.current = boxes;
+  const winRefreshRef = useRef<(() => void) | null>(null);
   // 03 §223's status dot, and the error detail it opens.
   const [statuses, setStatuses] = useState<readonly AccountStatus[] | undefined>(undefined);
   // 03 §9 point 5. ⚠ `undefined` until asked, like `boxes`: an empty array
@@ -374,8 +377,13 @@ export function App() {
       setBoxes(
         mbs.map((m) => ({
           id: Number(m.id),
+          accountId: Number(m.accountId),
+          parentId: m.parentId !== null ? Number(m.parentId) : null,
           name: m.name,
+          path: m.path,
+          delimiter: m.delimiter,
           role: m.role,
+          total: Number(m.total),
           unread: Number(m.unread),
           accountName: m.accountName,
         })),
@@ -415,6 +423,9 @@ export function App() {
     setLoaded(page);
     loadedRef.current = page;
     setSource("store");
+    if (!isInitial) {
+      winRefreshRef.current?.();
+    }
     if (isInitial) {
       // ⚠⚠ NFR-1'S STOPWATCH IS STOPPED HERE, and this is the only place that
       // can stop it. "Cold start to interactive" is not process start, not the
@@ -573,18 +584,10 @@ export function App() {
   const onContactsCountsChange = useCallback((all: number, vip: number) => {
     setContactsCounts((prev) => (prev.all === all && prev.vip === vip ? prev : { all, vip }));
   }, []);
-  const calHeadingLabel = useMemo(() => {
-    if (calSpan === "year") return String(calAnchor.getFullYear());
-    if (calSpan === "day") {
-      return calAnchor.toLocaleDateString([], {
-        weekday: "short",
-        month: "short",
-        day: "numeric",
-        year: "numeric",
-      });
-    }
-    return calAnchor.toLocaleDateString([], { month: "long", year: "numeric" });
-  }, [calAnchor, calSpan]);
+  const calHeadingLabel = useMemo(
+    () => calAnchor.toLocaleDateString([], { month: "long", year: "numeric" }),
+    [calAnchor],
+  );
   const stepCalPeriod = useCallback(
     (dir: -1 | 1) => {
       setCalAnchor((d) => {
@@ -1663,6 +1666,7 @@ export function App() {
     canVirtualise,
     grouped,
   );
+  winRefreshRef.current = canVirtualise ? win.refresh : null;
   const virtualWindow = canVirtualise ? win : undefined;
   const statusTotal = virtualWindow ? virtualWindow.total : messages.length;
   const statusUnread = virtualWindow
@@ -1678,11 +1682,15 @@ export function App() {
     async (removedIds?: readonly number[]) => {
       if (removedIds && removedIds.length > 0) {
         const gone = new Set(removedIds);
+        const firstGoneIdx = messages.findIndex((m) => gone.has(m.id));
         const remaining = messages.filter((m) => !gone.has(m.id));
         setSelection((prev) => {
           const kept = [...prev].filter((id) => !gone.has(id));
           if (kept.length > 0) return new Set(kept);
-          const next = remaining[0];
+          const next =
+            remaining.length > 0
+              ? remaining[Math.min(Math.max(0, firstGoneIdx), remaining.length - 1)]
+              : undefined;
           if (next) {
             setAnchor(next.id);
             return new Set([next.id]);
@@ -1695,8 +1703,13 @@ export function App() {
         setBoxes(
           mbs.map((m) => ({
             id: Number(m.id),
+            accountId: Number(m.accountId),
+            parentId: m.parentId !== null ? Number(m.parentId) : null,
             name: m.name,
+            path: m.path,
+            delimiter: m.delimiter,
             role: m.role,
+            total: Number(m.total),
             unread: Number(m.unread),
             accountName: m.accountName,
           })),
@@ -2424,10 +2437,10 @@ export function App() {
   );
 
   const onCreateMailbox = useCallback(
-    async (accountId: number, name: string) => {
+    async (accountId: number, name: string, parentId?: number | null) => {
       setActionError(null);
       try {
-        await createMailbox(accountId, name);
+        await createMailbox(accountId, name, parentId);
         await reloadStore(false);
       } catch (e) {
         setActionError(String(e));
@@ -2439,9 +2452,29 @@ export function App() {
   const moveTargets = useMemo(() => {
     if (source !== "store" || !boxes) return [];
     const cur = boxes.find((b) => b.id === mailbox.id);
-    return boxes
-      .filter((b) => b.id !== mailbox.id && (!cur || b.accountName === cur.accountName))
-      .map((b) => ({ id: b.id, name: b.name }));
+    const sameAcct = cur
+      ? boxes.filter((b) => b.accountId === cur.accountId)
+      : boxes;
+    if (cur) {
+      return flattenFolderTree(buildAccountFolderTree(sameAcct))
+        .filter((n) => n.box !== null && n.box.id !== mailbox.id)
+        .map((n) => ({ id: n.box!.id, name: n.fullLabel }));
+    }
+    const groupedByAcct = new Map<number, StoreBox[]>();
+    for (const b of sameAcct) {
+      const arr = groupedByAcct.get(b.accountId) ?? [];
+      arr.push(b);
+      groupedByAcct.set(b.accountId, arr);
+    }
+    const out: { id: number; name: string }[] = [];
+    for (const acctBoxes of groupedByAcct.values()) {
+      for (const n of flattenFolderTree(buildAccountFolderTree(acctBoxes))) {
+        if (n.box !== null && n.box.id !== mailbox.id) {
+          out.push({ id: n.box.id, name: n.fullLabel });
+        }
+      }
+    }
+    return out;
   }, [source, boxes, mailbox.id]);
 
       // Silent launch update check (respects local-only egress mode and user preference).
@@ -2687,6 +2720,7 @@ export function App() {
       else if (action === "toggleFlag") onToggleFlagSelected();
       else if (action === "archive") onArchiveSelected();
       else if (action === "junk") onMarkJunkSelected(true);
+      else if (action === "notJunk") onMarkJunkSelected(false);
       else if (action === "blockSender") {
         const id = selectedId;
         if (id !== undefined) {
@@ -2744,7 +2778,15 @@ export function App() {
     setDarkMessages,
     setSort,
     setGrouped,
-    openSettings: () => setSettingsOpen(true),
+    openSettings: () => {
+      setSettingsInitialTab("general");
+      setSettingsOpen(true);
+    },
+    checkForUpdates: () => {
+      setSettingsInitialTab("updates");
+      setSettingsAutoCheckTick((n) => n + 1);
+      setSettingsOpen(true);
+    },
     openAbout: () => setAboutOpen(true),
     openHelp: () => setHelpOpen(true),
     supportDev: () => void openExternalUrl("https://ko-fi.com/amalgative"),
@@ -2936,6 +2978,31 @@ export function App() {
           !paletteOpen &&
           !rawSourceOpen &&
           !quickFiler &&
+          !scheduledOpen &&
+          !snoozedOpen &&
+          !followUpsOpen &&
+          !subscriptionsOpen &&
+          !draftsOpen &&
+          !mentionsOpen &&
+          !document.querySelector(".onboarding-scrim") &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.altKey &&
+          selection.size > 0 &&
+          (e.key === "Delete" || e.key === "Backspace")
+        ) {
+          e.preventDefault();
+          onDeleteSelected();
+        } else if (
+          mode === "mail" &&
+          !typing &&
+          !settingsOpen &&
+          !aboutOpen &&
+          !helpOpen &&
+          !shortcutsOpen &&
+          !paletteOpen &&
+          !rawSourceOpen &&
+          !quickFiler &&
           !e.ctrlKey &&
           !e.metaKey &&
           !e.altKey &&
@@ -3041,6 +3108,14 @@ export function App() {
     paletteOpen,
     rawSourceOpen,
     quickLook,
+    quickFiler,
+    scheduledOpen,
+    snoozedOpen,
+    followUpsOpen,
+    subscriptionsOpen,
+    draftsOpen,
+    mentionsOpen,
+    selection,
     body,
     onPreviewAttachment,
     order,
@@ -4093,7 +4168,7 @@ export function App() {
                 const label: "Trash" | "Junk" | null =
                   r === "trash" || ["trash", "deleted", "deleted items", "bin"].includes(n)
                     ? "Trash"
-                    : r === "junk" || r === "spam" || ["junk", "spam"].includes(n)
+                    : r === "junk" || r === "spam" || ["junk", "spam", "junk e-mail"].includes(n)
                       ? "Junk"
                       : null;
                 return label
@@ -4108,6 +4183,7 @@ export function App() {
           }}
           onBulkAction={(act) => {
             if (act === "markRead") onMarkSelectedRead();
+            else if (act === "notJunk") onMarkJunkSelected(false);
             else if (act === "archive") onArchiveSelected();
             else if (act === "delete") onDeleteSelected();
             else if (act === "move") {
@@ -4144,6 +4220,19 @@ export function App() {
           onDelete={onDeleteSelected}
           onMarkRead={onMarkSelectedRead}
           onToggleFlag={onToggleFlagSelected}
+          {...(source === "store" && unifiedView === null && openSmart === undefined && activeMailboxId !== null && boxes
+            ? (() => {
+                const cur = boxes.find((b) => b.id === activeMailboxId);
+                if (!cur) return {};
+                const r = (cur.role ?? "").toLowerCase();
+                const n = cur.name.trim().toLowerCase();
+                const isJunk =
+                  r === "junk" || r === "spam" || ["junk", "spam", "junk e-mail"].includes(n);
+                return isJunk
+                  ? { isJunkMailbox: true, onMarkNotJunk: () => onMarkJunkSelected(false) }
+                  : {};
+              })()
+            : {})}
           {...(source === "store"
             ? {
                 onSetFlagColour,
@@ -4568,6 +4657,7 @@ export function App() {
         <Settings
           state={menuState}
           initialTab={settingsInitialTab}
+          autoCheckUpdatesTick={settingsAutoCheckTick}
           ruleSeed={ruleSeed}
           onConsumedRuleSeed={() => setRuleSeed(null)}
           onClose={() => {

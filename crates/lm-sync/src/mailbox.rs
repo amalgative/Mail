@@ -308,6 +308,52 @@ pub fn apply(
             m.role_source.map(RoleSource::as_str),
         ])?;
     }
+
+    // Resolve `parent_id` across all mailboxes in this account using each row's
+    // full server `path` and `delimiter`. Missing intermediate `\Noselect`
+    // parents stay NULL (the UI synthesizes virtual containers for those).
+    let rows: Vec<(i64, String, Option<String>)> = {
+        let mut stmt =
+            conn.prepare("SELECT id, path, delimiter FROM mailboxes WHERE account_id = ?1")?;
+        let mapped = stmt
+            .query_map([account_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        mapped
+    };
+    let mut by_path: std::collections::HashMap<String, i64> =
+        std::collections::HashMap::with_capacity(rows.len());
+    let mut inbox_id: Option<i64> = None;
+    for (id, path, _) in &rows {
+        by_path.insert(path.clone(), *id);
+        if path.eq_ignore_ascii_case("INBOX") {
+            inbox_id = Some(*id);
+        }
+    }
+    let mut set_parent = conn.prepare("UPDATE mailboxes SET parent_id = ?2 WHERE id = ?1")?;
+    for (id, path, delim) in &rows {
+        let parent_id = delim
+            .as_deref()
+            .and_then(|d| {
+                let mut chars = d.chars();
+                let ch = chars.next()?;
+                if chars.next().is_some() {
+                    return None;
+                }
+                let (parent_path, _) = path.rsplit_once(ch)?;
+                if parent_path.is_empty() {
+                    return None;
+                }
+                by_path.get(parent_path).copied().or_else(|| {
+                    if parent_path.eq_ignore_ascii_case("INBOX") {
+                        inbox_id
+                    } else {
+                        None
+                    }
+                })
+            })
+            .filter(|pid| *pid != *id);
+        set_parent.execute(rusqlite::params![id, parent_id])?;
+    }
     Ok(out)
 }
 
@@ -543,5 +589,51 @@ mod tests {
                 .is_some(),
             "the watched path still does not resolve after discovery"
         );
+    }
+
+    #[test]
+    fn apply_populates_parent_id_for_nested_mailboxes() {
+        let (_dir, st) = store();
+        let conn = st.conn();
+        let (found, _) = plan(
+            &[
+                item("INBOX", &[], Some('/')),
+                item("INBOX/Sub", &[], Some('/')),
+                item("Work", &[], Some('/')),
+                item("Work/Clients", &[], Some('/')),
+                item("Work/Clients/Acme", &[], Some('/')),
+                // `[Gmail]` is \Noselect so it is rejected and never inserted.
+                item("[Gmail]", &["\\Noselect"], Some('/')),
+                item("[Gmail]/travel", &[], Some('/')),
+                item("[Gmail]/travel/europe 1", &[], Some('/')),
+            ],
+            false,
+        );
+        apply(conn, 1, &found).expect("apply");
+
+        let lookup = |path: &str| -> (i64, Option<i64>) {
+            conn.query_row(
+                "SELECT id, parent_id FROM mailboxes WHERE account_id = 1 AND path = ?1",
+                [path],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("row")
+        };
+
+        let (inbox_id, inbox_parent) = lookup("INBOX");
+        let (_, inbox_sub_parent) = lookup("INBOX/Sub");
+        let (work_id, work_parent) = lookup("Work");
+        let (clients_id, clients_parent) = lookup("Work/Clients");
+        let (_, acme_parent) = lookup("Work/Clients/Acme");
+        let (travel_id, travel_parent) = lookup("[Gmail]/travel");
+        let (_, europe_parent) = lookup("[Gmail]/travel/europe 1");
+
+        assert_eq!(inbox_parent, None);
+        assert_eq!(inbox_sub_parent, Some(inbox_id));
+        assert_eq!(work_parent, None);
+        assert_eq!(clients_parent, Some(work_id));
+        assert_eq!(acme_parent, Some(clients_id));
+        assert_eq!(travel_parent, None);
+        assert_eq!(europe_parent, Some(travel_id));
     }
 }

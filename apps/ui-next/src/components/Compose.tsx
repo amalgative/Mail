@@ -8,12 +8,14 @@ import {
   getAccountAliases,
   getAiEnabledPref,
   getComposeDefaultsPref,
+  getComposeUiPrefs,
   getCryptoPrefs,
   getEmailTemplatesPref,
   getNamedSignatures,
   getSpellcheckPref,
   getUndoHoldSecs,
   saveEmailTemplatesPref,
+  setComposeUiPrefs,
   setSpellcheckPref,
   type EmailTemplate,
   type NamedSignature,
@@ -252,6 +254,9 @@ function RecipientField({
 }) {
   const [suggestions, setSuggestions] = useState<readonly RecipientSuggestion[]>([]);
   const [focused, setFocused] = useState(false);
+  const [activeIdx, setActiveIdx] = useState(-1);
+  const [userNavigated, setUserNavigated] = useState(false);
+  const optionRefs = useRef<(HTMLLIElement | null)[]>([]);
 
   const add = (v: string) => {
     const value = v.trim().replace(/[,;]$/, "");
@@ -259,16 +264,37 @@ function RecipientField({
     onChange([...recipients, { value, ok: looksLikeAddress(value) }]);
   };
 
+  const commitSuggestion = (s: RecipientSuggestion) => {
+    const formatted =
+      s.name && s.name.toLowerCase() !== s.addr.toLowerCase()
+        ? `${s.name} <${s.addr}>`
+        : s.addr;
+    add(formatted);
+    onRawChange("");
+    setSuggestions([]);
+    setActiveIdx(-1);
+    setUserNavigated(false);
+  };
+
   useEffect(() => {
     const q = raw.trim();
     if (!focused || !q) {
       setSuggestions([]);
+      setActiveIdx(-1);
+      setUserNavigated(false);
       return;
     }
     let active = true;
     const t = setTimeout(() => {
       void suggestRecipients(q, null, 6).then((items) => {
-        if (active) setSuggestions(items);
+        if (!active) return;
+        setSuggestions(items);
+        if (items.length > 0 && !looksLikeAddress(q)) {
+          setActiveIdx(0);
+        } else {
+          setActiveIdx(-1);
+        }
+        setUserNavigated(false);
       });
     }, 90);
     return () => {
@@ -276,6 +302,15 @@ function RecipientField({
       clearTimeout(t);
     };
   }, [raw, focused]);
+
+  useEffect(() => {
+    if (activeIdx >= 0) {
+      optionRefs.current[activeIdx]?.scrollIntoView({ block: "nearest" });
+    }
+  }, [activeIdx]);
+
+  const listOpen = focused && suggestions.length > 0;
+  const listId = `${id}-ac-list`;
 
   return (
     <div className="cfield ac-anchor">
@@ -302,24 +337,63 @@ function RecipientField({
       </span>
       <input
         id={id}
+        role="combobox"
         aria-label={label}
+        aria-autocomplete="list"
+        aria-expanded={listOpen}
+        aria-controls={listOpen ? listId : undefined}
+        aria-activedescendant={
+          listOpen && activeIdx >= 0 && suggestions[activeIdx]
+            ? `${id}-ac-${activeIdx}`
+            : undefined
+        }
         value={raw}
         onFocus={() => setFocused(true)}
         onChange={(e) => onRawChange(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === "," || e.key === ";") {
+          if (e.key === "ArrowDown" && suggestions.length > 0) {
             e.preventDefault();
-            const first = suggestions[0];
-            if (e.key === "Enter" && first && !raw.includes("@")) {
-              const formatted = first.name ? `${first.name} <${first.addr}>` : first.addr;
-              add(formatted);
+            setUserNavigated(true);
+            setActiveIdx((cur) => (cur + 1) % suggestions.length);
+          } else if (e.key === "ArrowUp" && suggestions.length > 0) {
+            e.preventDefault();
+            setUserNavigated(true);
+            setActiveIdx((cur) => (cur <= 0 ? suggestions.length - 1 : cur - 1));
+          } else if (e.key === "Tab" && suggestions.length > 0 && activeIdx >= 0 && (userNavigated || !looksLikeAddress(raw.trim()))) {
+            const pick = suggestions[activeIdx];
+            if (pick) {
+              e.preventDefault();
+              commitSuggestion(pick);
+            }
+          } else if (e.key === "Enter") {
+            e.preventDefault();
+            const pick =
+              activeIdx >= 0 && (userNavigated || !looksLikeAddress(raw.trim()))
+                ? suggestions[activeIdx]
+                : undefined;
+            if (pick) {
+              commitSuggestion(pick);
             } else {
               add(raw);
+              onRawChange("");
+              setSuggestions([]);
+              setActiveIdx(-1);
+              setUserNavigated(false);
             }
+          } else if (e.key === "," || e.key === ";") {
+            e.preventDefault();
+            add(raw);
             onRawChange("");
             setSuggestions([]);
+            setActiveIdx(-1);
+            setUserNavigated(false);
           } else if (e.key === "Escape") {
-            setSuggestions([]);
+            if (suggestions.length > 0) {
+              e.preventDefault();
+              setSuggestions([]);
+              setActiveIdx(-1);
+              setUserNavigated(false);
+            }
           } else if (e.key === "Backspace" && !raw && recipients.length) {
             onChange(recipients.slice(0, -1));
           }
@@ -327,24 +401,32 @@ function RecipientField({
         onBlur={() => {
           setFocused(false);
           setSuggestions([]);
+          setActiveIdx(-1);
+          setUserNavigated(false);
           add(raw);
           onRawChange("");
         }}
       />
       {trailing}
-      {focused && suggestions.length > 0 && (
-        <ul className="ac-dropdown" role="listbox" aria-label={`${label} suggestions`}>
-          {suggestions.map((s) => (
+      {listOpen && (
+        <ul id={listId} className="ac-dropdown" role="listbox" aria-label={`${label} suggestions`}>
+          {suggestions.map((s, idx) => (
             <li
               key={s.addr}
-              className="ac-option"
+              id={`${id}-ac-${idx}`}
+              ref={(el) => {
+                optionRefs.current[idx] = el;
+              }}
+              className={`ac-option${idx === activeIdx ? " is-active" : ""}`}
               role="option"
+              aria-selected={idx === activeIdx}
+              onMouseEnter={() => {
+                setActiveIdx(idx);
+                setUserNavigated(true);
+              }}
               onMouseDown={(e) => {
                 e.preventDefault();
-                const formatted = s.name ? `${s.name} <${s.addr}>` : s.addr;
-                add(formatted);
-                onRawChange("");
-                setSuggestions([]);
+                commitSuggestion(s);
               }}
             >
               <span>{s.name ? `${s.name} <${s.addr}>` : s.addr}</span>
@@ -427,19 +509,24 @@ export function Compose() {
     return def ? splitAddresses(def.split(/[,;]/)) : [];
   });
   const [rawBcc, setRawBcc] = useState("");
-  const [showCc, setShowCc] = useState(() => getComposeDefaultsPref().autoCc.trim().length > 0);
-  const [showBcc, setShowBcc] = useState(() => getComposeDefaultsPref().autoBcc.trim().length > 0);
-  const [showReplyTo, setShowReplyTo] = useState(false);
+  const [composeUiInit] = useState(() => getComposeUiPrefs());
+  const [showCc, setShowCc] = useState(
+    () => composeUiInit.showCc || getComposeDefaultsPref().autoCc.trim().length > 0,
+  );
+  const [showBcc, setShowBcc] = useState(
+    () => composeUiInit.showBcc || getComposeDefaultsPref().autoBcc.trim().length > 0,
+  );
+  const [showReplyTo, setShowReplyTo] = useState(() => composeUiInit.showReplyTo);
   const [replyTo, setReplyTo] = useState("");
-  const [showPriority, setShowPriority] = useState(false);
+  const [showPriority, setShowPriority] = useState(() => composeUiInit.showPriority);
   const [priority, setPriority] = useState<"normal" | "high" | "low">("normal");
-  const [showMeeting, setShowMeeting] = useState(false);
+  const [showMeeting, setShowMeeting] = useState(() => composeUiInit.showMeeting);
   const [meetingTitle, setMeetingTitle] = useState("");
   const [meetingStart, setMeetingStart] = useState(() => defaultLocalDatetime(3600 * 1000));
   const [meetingEnd, setMeetingEnd] = useState(() => defaultLocalDatetime(2 * 3600 * 1000));
   const [meetingLocation, setMeetingLocation] = useState("");
   const [richText, setRichText] = useState(true);
-  const [showTextBar, setShowTextBar] = useState(true);
+  const [showTextBar, setShowTextBar] = useState(() => composeUiInit.showTextBar);
   const [subject, setSubject] = useState("");
   const [inReplyTo, setInReplyTo] = useState<string | null>(null);
   const [references, setReferences] = useState<readonly string[]>([]);
@@ -1744,9 +1831,12 @@ export function Compose() {
               if (!richText) {
                 setRichText(true);
                 setShowTextBar(true);
+                setComposeUiPrefs({ showTextBar: true });
                 markDirty();
               } else {
-                setShowTextBar((v) => !v);
+                const next = !showTextBar;
+                setShowTextBar(next);
+                setComposeUiPrefs({ showTextBar: next });
               }
             }}
             onKeyDown={(e) => {
@@ -1755,9 +1845,12 @@ export function Compose() {
                 if (!richText) {
                   setRichText(true);
                   setShowTextBar(true);
+                  setComposeUiPrefs({ showTextBar: true });
                   markDirty();
                 } else {
-                  setShowTextBar((v) => !v);
+                  const next = !showTextBar;
+                  setShowTextBar(next);
+                  setComposeUiPrefs({ showTextBar: next });
                 }
               }
             }}
@@ -1872,7 +1965,11 @@ export function Compose() {
                   <input
                     type="checkbox"
                     checked={showCc}
-                    onChange={(e) => setShowCc(e.target.checked)}
+                    onChange={(e) => {
+                      const on = e.target.checked;
+                      setShowCc(on);
+                      setComposeUiPrefs({ showCc: on });
+                    }}
                   />
                   <span>Cc field</span>
                 </label>
@@ -1880,7 +1977,11 @@ export function Compose() {
                   <input
                     type="checkbox"
                     checked={showBcc}
-                    onChange={(e) => setShowBcc(e.target.checked)}
+                    onChange={(e) => {
+                      const on = e.target.checked;
+                      setShowBcc(on);
+                      setComposeUiPrefs({ showBcc: on });
+                    }}
                   />
                   <span>Bcc field</span>
                 </label>
@@ -1888,7 +1989,11 @@ export function Compose() {
                   <input
                     type="checkbox"
                     checked={showReplyTo}
-                    onChange={(e) => setShowReplyTo(e.target.checked)}
+                    onChange={(e) => {
+                      const on = e.target.checked;
+                      setShowReplyTo(on);
+                      setComposeUiPrefs({ showReplyTo: on });
+                    }}
                   />
                   <span>Reply-To address</span>
                 </label>
@@ -1896,7 +2001,11 @@ export function Compose() {
                   <input
                     type="checkbox"
                     checked={showPriority}
-                    onChange={(e) => setShowPriority(e.target.checked)}
+                    onChange={(e) => {
+                      const on = e.target.checked;
+                      setShowPriority(on);
+                      setComposeUiPrefs({ showPriority: on });
+                    }}
                   />
                   <span>Priority</span>
                 </label>
@@ -1904,7 +2013,11 @@ export function Compose() {
                   <input
                     type="checkbox"
                     checked={showMeeting}
-                    onChange={(e) => setShowMeeting(e.target.checked)}
+                    onChange={(e) => {
+                      const on = e.target.checked;
+                      setShowMeeting(on);
+                      setComposeUiPrefs({ showMeeting: on });
+                    }}
                   />
                   <span>Meeting invite (.ics)</span>
                 </label>
@@ -2303,6 +2416,7 @@ export function Compose() {
                 const next = !(showCc || showBcc);
                 setShowCc(next);
                 setShowBcc(next);
+                setComposeUiPrefs({ showCc: next, showBcc: next });
               }}
               onKeyDown={(e) => {
                 if (e.key === "Enter" || e.key === " ") {
@@ -2310,6 +2424,7 @@ export function Compose() {
                   const next = !(showCc || showBcc);
                   setShowCc(next);
                   setShowBcc(next);
+                  setComposeUiPrefs({ showCc: next, showBcc: next });
                 }
               }}
             >

@@ -57,6 +57,21 @@ impl<'a> CardDavClient<'a> {
             &h0,
             Some(propfind_principal_xml()),
         )?;
+        let r = if matches!(r.status, 301 | 302 | 307 | 308) {
+            if let Some(loc) = r.location.as_deref() {
+                let target = resolve_href(&well_known, loc);
+                self.http.dav_request(
+                    DavMethod::Propfind,
+                    &target,
+                    &h0,
+                    Some(propfind_principal_xml()),
+                )?
+            } else {
+                r
+            }
+        } else {
+            r
+        };
         let probe = if (200..300).contains(&r.status) {
             r
         } else {

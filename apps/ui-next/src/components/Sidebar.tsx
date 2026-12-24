@@ -1,10 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Icon, type IconName } from "./Icon";
 import { DEFAULT_SIDEBAR_W, setSidebarWidthPref, TAG_COLOURS, type MailTag } from "../lib/prefs";
 import type { AccountStatus } from "../ipc/AccountStatus";
 import type { SyncProgress } from "../ipc/SyncProgress";
 import type { SmartMailbox } from "../ipc/SmartMailbox";
 import type { UnifiedKind } from "../lib/store";
+import { buildAccountFolderTree, type FolderNode } from "../lib/folderTree";
 
 interface Row {
   readonly kind: "row";
@@ -105,8 +107,13 @@ const STATUS_TITLE = {
  */
 export interface StoreBox {
   readonly id: number;
+  readonly accountId: number;
+  readonly parentId: number | null;
   readonly name: string;
+  readonly path: string;
+  readonly delimiter: string | null;
   readonly role: string | null;
+  readonly total: number;
   readonly unread: number;
   readonly accountName: string;
 }
@@ -173,7 +180,11 @@ interface Props {
   readonly selectedSmart?: number;
   readonly onAddAccount?: () => void;
   readonly onMoveMessages?: (ids: readonly number[], destMailboxId: number) => void;
-  readonly onCreateMailbox?: (accountId: number, name: string) => Promise<void>;
+  readonly onCreateMailbox?: (
+    accountId: number,
+    name: string,
+    parentId?: number | null,
+  ) => Promise<void> | void;
   readonly unifiedView?: UnifiedKind | null;
   readonly onSelectUnified?: (kind: UnifiedKind) => void;
   readonly onMarkAllReadMailbox?: (mailboxId: number) => void;
@@ -385,24 +396,56 @@ export function Sidebar(p: Props) {
   const [newSmartQuery, setNewSmartQuery] = useState("");
   const [newSmartErr, setNewSmartErr] = useState<string | null>(null);
   const [addingFolderAcct, setAddingFolderAcct] = useState<number | null>(null);
+  const [addingSubfolderParent, setAddingSubfolderParent] = useState<{
+    accountId: number;
+    parentId: number;
+    parentKey: string;
+  } | null>(null);
   const [addingTag, setAddingTag] = useState(false);
   const [newTagName, setNewTagName] = useState("");
   const [newTagColour, setNewTagColour] = useState<string>(TAG_COLOURS[0]);
   const [newFolderName, setNewFolderName] = useState("");
+  const [newSubfolderName, setNewSubfolderName] = useState("");
   const [renamingId, setRenamingId] = useState<number | null>(null);
   const [renameVal, setRenameVal] = useState("");
   const [mbMenu, setMbMenu] = useState<{
     id: number;
+    accountId: number;
     name: string;
     role: string | null;
     x: number;
     y: number;
   } | null>(null);
+  const mbMenuRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = mbMenuRef.current;
+    if (!mbMenu || !el) return;
+    const rect = el.getBoundingClientRect();
+    const pad = 8;
+    const left = Math.max(pad, Math.min(mbMenu.x, window.innerWidth - rect.width - pad));
+    let top: number;
+    if (mbMenu.y + rect.height + pad <= window.innerHeight) {
+      top = mbMenu.y;
+    } else if (mbMenu.y - rect.height >= pad) {
+      top = mbMenu.y - rect.height;
+    } else {
+      top = Math.max(pad, window.innerHeight - rect.height - pad);
+    }
+    el.style.left = `${left}px`;
+    el.style.top = `${top}px`;
+  }, [mbMenu]);
   useEffect(() => {
     if (!mbMenu) return;
     const close = () => setMbMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
     window.addEventListener("pointerdown", close);
-    return () => window.removeEventListener("pointerdown", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("keydown", onKey);
+    };
   }, [mbMenu]);
   const out: React.ReactNode[] = [];
   let hidden = false;
@@ -793,10 +836,11 @@ export function Sidebar(p: Props) {
                 e.preventDefault();
                 setMbMenu({
                   id: b.id,
+                  accountId: b.accountId,
                   name: b.name,
                   role: b.role,
-                  x: Math.min(e.clientX, window.innerWidth - 190),
-                  y: Math.min(e.clientY, window.innerHeight - 150),
+                  x: e.clientX,
+                  y: e.clientY,
                 });
               }}
               onKeyDown={(e) => {
@@ -1244,10 +1288,60 @@ export function Sidebar(p: Props) {
           </div>,
         );
       }
-      for (const b of list) {
+      const renderFolderNode = (node: FolderNode) => {
+        const hasKids = node.children.length > 0;
+        const collapseKey = `folder:${node.key}`;
+        const folderCollapsed = hasKids && p.collapsed.has(collapseKey);
+        const indentPx = node.depth > 0 ? 8 + Math.min(node.depth, 6) * 14 : undefined;
+        const rowStyle = indentPx !== undefined ? { paddingInlineStart: `${indentPx}px` } : undefined;
+
+        if (node.box === null) {
+          out.push(
+            <div
+              key={node.key}
+              className="row sb-folder-virtual"
+              style={rowStyle}
+              role="button"
+              tabIndex={0}
+              aria-expanded={!folderCollapsed}
+              title={node.fullLabel}
+              onClick={() => p.onToggleSection(collapseKey)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  p.onToggleSection(collapseKey);
+                } else if (e.key === "ArrowRight" && folderCollapsed) {
+                  e.preventDefault();
+                  p.onToggleSection(collapseKey);
+                } else if (e.key === "ArrowLeft" && !folderCollapsed) {
+                  e.preventDefault();
+                  p.onToggleSection(collapseKey);
+                }
+              }}
+            >
+              <span
+                className={`chev${!folderCollapsed ? " open" : ""}`}
+                aria-hidden="true"
+              >
+                <Icon name="chevron" size={10} />
+              </span>
+              <Icon name="folder" />
+              <span className="lbl">{node.name}</span>
+              <span className="count subtree">
+                {folderCollapsed && node.subtreeUnread > 0 ? node.subtreeUnread : ""}
+              </span>
+            </div>,
+          );
+          if (!folderCollapsed) {
+            for (const child of node.children) renderFolderNode(child);
+          }
+          return;
+        }
+
+        const b = node.box;
         if (renamingId === b.id && p.onRenameMailbox) {
           out.push(
-            <div key={`ren-mb-${b.id}`} className="row row-naming">
+            <div key={`ren-mb-${b.id}`} className="row row-naming" style={rowStyle}>
               <Icon name={mailboxIcon(b.role, b.name)} />
               <input
                 className="smart-name"
@@ -1270,66 +1364,149 @@ export function Sidebar(p: Props) {
               />
             </div>,
           );
-          continue;
-        }
-        out.push(
-          <div
-            key={`mb-${b.id}`}
-            className={`row${dropTargetId === b.id ? " drop-target" : ""}`}
-            role="button"
-            tabIndex={0}
-            aria-selected={isMailboxSelected(b)}
-            data-mailbox={b.id}
-            onClick={() => p.onSelect?.(b.id, b.name)}
-            onContextMenu={(e) => {
-              if (!p.onMarkAllReadMailbox && !p.onRenameMailbox && !p.onDeleteMailbox && !p.onEmptyMailbox && !p.onExportMailbox && !p.onRunRulesMailbox) return;
-              e.preventDefault();
-              setMbMenu({
-                id: b.id,
-                name: b.name,
-                role: b.role,
-                x: Math.min(e.clientX, window.innerWidth - 190),
-                y: Math.min(e.clientY, window.innerHeight - 150),
-              });
-            }}
-            onDragOver={(e) => {
-              if (!p.onMoveMessages) return;
-              if (e.dataTransfer.types.includes("application/x-lm-message-ids")) {
+        } else {
+          const showRolledUp = folderCollapsed && node.subtreeUnread > b.unread;
+          const displayUnread = showRolledUp ? node.subtreeUnread : b.unread;
+          const unreadTitle = showRolledUp
+            ? `${b.unread} unread here, ${node.subtreeUnread} including subfolders`
+            : undefined;
+          out.push(
+            <div
+              key={`mb-${b.id}`}
+              className={`row${dropTargetId === b.id ? " drop-target" : ""}`}
+              style={rowStyle}
+              role="button"
+              tabIndex={0}
+              aria-selected={isMailboxSelected(b)}
+              aria-expanded={hasKids ? !folderCollapsed : undefined}
+              data-mailbox={b.id}
+              title={node.depth > 0 ? node.fullLabel : undefined}
+              onClick={() => p.onSelect?.(b.id, b.name)}
+              onContextMenu={(e) => {
+                if (!p.onCreateMailbox && !p.onMarkAllReadMailbox && !p.onRenameMailbox && !p.onDeleteMailbox && !p.onEmptyMailbox && !p.onExportMailbox && !p.onRunRulesMailbox) return;
                 e.preventDefault();
-                e.dataTransfer.dropEffect = "move";
-                if (dropTargetId !== b.id) setDropTargetId(b.id);
-              }
-            }}
-            onDragLeave={() => {
-              if (dropTargetId === b.id) setDropTargetId(null);
-            }}
-            onDrop={(e) => {
-              setDropTargetId(null);
-              if (!p.onMoveMessages) return;
-              const raw = e.dataTransfer.getData("application/x-lm-message-ids");
-              if (!raw) return;
-              e.preventDefault();
-              try {
-                const ids = JSON.parse(raw) as number[];
-                if (Array.isArray(ids) && ids.length > 0) {
-                  p.onMoveMessages(ids, b.id);
+                setMbMenu({
+                  id: b.id,
+                  accountId: b.accountId,
+                  name: b.name,
+                  role: b.role,
+                  x: e.clientX,
+                  y: e.clientY,
+                });
+              }}
+              onDragOver={(e) => {
+                if (!p.onMoveMessages) return;
+                if (e.dataTransfer.types.includes("application/x-lm-message-ids")) {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = "move";
+                  if (dropTargetId !== b.id) setDropTargetId(b.id);
                 }
-              } catch {
-                // ignore malformed drag payload
-              }
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
+              }}
+              onDragLeave={() => {
+                if (dropTargetId === b.id) setDropTargetId(null);
+              }}
+              onDrop={(e) => {
+                setDropTargetId(null);
+                if (!p.onMoveMessages) return;
+                const raw = e.dataTransfer.getData("application/x-lm-message-ids");
+                if (!raw) return;
                 e.preventDefault();
-                p.onSelect?.(b.id, b.name);
-              }
-            }}
-          >
-            <Icon name={mailboxIcon(b.role, b.name)} />
-            <span className="lbl">{b.name}</span>
-            <span className="count">{b.unread > 0 ? b.unread : ""}</span>
-          </div>,
-        );
+                try {
+                  const ids = JSON.parse(raw) as number[];
+                  if (Array.isArray(ids) && ids.length > 0) {
+                    p.onMoveMessages(ids, b.id);
+                  }
+                } catch {
+                  // ignore malformed drag payload
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  p.onSelect?.(b.id, b.name);
+                } else if (e.key === "ArrowRight" && hasKids && folderCollapsed) {
+                  e.preventDefault();
+                  p.onToggleSection(collapseKey);
+                } else if (e.key === "ArrowLeft" && hasKids && !folderCollapsed) {
+                  e.preventDefault();
+                  p.onToggleSection(collapseKey);
+                }
+              }}
+            >
+              {hasKids && (
+                <span
+                  className={`chev${!folderCollapsed ? " open" : ""}`}
+                  role="button"
+                  tabIndex={-1}
+                  aria-label={`${folderCollapsed ? "Expand" : "Collapse"} ${b.name}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    p.onToggleSection(collapseKey);
+                  }}
+                >
+                  <Icon name="chevron" size={10} />
+                </span>
+              )}
+              <Icon name={mailboxIcon(b.role, b.name)} />
+              <span className="lbl">{b.name}</span>
+              <span
+                className={`count${showRolledUp ? " subtree" : ""}`}
+                title={unreadTitle}
+              >
+                {displayUnread > 0 ? displayUnread : ""}
+              </span>
+            </div>,
+          );
+        }
+
+        if (addingSubfolderParent?.parentId === b.id && p.onCreateMailbox) {
+          const subIndent = 8 + Math.min(node.depth + 1, 6) * 14;
+          out.push(
+            <div
+              key={`add-sub-${b.id}`}
+              className="row row-naming"
+              style={{ paddingInlineStart: `${subIndent}px` }}
+            >
+              <Icon name="folder" />
+              <input
+                className="smart-name"
+                autoFocus
+                placeholder={`New subfolder in ${b.name}`}
+                aria-label={`New subfolder in ${b.name}`}
+                value={newSubfolderName}
+                onChange={(e) => setNewSubfolderName(e.currentTarget.value)}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === "Enter" && newSubfolderName.trim()) {
+                    e.preventDefault();
+                    const nm = newSubfolderName.trim();
+                    const pid = addingSubfolderParent.parentId;
+                    const aid = addingSubfolderParent.accountId;
+                    setAddingSubfolderParent(null);
+                    setNewSubfolderName("");
+                    void p.onCreateMailbox!(aid, nm, pid);
+                  } else if (e.key === "Escape") {
+                    setAddingSubfolderParent(null);
+                    setNewSubfolderName("");
+                  }
+                }}
+                onBlur={() => {
+                  setAddingSubfolderParent(null);
+                  setNewSubfolderName("");
+                }}
+              />
+            </div>,
+          );
+        }
+
+        if (!folderCollapsed) {
+          for (const child of node.children) renderFolderNode(child);
+        }
+      };
+
+      const folderTree = buildAccountFolderTree(list);
+      for (const node of folderTree) {
+        renderFolderNode(node);
       }
     }
     if (p.mailTags && p.onSelectTag) {
@@ -1482,8 +1659,9 @@ export function Sidebar(p: Props) {
         <div className="sidebar-scroll">
           {out}
         </div>
-        {mbMenu && (
+        {mbMenu && createPortal(
           <div
+            ref={mbMenuRef}
             className="dropdown ctx-menu"
             role="menu"
             style={{ left: mbMenu.x, top: mbMenu.y }}
@@ -1568,6 +1746,30 @@ export function Sidebar(p: Props) {
                 <span className="maccel" />
               </button>
             )}
+            {p.onCreateMailbox && (
+              <button
+                type="button"
+                role="menuitem"
+                className="mi ctx-item"
+                onClick={() => {
+                  const key = `folder:mb:${mbMenu.id}`;
+                  if (p.collapsed.has(key)) {
+                    p.onToggleSection(key);
+                  }
+                  setAddingSubfolderParent({
+                    accountId: mbMenu.accountId,
+                    parentId: mbMenu.id,
+                    parentKey: key,
+                  });
+                  setNewSubfolderName("");
+                  setMbMenu(null);
+                }}
+              >
+                <span className="mcheck" />
+                <span>New Subfolder…</span>
+                <span className="maccel" />
+              </button>
+            )}
             {!["inbox", "sent", "drafts", "archive", "junk", "trash"].includes(
               mbMenu.role ?? "",
             ) && (
@@ -1605,7 +1807,8 @@ export function Sidebar(p: Props) {
                 )}
               </>
             )}
-          </div>
+          </div>,
+          document.body,
         )}
         <SidebarSplitter />
       </aside>

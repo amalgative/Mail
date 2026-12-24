@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { compareText } from "../lib/collate";
 import type { MessageWindow } from "../lib/window";
@@ -7,7 +8,14 @@ import { formatListDate } from "../lib/format";
 import { describe, isEmpty, matches, type Query } from "../lib/query";
 import { Icon } from "./Icon";
 import { FLAG_COLOURS, flagColourHex } from "../lib/flags";
-import { DEFAULT_LIST_W, getAccountColour, setListWidthPref, type MailTag } from "../lib/prefs";
+import {
+  DEFAULT_LIST_W,
+  getAccountColour,
+  getDensityPref,
+  setListWidthPref,
+  type ListDensity,
+  type MailTag,
+} from "../lib/prefs";
 import { avatarColour, getCachedContactPhotoUrl, loadContactPhotoUrl } from "../lib/avatar";
 import { recordListWork } from "../lib/frames";
 
@@ -24,6 +32,7 @@ export type ContextMessageAction =
   | "toggleFlag"
   | "archive"
   | "junk"
+  | "notJunk"
   | "blockSender"
   | "createRule"
   | "muteThread"
@@ -65,7 +74,7 @@ interface Props {
   readonly contactLookup?: ReadonlyMap<string, { id: number; displayName: string; isVip: boolean }>;
   readonly onOpenPopout?: (messageId: number) => void;
   readonly onBulkAction?: (
-    action: "markRead" | "archive" | "move" | "tag" | "delete" | "clear",
+    action: "markRead" | "archive" | "move" | "tag" | "delete" | "clear" | "notJunk",
   ) => void;
   readonly onRowAction?: (messageId: number, action: RowHoverAction) => void;
   /**
@@ -91,7 +100,8 @@ interface Props {
 }
 
 /** 03 §5: fixed row heights per density, so scroll position math is exact. */
-const ROW_H = 72;
+const ROW_H_COMFORTABLE = 72;
+const ROW_H_COMPACT = 46;
 
 const SORTS: Record<SortKey, (a: Message, b: Message) => number> = {
   date: (a, b) => b.ts - a.ts,
@@ -185,6 +195,25 @@ export function MessageList(p: Props) {
     flagged: boolean;
     muted: boolean;
   } | null>(null);
+  const ctxMenuRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const el = ctxMenuRef.current;
+    if (!ctxMenu || !el) return;
+    const rect = el.getBoundingClientRect();
+    const pad = 8;
+    const left = Math.max(pad, Math.min(ctxMenu.x, window.innerWidth - rect.width - pad));
+    let top: number;
+    if (ctxMenu.y + rect.height + pad <= window.innerHeight) {
+      top = ctxMenu.y;
+    } else if (ctxMenu.y - rect.height >= pad) {
+      top = ctxMenu.y - rect.height;
+    } else {
+      top = Math.max(pad, window.innerHeight - rect.height - pad);
+    }
+    el.style.left = `${left}px`;
+    el.style.top = `${top}px`;
+  }, [ctxMenu]);
 
   useEffect(() => {
     if (!ctxMenu) return;
@@ -207,25 +236,40 @@ export function MessageList(p: Props) {
       p.onSelect(m.id, { range: false, toggle: false });
     }
     setCtxMenu({
-      x: Math.min(e.clientX, window.innerWidth - 210),
-      y: Math.min(e.clientY, window.innerHeight - 280),
+      x: e.clientX,
+      y: e.clientY,
       msgId: m.id,
       unread: Boolean(m.unread),
       flagged: Boolean(m.flagged),
       muted: Boolean(p.mutedThreads?.has(m.parent ?? m.id)),
     });
   };
+  const [density, setDensity] = useState<ListDensity>(() => getDensityPref());
+  useEffect(() => {
+    const sync = () => setDensity(getDensityPref());
+    window.addEventListener("lm-density-changed", sync);
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener("lm-density-changed", sync);
+      window.removeEventListener("storage", sync);
+    };
+  }, []);
+  const rowH = density === "compact" ? ROW_H_COMPACT : ROW_H_COMFORTABLE;
+
   // ⚠ Hooks run on every render, so the virtualiser is constructed either way
   // and simply counts zero rows when it is not driving the list.
   const rowWindow = useVirtualizer({
     count: virtual ? p.window!.total : 0,
     getScrollElement: () => scroller.current,
-    estimateSize: () => ROW_H,
+    estimateSize: () => rowH,
     // ⚠ Eight rows either side. Enough that a fast wheel does not expose a
     // placeholder on this machine, small enough that the ~30 DOM rows 03 §5
     // promises stays true.
     overscan: 8,
   });
+  useEffect(() => {
+    rowWindow.measure();
+  }, [rowH, rowWindow]);
   const items = rowWindow.getVirtualItems();
   // ⚠ Asking during render, not in an effect: the pages are wanted for the
   // frame being built, and `ensure` is idempotent and returns immediately for
@@ -237,7 +281,6 @@ export function MessageList(p: Props) {
   return (
     <div
       className="list"
-      ref={scroller}
       role="grid"
       aria-label="Messages"
       // ⚠⚠ THE TRUE SET, NOT THE RENDERED WINDOW — 03 §5 §534 says so in
@@ -245,6 +288,10 @@ export function MessageList(p: Props) {
       // and the list held 200. A screen reader announced "row 3 of 200".
       aria-rowcount={virtual ? p.window!.total : p.messages.length}
     >
+      <div
+        className={`list-scroll${p.showResizeHandle ? " has-splitter" : ""}`}
+        ref={scroller}
+      >
       {/* §5 said this header "appears on hover". It did, by switching from
           `display: none` to `display: flex` — so it ENTERED THE LAYOUT and
           shoved every row down ~26px the moment the pointer crossed the list,
@@ -314,13 +361,24 @@ export function MessageList(p: Props) {
           {!confirmEmpty ? (
             <>
               <span>Items in {p.emptyableLabel}</span>
-              <button
-                type="button"
-                className="btn danger"
-                onClick={() => setConfirmEmpty(true)}
-              >
-                Empty {p.emptyableLabel}
-              </button>
+              <div className="empty-box-acts">
+                {p.emptyableLabel === "Junk" && p.selection.size > 0 && p.onBulkAction && (
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={() => p.onBulkAction!("notJunk")}
+                  >
+                    Not Junk
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn danger"
+                  onClick={() => setConfirmEmpty(true)}
+                >
+                  Empty {p.emptyableLabel}
+                </button>
+              </div>
             </>
           ) : (
             <>
@@ -352,6 +410,15 @@ export function MessageList(p: Props) {
             <button type="button" className="btn" onClick={() => p.onBulkAction!("markRead")}>
               Read
             </button>
+            {p.emptyableLabel === "Junk" && (
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() => p.onBulkAction!("notJunk")}
+              >
+                Not Junk
+              </button>
+            )}
             <button type="button" className="btn" onClick={() => p.onBulkAction!("archive")}>
               Archive
             </button>
@@ -380,7 +447,7 @@ export function MessageList(p: Props) {
               <div
                 key={item.key}
                 className="vrow"
-                style={{ transform: `translateY(${item.start}px)`, height: `${ROW_H}px` }}
+                style={{ transform: `translateY(${item.start}px)`, height: `${rowH}px` }}
               >
                 {m ? (
                   <Row m={m} index={item.index} now={now} p={p} onContextMenu={onRowContextMenu} />
@@ -463,9 +530,11 @@ export function MessageList(p: Props) {
           });
         })()
       )}
+      </div>
 
-      {ctxMenu && p.onContextAction && (
+      {ctxMenu && p.onContextAction && createPortal(
         <div
+          ref={ctxMenuRef}
           className="dropdown ctx-menu"
           role="menu"
           style={{ left: ctxMenu.x, top: ctxMenu.y }}
@@ -583,12 +652,12 @@ export function MessageList(p: Props) {
             role="menuitem"
             className="mi ctx-item"
             onClick={() => {
-              p.onContextAction!("junk");
+              p.onContextAction!(p.emptyableLabel === "Junk" ? "notJunk" : "junk");
               setCtxMenu(null);
             }}
           >
             <span className="mcheck" />
-            <span>Mark as Junk</span>
+            <span>{p.emptyableLabel === "Junk" ? "Mark as Not Junk" : "Mark as Junk"}</span>
             <span className="maccel" />
           </button>
           <button
@@ -704,7 +773,8 @@ export function MessageList(p: Props) {
               ))}
             </>
           )}
-        </div>
+        </div>,
+        document.body,
       )}
       {p.showResizeHandle && (
         <div
@@ -717,6 +787,12 @@ export function MessageList(p: Props) {
           onPointerDown={(e) => {
             e.preventDefault();
             const target = e.currentTarget;
+            const pid = e.pointerId;
+            try {
+              target.setPointerCapture(pid);
+            } catch {
+              // ignore if capture unavailable
+            }
             const startX = e.clientX;
             const startW = target.parentElement?.getBoundingClientRect().width ?? DEFAULT_LIST_W;
             target.classList.add("dragging");
@@ -725,6 +801,11 @@ export function MessageList(p: Props) {
               setListWidthPref(startW + (ev.clientX - startX));
             };
             const onUp = () => {
+              try {
+                target.releasePointerCapture(pid);
+              } catch {
+                // ignore
+              }
               target.classList.remove("dragging");
               document.body.classList.remove("is-resizing-col");
               window.removeEventListener("pointermove", onMove);

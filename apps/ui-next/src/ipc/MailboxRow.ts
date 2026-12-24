@@ -3,7 +3,7 @@
 /**
  * One mailbox in the sidebar — 03 §4.
  */
-export type MailboxRow = { id: bigint, accountId: bigint, accountName: string, 
+export type MailboxRow = { id: bigint, accountId: bigint, accountName: string, parentId: bigint | null, delimiter: string | null, 
 /**
  * Leaf name, decoded.
  */

@@ -109,6 +109,9 @@ export function setDensityPref(density: ListDensity): void {
   if (typeof document !== "undefined") {
     document.documentElement.dataset.density = density;
   }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("lm-density-changed", { detail: density }));
+  }
 }
 
 export function getLocalePref(): AppLocale {
@@ -319,7 +322,7 @@ export function setSidebarWidthPref(px: number): number {
 }
 
 export function setListWidthPref(px: number): number {
-  const clamped = Math.max(220, Math.min(540, Math.round(px)));
+  const clamped = Math.max(220, Math.min(640, Math.round(px)));
   try {
     localStorage.setItem(LIST_W_KEY, String(clamped));
   } catch {
@@ -1198,4 +1201,55 @@ export function setSettingsSizePref(size: { width: number; height: number } | nu
   } catch {
     // ignore
   }
+}
+
+const COMPOSE_UI_PREFS_KEY = "lm-mail:compose-ui-prefs";
+
+export interface ComposeUiPrefs {
+  readonly showTextBar: boolean;
+  readonly showCc: boolean;
+  readonly showBcc: boolean;
+  readonly showReplyTo: boolean;
+  readonly showPriority: boolean;
+  readonly showMeeting: boolean;
+}
+
+const DEFAULT_COMPOSE_UI_PREFS: ComposeUiPrefs = {
+  showTextBar: true,
+  showCc: false,
+  showBcc: false,
+  showReplyTo: false,
+  showPriority: false,
+  showMeeting: false,
+};
+
+export function getComposeUiPrefs(): ComposeUiPrefs {
+  try {
+    const raw = localStorage.getItem(COMPOSE_UI_PREFS_KEY);
+    if (!raw) return DEFAULT_COMPOSE_UI_PREFS;
+    const p = JSON.parse(raw) as Partial<Record<keyof ComposeUiPrefs, unknown>>;
+    return {
+      showTextBar: typeof p.showTextBar === "boolean" ? p.showTextBar : DEFAULT_COMPOSE_UI_PREFS.showTextBar,
+      showCc: typeof p.showCc === "boolean" ? p.showCc : DEFAULT_COMPOSE_UI_PREFS.showCc,
+      showBcc: typeof p.showBcc === "boolean" ? p.showBcc : DEFAULT_COMPOSE_UI_PREFS.showBcc,
+      showReplyTo: typeof p.showReplyTo === "boolean" ? p.showReplyTo : DEFAULT_COMPOSE_UI_PREFS.showReplyTo,
+      showPriority: typeof p.showPriority === "boolean" ? p.showPriority : DEFAULT_COMPOSE_UI_PREFS.showPriority,
+      showMeeting: typeof p.showMeeting === "boolean" ? p.showMeeting : DEFAULT_COMPOSE_UI_PREFS.showMeeting,
+    };
+  } catch {
+    return DEFAULT_COMPOSE_UI_PREFS;
+  }
+}
+
+export function setComposeUiPrefs(patch: Partial<ComposeUiPrefs>): ComposeUiPrefs {
+  const next: ComposeUiPrefs = {
+    ...getComposeUiPrefs(),
+    ...patch,
+  };
+  try {
+    localStorage.setItem(COMPOSE_UI_PREFS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  return next;
 }

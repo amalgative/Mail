@@ -13,7 +13,7 @@ export function DraftsView({
   readonly onNewMessage: () => void;
 }) {
   return (
-    <div className="outbox-view">
+    <div className="outbox-pane">
       <div className="outbox-head">
         <h2>Drafts ({drafts.length})</h2>
         <button type="button" className="btn primary" onClick={onNewMessage}>

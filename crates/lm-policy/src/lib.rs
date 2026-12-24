@@ -129,7 +129,9 @@ impl std::error::Error for Denied {}
 pub struct EgressPolicy {
     mode: Option<EgressMode>,
     mail_or_calendar: BTreeSet<String>,
+    mail_or_calendar_suffixes: BTreeSet<String>,
     service: BTreeSet<String>,
+    service_suffixes: BTreeSet<String>,
 }
 
 impl EgressPolicy {
@@ -157,6 +159,18 @@ impl EgressPolicy {
         match kind {
             HostKind::MailOrCalendar => self.mail_or_calendar.insert(normalised),
             HostKind::Service => self.service.insert(normalised),
+        };
+        Ok(())
+    }
+
+    /// Adds a normalised domain suffix whose exact host and dot-boundary proper
+    /// subdomains are permitted (e.g. `icloud.com` matches `p123-caldav.icloud.com`
+    /// but never `evilicloud.com` or `icloud.com.evil.test`).
+    pub fn allow_subdomain_suffix(&mut self, suffix: &str, kind: HostKind) -> Result<(), Denied> {
+        let normalised = normalise_host(suffix.trim_start_matches('.'))?;
+        match kind {
+            HostKind::MailOrCalendar => self.mail_or_calendar_suffixes.insert(normalised),
+            HostKind::Service => self.service_suffixes.insert(normalised),
         };
         Ok(())
     }
@@ -270,12 +284,27 @@ impl EgressPolicy {
             return Ok(());
         }
 
+        let matches_suffix = |set: &BTreeSet<String>| {
+            set.iter().any(|s| {
+                name == s.as_str()
+                    || (name.len() > s.len()
+                        && name.ends_with(s.as_str())
+                        && name.as_bytes()[name.len() - s.len() - 1] == b'.')
+            })
+        };
+
         let allowed = match mode {
             // Switching to local-only must not break the user's mail, so the
             // mail and calendar hosts survive and everything else does not.
-            EgressMode::LocalOnly => self.mail_or_calendar.contains(name),
+            EgressMode::LocalOnly => {
+                self.mail_or_calendar.contains(name)
+                    || matches_suffix(&self.mail_or_calendar_suffixes)
+            }
             EgressMode::Configured => {
-                self.mail_or_calendar.contains(name) || self.service.contains(name)
+                self.mail_or_calendar.contains(name)
+                    || matches_suffix(&self.mail_or_calendar_suffixes)
+                    || self.service.contains(name)
+                    || matches_suffix(&self.service_suffixes)
             }
             EgressMode::Open => true,
         };
@@ -893,6 +922,7 @@ pub struct DavResponse {
     pub status: u16,
     pub etag: Option<String>,
     pub content_type: Option<String>,
+    pub location: Option<String>,
     pub body: String,
 }
 
@@ -1010,6 +1040,11 @@ impl HttpClient {
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .map(|s| s.to_owned());
+        let location = resp
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_owned());
 
         let mut buf = Vec::new();
         std::io::Read::take(resp, MAX_DAV_BODY)
@@ -1021,6 +1056,7 @@ impl HttpClient {
             status,
             etag,
             content_type,
+            location,
             body,
         })
     }
@@ -1575,5 +1611,22 @@ mod http_tests {
             .get_sse_stream("https://api.anthropic.com/v1/events", &[], |_| true)
             .expect_err("must deny hosted GET SSE in LocalOnly");
         assert!(matches!(err6, HttpError::Denied(Denied::Host { .. })));
+    }
+
+    #[test]
+    fn allow_subdomain_suffix_enforces_dot_boundary() {
+        let mut policy = EgressPolicy::new(EgressMode::Configured);
+        policy
+            .allow_subdomain_suffix("icloud.com", HostKind::MailOrCalendar)
+            .expect("suffix");
+        assert!(policy.check("https://caldav.icloud.com/").is_ok());
+        assert!(policy
+            .check("https://p123-caldav.icloud.com/123/calendars/")
+            .is_ok());
+        assert!(policy
+            .check("https://p123-contacts.icloud.com/123/carddavhome/")
+            .is_ok());
+        assert!(policy.check("https://evilicloud.com/").is_err());
+        assert!(policy.check("https://icloud.com.evil.test/").is_err());
     }
 }

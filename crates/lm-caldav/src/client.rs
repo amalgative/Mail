@@ -59,6 +59,21 @@ impl<'a> CalDavClient<'a> {
             &principal_headers,
             Some(propfind_principal_xml()),
         )?;
+        let resp = if matches!(resp.status, 301 | 302 | 307 | 308) {
+            if let Some(loc) = resp.location.as_deref() {
+                let target = resolve_href(&well_known, loc);
+                self.http.dav_request(
+                    DavMethod::Propfind,
+                    &target,
+                    &principal_headers,
+                    Some(propfind_principal_xml()),
+                )?
+            } else {
+                resp
+            }
+        } else {
+            resp
+        };
         let probe_url = if (200..300).contains(&resp.status) {
             resp
         } else {

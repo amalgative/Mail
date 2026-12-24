@@ -1310,10 +1310,20 @@ export async function moveMessages(
   }
 }
 
-export async function createMailbox(accountId: number, name: string): Promise<number> {
+export async function createMailbox(
+  accountId: number,
+  name: string,
+  parentId?: number | null,
+): Promise<number> {
   const invoke = invoker();
   if (!invoke) throw new Error("not running in the app");
-  return Number((await invoke("create_mailbox", { accountId, name })) as number);
+  return Number(
+    (await invoke("create_mailbox", {
+      accountId,
+      name,
+      parentId: parentId ?? null,
+    })) as number,
+  );
 }
 
 export async function createCalendar(name: string, colour: string): Promise<CalendarInfo> {

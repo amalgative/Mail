@@ -110,6 +110,8 @@ pub struct MailboxRow {
     pub id: i64,
     pub account_id: i64,
     pub account_name: String,
+    pub parent_id: Option<i64>,
+    pub delimiter: Option<String>,
     /// Leaf name, decoded.
     pub name: String,
     /// Full server path, which is what makes a nested mailbox identifiable.
@@ -140,6 +142,7 @@ pub fn mailboxes(conn: &rusqlite::Connection) -> Result<Vec<MailboxRow>, rusqlit
     let mut stmt = conn.prepare(
         "SELECT mb.id, mb.account_id,
                 COALESCE(a.display_name, a.email, 'Account'),
+                mb.parent_id, mb.delimiter,
                 mb.name, mb.path, mb.role,
                 (SELECT count(*) FROM message_mailboxes mm
                   WHERE mm.mailbox_id = mb.id
@@ -188,11 +191,13 @@ pub fn mailboxes(conn: &rusqlite::Connection) -> Result<Vec<MailboxRow>, rusqlit
                 id: r.get(0)?,
                 account_id: r.get(1)?,
                 account_name: r.get(2)?,
-                name: r.get(3)?,
-                path: r.get(4)?,
-                role: r.get(5)?,
-                total: r.get(6)?,
-                unread: r.get(7)?,
+                parent_id: r.get(3)?,
+                delimiter: r.get(4)?,
+                name: r.get(5)?,
+                path: r.get(6)?,
+                role: r.get(7)?,
+                total: r.get(8)?,
+                unread: r.get(9)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -1610,5 +1615,31 @@ mod mailbox_tests {
             )),
             Some("Check out https://example.com/some/very/long/path/here".into())
         );
+    }
+
+    #[test]
+    fn mailboxes_exposes_parent_id_and_delimiter() {
+        let (_dir, st) = store();
+        let c = st.conn();
+        c.execute(
+            "INSERT INTO mailboxes (id, account_id, parent_id, name, path, delimiter)
+             VALUES (10, 1, NULL, 'Work', 'Work', '/')",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO mailboxes (id, account_id, parent_id, name, path, delimiter)
+             VALUES (11, 1, 10, 'Clients', 'Work/Clients', '/')",
+            [],
+        )
+        .unwrap();
+
+        let rows = mailboxes(c).expect("mailboxes");
+        let work = rows.iter().find(|r| r.id == 10).expect("work");
+        let clients = rows.iter().find(|r| r.id == 11).expect("clients");
+        assert_eq!(work.parent_id, None);
+        assert_eq!(work.delimiter.as_deref(), Some("/"));
+        assert_eq!(clients.parent_id, Some(10));
+        assert_eq!(clients.delimiter.as_deref(), Some("/"));
     }
 }

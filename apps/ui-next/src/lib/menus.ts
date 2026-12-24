@@ -54,6 +54,7 @@ export interface MenuActions {
   readonly openSettings: () => void;
   readonly openOnboarding: () => void;
   readonly openAbout: () => void;
+  readonly checkForUpdates?: () => void;
   readonly openHelp: () => void;
   readonly supportDev?: () => void;
   readonly openShortcuts?: () => void;
@@ -112,6 +113,9 @@ export function buildMenus(s: MenuState, a: MenuActions): Menu[] {
       title: "Amalgative Mail",
       items: [
         { kind: "item", label: "About Amalgative Mail", run: a.openAbout },
+        ...(a.checkForUpdates
+          ? [{ kind: "item" as const, label: "Check for Updates…", run: a.checkForUpdates }]
+          : []),
         { kind: "separator" },
         { kind: "item", label: "Settings…", accel: `${mod}+,`, run: a.openSettings },
         { kind: "separator" },

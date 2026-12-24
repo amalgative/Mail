@@ -3769,11 +3769,43 @@ async fn move_messages(
     Ok(changed)
 }
 
+fn renamed_mailbox_path(old_path: &str, delim: &str, new_leaf: &str) -> String {
+    match old_path.rsplit_once(delim) {
+        Some((prefix, _)) => format!("{prefix}{delim}{new_leaf}"),
+        None => new_leaf.to_string(),
+    }
+}
+
+fn rewrite_descendant_mailbox_paths(
+    conn: &rusqlite::Connection,
+    account_id: i64,
+    old_path: &str,
+    new_path: &str,
+    delim: &str,
+) -> Result<usize, rusqlite::Error> {
+    let old_prefix = format!("{old_path}{delim}");
+    let new_prefix = format!("{new_path}{delim}");
+    let mut stmt = conn.prepare("SELECT id, path FROM mailboxes WHERE account_id = ?1")?;
+    let rows: Vec<(i64, String)> = stmt
+        .query_map([account_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut updated = 0usize;
+    let mut upd = conn.prepare("UPDATE mailboxes SET path = ?2 WHERE id = ?1")?;
+    for (id, path) in rows {
+        if let Some(rest) = path.strip_prefix(&old_prefix) {
+            let next_path = format!("{new_prefix}{rest}");
+            updated += upd.execute(rusqlite::params![id, next_path])?;
+        }
+    }
+    Ok(updated)
+}
+
 #[tauri::command]
 async fn create_mailbox(
     state: tauri::State<'_, StoreHandles>,
     account_id: i64,
     name: String,
+    parent_id: Option<i64>,
 ) -> Result<i64, String> {
     let trimmed = name.trim().to_string();
     if trimmed.is_empty() {
@@ -3781,6 +3813,9 @@ async fn create_mailbox(
     }
     if trimmed.chars().count() > 100 {
         return Err("folder name is too long".into());
+    }
+    if trimmed.chars().any(|c| c == '\r' || c == '\n' || c == '\0') {
+        return Err("folder name contains invalid control characters".into());
     }
     let now = unix_now();
     let mb_res = state
@@ -3796,24 +3831,90 @@ async fn create_mailbox(
             let Some(kind) = kind else {
                 return Ok(Err("account not found".to_string()));
             };
-            let exists: i64 = conn
+            let is_graph = ms_graph::is_graph_account(conn, account_id);
+            let default_delim: String = conn
                 .query_row(
-                    "SELECT count(*) FROM mailboxes WHERE account_id = ?1 AND lower(name) = lower(?2)",
-                    rusqlite::params![account_id, trimmed],
+                    "SELECT delimiter FROM mailboxes
+                      WHERE account_id = ?1 AND delimiter IS NOT NULL AND delimiter != ''
+                      LIMIT 1",
+                    [account_id],
                     |r| r.get(0),
                 )
-                .unwrap_or(0);
+                .unwrap_or_else(|_| "/".to_string());
+
+            let (eff_delim, full_path, parent_graph_fid) = if let Some(pid) = parent_id {
+                let parent_row: Option<(i64, String, Option<String>)> = conn
+                    .query_row(
+                        "SELECT account_id, path, delimiter FROM mailboxes WHERE id = ?1",
+                        [pid],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .ok();
+                let Some((p_acct, p_path, p_delim)) = parent_row else {
+                    return Ok(Err("parent folder not found".to_string()));
+                };
+                if p_acct != account_id {
+                    return Ok(Err("parent folder belongs to another account".to_string()));
+                }
+                let delim = p_delim
+                    .filter(|d| !d.is_empty())
+                    .unwrap_or_else(|| default_delim.clone());
+                if !is_graph && trimmed.contains(&delim) {
+                    return Ok(Err(format!("folder name cannot contain '{delim}'")));
+                }
+                let path = if is_graph {
+                    format!("graph:pending:{now}:{pid}:{trimmed}")
+                } else {
+                    format!("{p_path}{delim}{trimmed}")
+                };
+                let pgf = if is_graph {
+                    p_path.strip_prefix("graph:").map(str::to_string)
+                } else {
+                    None
+                };
+                (delim, path, pgf)
+            } else {
+                if !is_graph && trimmed.contains(&default_delim) {
+                    return Ok(Err(format!("folder name cannot contain '{default_delim}'")));
+                }
+                let path = if is_graph {
+                    format!("graph:pending:{now}:root:{trimmed}")
+                } else {
+                    trimmed.clone()
+                };
+                (default_delim.clone(), path, None)
+            };
+
+            let exists: i64 = if is_graph {
+                conn.query_row(
+                    "SELECT count(*) FROM mailboxes
+                      WHERE account_id = ?1
+                        AND COALESCE(parent_id, 0) = COALESCE(?2, 0)
+                        AND lower(name) = lower(?3)",
+                    rusqlite::params![account_id, parent_id, trimmed],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0)
+            } else {
+                conn.query_row(
+                    "SELECT count(*) FROM mailboxes
+                      WHERE account_id = ?1 AND lower(path) = lower(?2)",
+                    rusqlite::params![account_id, full_path],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0)
+            };
             if exists > 0 {
                 return Ok(Err(format!("folder \"{trimmed}\" already exists")));
             }
             if let Err(e) = conn.execute(
-                "INSERT INTO mailboxes (account_id, name, path) VALUES (?1, ?2, ?2)",
-                rusqlite::params![account_id, trimmed],
+                "INSERT INTO mailboxes (account_id, parent_id, name, path, delimiter)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![account_id, parent_id, trimmed, full_path, eff_delim],
             ) {
                 return Ok(Err(e.to_string()));
             }
             let mb_id = conn.last_insert_rowid();
-            let is_graph = ms_graph::is_graph_account(conn, account_id);
             let wake_imap = if kind == "imap" && !is_graph {
                 let _ = lm_store::operations::enqueue(
                     conn,
@@ -3821,9 +3922,9 @@ async fn create_mailbox(
                         account_id,
                         mailbox_id: Some(mb_id),
                         kind: lm_store::operations::OpKind::CreateMailbox,
-                        target: trimmed.clone(),
+                        target: full_path.clone(),
                         payload: Vec::new(),
-                        idempotency_key: format!("create-mb:{account_id}:{trimmed}:{now}"),
+                        idempotency_key: format!("create-mb:{account_id}:{full_path}:{now}"),
                     },
                     now,
                 );
@@ -3831,11 +3932,11 @@ async fn create_mailbox(
             } else {
                 false
             };
-            Ok(Ok((mb_id, wake_imap, is_graph, trimmed)))
+            Ok(Ok((mb_id, wake_imap, is_graph, trimmed, parent_graph_fid)))
         })
         .await
         .map_err(|e| e.to_string())??;
-    let (mb_id, wake_imap, is_graph, folder_name) = mb_res;
+    let (mb_id, wake_imap, is_graph, folder_name, parent_graph_fid) = mb_res;
     if is_graph {
         let writer = state.writer.clone();
         tokio::task::spawn_blocking(move || {
@@ -3844,6 +3945,7 @@ async fn create_mailbox(
                 account_id,
                 mb_id,
                 &folder_name,
+                parent_graph_fid.as_deref(),
                 now,
             );
         });
@@ -5072,38 +5174,58 @@ async fn rename_mailbox(
     if trimmed.is_empty() {
         return Err("folder name is required".into());
     }
+    if trimmed.chars().any(|c| c == '\r' || c == '\n' || c == '\0') {
+        return Err("folder name contains invalid control characters".into());
+    }
     let name_for_graph = trimmed.clone();
     let graph_meta = state
         .writer
         .write(move |conn| {
-            let role: Option<String> = conn
+            let row: Option<(i64, String, Option<String>, Option<String>)> = conn
                 .query_row(
-                    "SELECT role FROM mailboxes WHERE id = ?1",
+                    "SELECT account_id, path, delimiter, role FROM mailboxes WHERE id = ?1",
                     [mailbox_id],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
-                .ok()
-                .flatten();
+                .ok();
+            let Some((account_id, old_path, delimiter, role)) = row else {
+                return Ok(Err("folder not found".to_string()));
+            };
             if matches!(
                 role.as_deref(),
-                Some("inbox" | "sent" | "drafts" | "archive" | "junk" | "trash")
+                Some("inbox" | "sent" | "drafts" | "archive" | "junk" | "trash" | "all")
             ) {
                 return Ok(Err("cannot rename a system folder".to_string()));
             }
             let graph_meta = ms_graph::graph_mailbox_meta(conn, mailbox_id);
-            let res = if graph_meta.is_some() {
-                conn.execute(
+            if graph_meta.is_some() {
+                if let Err(e) = conn.execute(
                     "UPDATE mailboxes SET name = ?2 WHERE id = ?1",
                     rusqlite::params![mailbox_id, trimmed],
-                )
+                ) {
+                    return Ok(Err(e.to_string()));
+                }
             } else {
-                conn.execute(
-                    "UPDATE mailboxes SET name = ?2, path = ?2 WHERE id = ?1",
-                    rusqlite::params![mailbox_id, trimmed],
-                )
-            };
-            if let Err(e) = res {
-                return Ok(Err(e.to_string()));
+                let delim = delimiter
+                    .filter(|d| !d.is_empty())
+                    .unwrap_or_else(|| "/".to_string());
+                if trimmed.contains(&delim) {
+                    return Ok(Err(format!("folder name cannot contain '{delim}'")));
+                }
+                let new_path = renamed_mailbox_path(&old_path, &delim, &trimmed);
+                if let Err(e) = conn.execute(
+                    "UPDATE mailboxes SET name = ?2, path = ?3 WHERE id = ?1",
+                    rusqlite::params![mailbox_id, trimmed, new_path],
+                ) {
+                    return Ok(Err(e.to_string()));
+                }
+                if old_path != new_path {
+                    if let Err(e) = rewrite_descendant_mailbox_paths(
+                        conn, account_id, &old_path, &new_path, &delim,
+                    ) {
+                        return Ok(Err(e.to_string()));
+                    }
+                }
             }
             Ok(Ok(graph_meta))
         })
@@ -5824,6 +5946,10 @@ async fn create_account(
         // a tokio worker. Same hazard as the three this command already exists
         // to avoid.
         if matches!(outcome, setup_ipc::SetupOutcome::Created { .. }) {
+            let _ = writer.write_blocking(move |conn| {
+                let _ = dav_sync::ensure_provider_dav_sources_for_existing_accounts(conn, now);
+                Ok(())
+            });
             match sync_engine::start_or_restart(reader, writer, blobs) {
                 Ok(true) => println!("SYNC_ENGINE_STARTED"),
                 // ⚠ An account was just created, so `false` — meaning "no
@@ -5873,6 +5999,10 @@ async fn start_oauth(
         // launch, and at launch there were no accounts. Without this, an OAuth
         // sign-in finishes and nothing syncs until the app is restarted.
         if matches!(outcome, setup_ipc::SetupOutcome::Created { .. }) {
+            let _ = writer.write_blocking(move |conn| {
+                let _ = dav_sync::ensure_provider_dav_sources_for_existing_accounts(conn, now);
+                Ok(())
+            });
             match sync_engine::start_or_restart(reader, writer, blobs) {
                 Ok(true) => println!("SYNC_ENGINE_STARTED"),
                 Ok(false) => eprintln!(
@@ -5951,6 +6081,10 @@ async fn reconsent_account(
         // the engine is rebuilt from the store — the same reason
         // `create_account` restarts it.
         if matches!(outcome, setup_ipc::SetupOutcome::Created { .. }) {
+            let _ = writer.write_blocking(move |conn| {
+                let _ = dav_sync::ensure_provider_dav_sources_for_existing_accounts(conn, now);
+                Ok(())
+            });
             match sync_engine::start_or_restart(reader, writer, blobs) {
                 Ok(true) => println!("SYNC_ENGINE_STARTED"),
                 Ok(false) => eprintln!("sync engine: re-consent succeeded but no account loads"),
@@ -7360,16 +7494,29 @@ fn main() {
     // gap between the engine thread starting and `build()` returning, and is
     // named in 02 §5.
     sync_engine::set_emitter(app.handle().clone());
-    {
+    if !selftest {
         let dav_handle = app.handle().clone();
         tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
-            interval.tick().await; // skip immediate tick at boot
+            let mut paired = false;
             loop {
                 interval.tick().await;
                 let Some(state) = tauri::Manager::try_state::<StoreHandles>(&dav_handle) else {
                     continue;
                 };
+                if !paired {
+                    paired = true;
+                    let pair_now = unix_now();
+                    let _ = state
+                        .writer
+                        .write(move |conn| {
+                            Ok(dav_sync::ensure_provider_dav_sources_for_existing_accounts(
+                                conn, pair_now,
+                            ))
+                        })
+                        .await;
+                }
                 let now = unix_now();
                 let token = tokio_util::sync::CancellationToken::new();
                 let Ok(due) = state
@@ -8372,5 +8519,56 @@ mod window_capability_tests {
         assert_eq!(parsed.message_id_hdr.as_deref(), Some("abc@corp.test"));
         assert_eq!(parsed.thread_id, Some(42));
         assert_eq!(parsed.message_id, Some(9));
+    }
+
+    #[test]
+    fn nested_mailbox_rename_preserves_parent_and_rewrites_descendants() {
+        assert_eq!(
+            crate::renamed_mailbox_path("[Gmail]/travel/europe 1", "/", "europe"),
+            "[Gmail]/travel/europe"
+        );
+        assert_eq!(
+            crate::renamed_mailbox_path("Work", "/", "Projects"),
+            "Projects"
+        );
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = lm_store::Store::open(dir.path().join("store.db")).unwrap();
+        let c = store.conn();
+        c.execute(
+            "INSERT INTO accounts (id, uuid, display_name, email, kind, protocol_config, secret_handle, sync_policy, state, created_at, updated_at)
+             VALUES (1, 'u1', 'Test', 'a@b.test', 'imap', '{}', 'h', '{}', '{}', 0, 0)",
+            [],
+        )
+        .unwrap();
+        c.execute_batch(
+            "INSERT INTO mailboxes (id, account_id, parent_id, name, path, delimiter) VALUES
+              (1, 1, NULL, 'Work', 'Work', '/'),
+              (2, 1, 1, 'Clients', 'Work/Clients', '/'),
+              (3, 1, 2, 'Acme', 'Work/Clients/Acme', '/'),
+              (4, 1, NULL, 'Work2', 'Work2', '/');",
+        )
+        .unwrap();
+
+        let new_path = crate::renamed_mailbox_path("Work", "/", "Projects");
+        c.execute(
+            "UPDATE mailboxes SET name = 'Projects', path = ?1 WHERE id = 1",
+            [&new_path],
+        )
+        .unwrap();
+        let updated =
+            crate::rewrite_descendant_mailbox_paths(c, 1, "Work", &new_path, "/").unwrap();
+        assert_eq!(updated, 2);
+
+        let path_of = |id: i64| -> String {
+            c.query_row("SELECT path FROM mailboxes WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(path_of(1), "Projects");
+        assert_eq!(path_of(2), "Projects/Clients");
+        assert_eq!(path_of(3), "Projects/Clients/Acme");
+        assert_eq!(path_of(4), "Work2", "prefix sibling must not be rewritten");
     }
 }

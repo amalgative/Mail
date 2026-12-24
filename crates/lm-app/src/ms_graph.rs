@@ -240,37 +240,125 @@ pub fn build_send_mail_payload(req: &GraphSendMailRequest) -> Value {
     })
 }
 
+const GRAPH_MAX_FOLDER_PAGES: usize = 5;
+const GRAPH_MAX_FOLDER_DEPTH: usize = 6;
+
+fn fetch_graph_folder_page_list(
+    http: &HttpClient,
+    auth: &str,
+    initial_url: &str,
+) -> Result<Vec<Value>, String> {
+    let mut out = Vec::new();
+    let mut next_url: Option<String> = Some(initial_url.to_string());
+    let mut pages = 0usize;
+    while let Some(url) = next_url.take() {
+        if pages >= GRAPH_MAX_FOLDER_PAGES {
+            break;
+        }
+        pages += 1;
+        let resp = http
+            .get_json(&url, &[("Authorization", auth)])
+            .map_err(|e| format!("Microsoft Graph mailFolders request failed: {e}"))?;
+        if resp.status == 401 || resp.status == 403 {
+            return Err(format!(
+                "Microsoft Graph mail denied (HTTP {}). Ensure Mail.ReadWrite / Mail.Send scopes are enabled in Settings → Accounts → OAuth and re-consent.",
+                resp.status
+            ));
+        }
+        if resp.status >= 400 {
+            return Err(format!(
+                "Microsoft Graph mailFolders error (HTTP {}): {}",
+                resp.status,
+                resp.body.chars().take(240).collect::<String>()
+            ));
+        }
+        let parsed: Value = serde_json::from_str(&resp.body)
+            .map_err(|e| format!("invalid Graph mailFolders JSON: {e}"))?;
+        if let Some(items) = parsed.get("value").and_then(Value::as_array) {
+            out.extend(items.iter().cloned());
+        }
+        next_url = parsed
+            .get("@odata.nextLink")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+    }
+    Ok(out)
+}
+
+fn fetch_graph_child_folders_recursive(
+    http: &HttpClient,
+    auth: &str,
+    parent_id: &str,
+    depth: usize,
+    visited: &mut std::collections::HashSet<String>,
+    out: &mut Vec<Value>,
+) {
+    if depth >= GRAPH_MAX_FOLDER_DEPTH {
+        return;
+    }
+    let url = format!(
+        "{GRAPH_BASE}/me/mailFolders/{parent_id}/childFolders?$top=50&$select=id,displayName,parentFolderId,childFolderCount,totalItemCount,unreadItemCount"
+    );
+    let Ok(children) = fetch_graph_folder_page_list(http, auth, &url) else {
+        return;
+    };
+    for child in children {
+        let Some(cid) = child
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        if !visited.insert(cid.clone()) {
+            continue;
+        }
+        let child_count = child
+            .get("childFolderCount")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        out.push(child);
+        if child_count > 0 {
+            fetch_graph_child_folders_recursive(http, auth, &cid, depth + 1, visited, out);
+        }
+    }
+}
+
 pub fn fetch_graph_mail_folders(
     http: &HttpClient,
     access_token: &str,
 ) -> Result<Vec<Value>, String> {
     let auth = format!("Bearer {access_token}");
-    let url = format!(
-        "{GRAPH_BASE}/me/mailFolders?$top=50&$select=id,displayName,totalItemCount,unreadItemCount"
+    let root_url = format!(
+        "{GRAPH_BASE}/me/mailFolders?$top=50&$select=id,displayName,parentFolderId,childFolderCount,totalItemCount,unreadItemCount"
     );
-    let resp = http
-        .get_json(&url, &[("Authorization", auth.as_str())])
-        .map_err(|e| format!("Microsoft Graph mailFolders request failed: {e}"))?;
-    if resp.status == 401 || resp.status == 403 {
-        return Err(format!(
-            "Microsoft Graph mail denied (HTTP {}). Ensure Mail.ReadWrite / Mail.Send scopes are enabled in Settings → Accounts → OAuth and re-consent.",
-            resp.status
-        ));
+    let roots = fetch_graph_folder_page_list(http, &auth, &root_url)?;
+    let mut visited = std::collections::HashSet::new();
+    let mut all = Vec::with_capacity(roots.len());
+    for root in roots {
+        let Some(rid) = root
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        if !visited.insert(rid.clone()) {
+            continue;
+        }
+        let child_count = root
+            .get("childFolderCount")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        all.push(root);
+        if child_count > 0 {
+            fetch_graph_child_folders_recursive(http, &auth, &rid, 1, &mut visited, &mut all);
+        }
     }
-    if resp.status >= 400 {
-        return Err(format!(
-            "Microsoft Graph mailFolders error (HTTP {}): {}",
-            resp.status,
-            resp.body.chars().take(240).collect::<String>()
-        ));
-    }
-    let parsed: Value = serde_json::from_str(&resp.body)
-        .map_err(|e| format!("invalid Graph mailFolders JSON: {e}"))?;
-    Ok(parsed
-        .get("value")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default())
+    Ok(all)
 }
 
 pub fn fetch_graph_folder_messages(
@@ -533,6 +621,7 @@ fn recipients_to_json(val: Option<&Value>) -> Option<String> {
     }
 }
 
+#[cfg(test)]
 pub fn upsert_graph_mail(
     conn: &Connection,
     blobs: &Blobs,
@@ -542,16 +631,59 @@ pub fn upsert_graph_mail(
     messages: &[Value],
     now_utc: i64,
 ) -> Result<(i64, usize), String> {
-    let role = map_graph_folder_role(display_name);
+    upsert_graph_mail_with_parent(
+        conn,
+        blobs,
+        account_id,
+        folder_id,
+        display_name,
+        None,
+        messages,
+        now_utc,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn upsert_graph_mail_with_parent(
+    conn: &Connection,
+    blobs: &Blobs,
+    account_id: i64,
+    folder_id: &str,
+    display_name: &str,
+    parent_folder_id: Option<&str>,
+    messages: &[Value],
+    now_utc: i64,
+) -> Result<(i64, usize), String> {
+    let parent_id: Option<i64> = parent_folder_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != folder_id)
+        .and_then(|pfid| {
+            let parent_path = format!("graph:{pfid}");
+            conn.query_row(
+                "SELECT id FROM mailboxes WHERE account_id = ?1 AND path = ?2",
+                params![account_id, parent_path],
+                |r| r.get(0),
+            )
+            .ok()
+        });
+    let role = if parent_id.is_none() {
+        map_graph_folder_role(display_name)
+    } else {
+        None
+    };
     let path = format!("graph:{folder_id}");
     conn.execute(
-        "INSERT INTO mailboxes (account_id, name, path, role, role_source, subscribed)
-         VALUES (?1, ?2, ?3, ?4, ?5, 1)
+        "INSERT INTO mailboxes (account_id, parent_id, name, path, role, role_source, subscribed)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)
          ON CONFLICT(account_id, path) DO UPDATE SET
+            parent_id = excluded.parent_id,
             name = excluded.name,
-            role = COALESCE(excluded.role, mailboxes.role)",
+            role = CASE WHEN excluded.parent_id IS NULL
+                        THEN COALESCE(excluded.role, mailboxes.role)
+                        ELSE mailboxes.role END",
         params![
             account_id,
+            parent_id,
             display_name,
             path,
             role,
@@ -1385,25 +1517,30 @@ pub fn is_graph_account(conn: &Connection, account_id: i64) -> bool {
     list_graph_account_ids(conn).contains(&account_id)
 }
 
-/// Create a mail folder in Exchange Online (`POST /v1.0/me/mailFolders`) and update
-/// the local mailbox's `path` to `graph:<remote_id>` so subsequent moves/renames sync.
+/// Create a mail folder in Exchange Online (`POST /v1.0/me/mailFolders` or
+/// `/v1.0/me/mailFolders/{parent_id}/childFolders`) and update the local
+/// mailbox's `path` to `graph:<remote_id>` so subsequent moves/renames sync.
 pub fn create_graph_mail_folder_blocking(
     writer: &lm_store::Writer,
     account_id: i64,
     local_mailbox_id: i64,
     display_name: &str,
+    parent_graph_folder_id: Option<&str>,
     now_utc: i64,
 ) -> Result<String, String> {
     let (_email, access_token) = load_graph_access_token(writer, account_id, now_utc)?;
     let http = build_graph_http()?;
     let auth = format!("Bearer {access_token}");
     let payload = json!({ "displayName": display_name }).to_string();
+    let url = match parent_graph_folder_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(pid) => format!("{GRAPH_BASE}/me/mailFolders/{pid}/childFolders"),
+        None => format!("{GRAPH_BASE}/me/mailFolders"),
+    };
     let resp = http
-        .post_json(
-            &format!("{GRAPH_BASE}/me/mailFolders"),
-            &[("Authorization", auth.as_str())],
-            &payload,
-        )
+        .post_json(&url, &[("Authorization", auth.as_str())], &payload)
         .map_err(|e| format!("Microsoft Graph create mailFolder failed: {e}"))?;
     if resp.status >= 400 {
         return Err(format!(
@@ -2315,6 +2452,7 @@ pub fn sync_account_blocking(
 
     struct GraphFolderBatch {
         fid: String,
+        parent_fid: Option<String>,
         name: String,
         messages: Vec<Value>,
         deleted_ids: Vec<String>,
@@ -2354,8 +2492,14 @@ pub fn sync_account_blocking(
             if map_graph_folder_role(&name) == Some("inbox") {
                 inbox_messages_seen = delta.messages.len();
             }
+            let parent_fid = f
+                .get("parentFolderId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
             folder_batches.push(GraphFolderBatch {
                 fid: fid.to_owned(),
+                parent_fid,
                 name,
                 messages: delta.messages,
                 deleted_ids: delta.deleted_ids,
@@ -2410,12 +2554,13 @@ pub fn sync_account_blocking(
                 let folders_synced = folder_batches.len();
                 let mut messages_synced = 0usize;
                 for fb in folder_batches {
-                    let (_mb_id, n) = upsert_graph_mail(
+                    let (_mb_id, n) = upsert_graph_mail_with_parent(
                         conn,
                         &blobs_clone,
                         account_id,
                         &fb.fid,
                         &fb.name,
+                        fb.parent_fid.as_deref(),
                         &fb.messages,
                         now_utc,
                     )?;
@@ -2948,5 +3093,56 @@ mod tests {
         assert_eq!(graph_rsvp_endpoint("TENTATIVE"), Some("tentativelyAccept"));
         assert_eq!(graph_rsvp_endpoint("DECLINED"), Some("decline"));
         assert_eq!(graph_rsvp_endpoint("UNKNOWN"), None);
+    }
+
+    #[test]
+    fn upsert_graph_mail_with_parent_links_subfolder_and_omits_system_role() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = lm_store::Store::open(dir.path().join("store.db")).expect("store");
+        let blobs = Blobs::open(dir.path().join("blobs")).expect("blobs");
+        let conn = store.conn();
+        conn.execute(
+            "INSERT INTO accounts (uuid, display_name, email, kind, protocol_config, secret_handle, sync_policy, state, created_at, updated_at)
+             VALUES ('u-gm-sub', 'Work', 'me@corp.test', 'imap', '{}', 'h1', '{}', '{}', 1000, 1000)",
+            [],
+        )
+        .expect("acct");
+        let acct = conn.last_insert_rowid();
+
+        let (parent_id, _) = upsert_graph_mail_with_parent(
+            conn,
+            &blobs,
+            acct,
+            "fld-parent",
+            "Projects",
+            None,
+            &[],
+            1000,
+        )
+        .expect("parent");
+        let (child_id, _) = upsert_graph_mail_with_parent(
+            conn,
+            &blobs,
+            acct,
+            "fld-child",
+            "Archive",
+            Some("fld-parent"),
+            &[],
+            1000,
+        )
+        .expect("child");
+
+        let (got_parent, got_role): (Option<i64>, Option<String>) = conn
+            .query_row(
+                "SELECT parent_id, role FROM mailboxes WHERE id = ?1",
+                [child_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("query child");
+        assert_eq!(got_parent, Some(parent_id));
+        assert_eq!(
+            got_role, None,
+            "nested subfolder named 'Archive' must not be promoted to system Archive role"
+        );
     }
 }
