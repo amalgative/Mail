@@ -884,6 +884,40 @@ pub fn render(
     out.dropped_cids = sanitised.dropped_cids;
 
     let mut final_html = collapse_quotes(&sanitised.html, !mime.eq_ignore_ascii_case("text/html"));
+    // Exclude inline CID images that are already rendered inside the message HTML
+    // (some senders like Gmail DSNs set Content-Disposition: attachment on CID icons).
+    let rendered_cid_part_ids: std::collections::HashSet<i64> = {
+        let mut set = std::collections::HashSet::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT id, content_id FROM message_parts WHERE message_id = ?1 AND content_id IS NOT NULL",
+        ) {
+            if let Ok(rows) = stmt.query_map([message_id], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            }) {
+                let html_lower = final_html.to_ascii_lowercase();
+                for (pid, raw_cid) in rows.flatten() {
+                    let clean = raw_cid.trim().trim_matches(|c| c == '<' || c == '>');
+                    if clean.is_empty() {
+                        continue;
+                    }
+                    let needle = lm_sanitize::CidRef {
+                        message_id,
+                        cid: clean.to_string(),
+                    }
+                    .to_url()
+                    .to_ascii_lowercase();
+                    if html_lower.contains(&needle) {
+                        set.insert(pid);
+                    }
+                }
+            }
+        }
+        set
+    };
+    if !rendered_cid_part_ids.is_empty() {
+        out.attachments
+            .retain(|a| !rendered_cid_part_ids.contains(&a.part_id));
+    }
     let image_atts: Vec<&BodyAttachment> = out
         .attachments
         .iter()

@@ -18,6 +18,13 @@ export default defineConfig({
     // The AppImage bundles what this emits; relative base so it loads under
     // Tauri's custom scheme as well as over http.
     assetsDir: "assets",
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          "react-vendor": ["react", "react-dom"],
+        },
+      },
+    },
   },
   base: "./",
 });

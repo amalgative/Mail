@@ -198,6 +198,23 @@ pub fn parse_calendar_collections(
     xml: &str,
     base_url: &str,
 ) -> Result<Vec<CalendarCollection>, CalDavError> {
+    parse_collections_filtered(xml, base_url, false)
+}
+
+/// Like [`parse_calendar_collections`], but returns collections that advertise
+/// `VTODO` (including `VTODO`-only task lists).
+pub fn parse_task_collections(
+    xml: &str,
+    base_url: &str,
+) -> Result<Vec<CalendarCollection>, CalDavError> {
+    parse_collections_filtered(xml, base_url, true)
+}
+
+fn parse_collections_filtered(
+    xml: &str,
+    base_url: &str,
+    tasks_mode: bool,
+) -> Result<Vec<CalendarCollection>, CalDavError> {
     let mut r = quick_xml::Reader::from_str(xml);
     r.config_mut().trim_text(false);
     let mut buf = Vec::new();
@@ -297,14 +314,19 @@ pub fn parse_calendar_collections(
                 let popped = stack.pop().unwrap_or_default();
                 if popped.as_slice() == b"response" {
                     if let Some(cur) = current.take() {
-                        // 05 §1: skip collections advertising VTODO without VEVENT.
                         let supports_vevent = if cur.has_component_set {
                             cur.supports_vevent
                         } else {
                             true
                         };
-                        let vtodo_only = cur.supports_vtodo && !supports_vevent;
-                        if cur.is_calendar && !vtodo_only && !cur.href.is_empty() {
+                        let include = if tasks_mode {
+                            cur.supports_vtodo
+                        } else {
+                            // 05 §1: skip collections advertising VTODO without VEVENT.
+                            let vtodo_only = cur.supports_vtodo && !supports_vevent;
+                            !vtodo_only
+                        };
+                        if cur.is_calendar && include && !cur.href.is_empty() {
                             let url = resolve_href(base_url, &cur.href);
                             let read_only = cur.has_privilege_set && !cur.can_write;
                             out.push(CalendarCollection {

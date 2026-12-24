@@ -725,15 +725,61 @@ pub fn sync_google_account_blocking(
         })
         .map_err(|e| e.to_string())??;
 
+    let flushed = flush_google_write_queue_blocking(writer, account_id, now_utc).unwrap_or(0);
+    let detail = if flushed > 0 {
+        format!(
+            "Synced {calendars_synced} Google calendar(s), {events_synced} event(s), {contacts_synced} contact(s), and flushed {flushed} queued edit(s)."
+        )
+    } else {
+        format!(
+            "Synced {calendars_synced} Google calendar(s), {events_synced} event(s), and {contacts_synced} contact(s)."
+        )
+    };
     Ok(GoogleSyncResultDto {
         account_id,
         calendars_synced,
         events_synced,
         contacts_synced,
-        detail: format!(
-            "Synced {calendars_synced} Google calendar(s), {events_synced} event(s), and {contacts_synced} contact(s)."
-        ),
+        detail,
     })
+}
+
+fn check_google_write_status(status: u16, body: &str) -> Result<(), String> {
+    if (200..300).contains(&status) || status == 404 || status == 410 {
+        return Ok(());
+    }
+    Err(format!("Google API HTTP {status}: {body}"))
+}
+
+pub fn create_google_event_blocking(
+    writer: &lm_store::Writer,
+    account_id: i64,
+    calendar_url: &str,
+    local_event_id: i64,
+    patch: &GoogleEventPatch,
+    now_utc: i64,
+) -> Result<Option<String>, String> {
+    let (_email, token) = crate::auto_reply::load_google_access_token(writer, account_id, now_utc)?;
+    let http = build_google_http()?;
+    let auth = format!("Bearer {token}");
+    let payload = build_google_event_payload(patch).to_string();
+    let resp = http
+        .post_json(calendar_url, &[("Authorization", auth.as_str())], &payload)
+        .map_err(|e| e.to_string())?;
+    check_google_write_status(resp.status, &resp.body)?;
+    let created: Value = serde_json::from_str(&resp.body).unwrap_or(Value::Null);
+    let remote_id = created.get("id").and_then(Value::as_str).map(String::from);
+    if let Some(ref rid) = remote_id {
+        let rid_c = rid.clone();
+        let _ = writer.write_blocking(move |conn| {
+            let _ = conn.execute(
+                "UPDATE events SET uid = ?1, href = ?1, updated_at = ?2 WHERE id = ?3",
+                params![rid_c, now_utc, local_event_id],
+            );
+            Ok(())
+        });
+    }
+    Ok(remote_id)
 }
 
 pub fn update_google_event_blocking(
@@ -749,8 +795,10 @@ pub fn update_google_event_blocking(
     let auth = format!("Bearer {token}");
     let url = format!("{calendar_url}/{}", percent_encode_path(google_event_id));
     let payload = build_google_event_payload(patch).to_string();
-    let _ = http.patch_json(&url, &[("Authorization", auth.as_str())], &payload);
-    Ok(())
+    let resp = http
+        .patch_json(&url, &[("Authorization", auth.as_str())], &payload)
+        .map_err(|e| e.to_string())?;
+    check_google_write_status(resp.status, &resp.body)
 }
 
 pub fn delete_google_event_blocking(
@@ -764,8 +812,50 @@ pub fn delete_google_event_blocking(
     let http = build_google_http()?;
     let auth = format!("Bearer {token}");
     let url = format!("{calendar_url}/{}", percent_encode_path(google_event_id));
-    let _ = http.delete_json(&url, &[("Authorization", auth.as_str())]);
-    Ok(())
+    let resp = http
+        .delete_json(&url, &[("Authorization", auth.as_str())])
+        .map_err(|e| e.to_string())?;
+    check_google_write_status(resp.status, &resp.body)
+}
+
+#[allow(dead_code)]
+pub fn create_google_contact_blocking(
+    writer: &lm_store::Writer,
+    account_id: i64,
+    local_contact_id: i64,
+    patch: &GoogleContactPatch,
+    now_utc: i64,
+) -> Result<Option<String>, String> {
+    let (_email, token) = crate::auto_reply::load_google_access_token(writer, account_id, now_utc)?;
+    let http = build_google_http()?;
+    let auth = format!("Bearer {token}");
+    let body = build_google_person_payload(patch);
+    let url = format!("{PEOPLE_BASE}/people:createContact");
+    let resp = http
+        .post_json(&url, &[("Authorization", auth.as_str())], &body.to_string())
+        .map_err(|e| e.to_string())?;
+    check_google_write_status(resp.status, &resp.body)?;
+    let created: Value = serde_json::from_str(&resp.body).unwrap_or(Value::Null);
+    let rname = created
+        .get("resourceName")
+        .and_then(Value::as_str)
+        .map(String::from);
+    let etag = created
+        .get("etag")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if let Some(ref rn) = rname {
+        let rn_c = rn.clone();
+        let _ = writer.write_blocking(move |conn| {
+            let _ = conn.execute(
+                "UPDATE contacts SET uid = ?1, href = ?1, etag = ?2 WHERE id = ?3",
+                params![rn_c, etag, local_contact_id],
+            );
+            Ok(())
+        });
+    }
+    Ok(rname)
 }
 
 pub fn update_google_contact_blocking(
@@ -786,8 +876,10 @@ pub fn update_google_contact_blocking(
     let url = format!(
         "{PEOPLE_BASE}/{resource_name}:updateContact?updatePersonFields=names,emailAddresses,phoneNumbers,organizations"
     );
-    let _ = http.patch_json(&url, &[("Authorization", auth.as_str())], &body.to_string());
-    Ok(())
+    let resp = http
+        .patch_json(&url, &[("Authorization", auth.as_str())], &body.to_string())
+        .map_err(|e| e.to_string())?;
+    check_google_write_status(resp.status, &resp.body)
 }
 
 pub fn delete_google_contact_blocking(
@@ -800,8 +892,251 @@ pub fn delete_google_contact_blocking(
     let http = build_google_http()?;
     let auth = format!("Bearer {token}");
     let url = format!("{PEOPLE_BASE}/{resource_name}:deleteContact");
-    let _ = http.delete_json(&url, &[("Authorization", auth.as_str())]);
-    Ok(())
+    let resp = http
+        .delete_json(&url, &[("Authorization", auth.as_str())])
+        .map_err(|e| e.to_string())?;
+    check_google_write_status(resp.status, &resp.body)
+}
+
+const MAX_QUEUE_ATTEMPTS: i64 = 8;
+
+pub fn queue_backoff_secs(attempts: i64) -> i64 {
+    let exp = attempts.clamp(0, 6) as u32;
+    (60i64 * (1i64 << exp)).min(3600)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn enqueue_google_write(
+    conn: &Connection,
+    provider: &str,
+    account_id: i64,
+    op: &str,
+    target_id: Option<i64>,
+    remote_id: Option<&str>,
+    payload_json: &str,
+    last_error: &str,
+    now_utc: i64,
+) -> Result<i64, String> {
+    conn.execute(
+        "INSERT INTO sync_write_queue
+           (provider, account_id, op, target_id, remote_id, payload_json, attempts, last_error, next_retry_at, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, ?9)",
+        params![
+            provider,
+            account_id,
+            op,
+            target_id,
+            remote_id,
+            payload_json,
+            last_error,
+            now_utc + queue_backoff_secs(1),
+            now_utc
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(conn.last_insert_rowid())
+}
+
+pub fn flush_google_write_queue_blocking(
+    writer: &lm_store::Writer,
+    account_id_filter: i64,
+    now_utc: i64,
+) -> Result<usize, String> {
+    type QRow = (
+        i64,
+        String,
+        i64,
+        String,
+        Option<i64>,
+        Option<String>,
+        String,
+        i64,
+    );
+    let rows: Vec<QRow> = writer
+        .write_blocking(move |conn| {
+            let mut stmt = match conn.prepare(
+                "SELECT id, provider, account_id, op, target_id, remote_id, payload_json, attempts
+                   FROM sync_write_queue
+                  WHERE (?1 = 0 OR account_id = ?1)
+                    AND next_retry_at <= ?2
+                  ORDER BY id ASC
+                  LIMIT 25",
+            ) {
+                Ok(s) => s,
+                Err(_) => return Ok(Vec::new()),
+            };
+            let list = stmt
+                .query_map(params![account_id_filter, now_utc], |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                    ))
+                })
+                .ok()
+                .map(|it| it.filter_map(Result::ok).collect())
+                .unwrap_or_default();
+            Ok(list)
+        })
+        .map_err(|e| e.to_string())?;
+
+    let mut flushed = 0usize;
+    for (qid, provider, acct_id, op, target_id, remote_id, payload_json, attempts) in rows {
+        let v: Value = serde_json::from_str(&payload_json).unwrap_or(Value::Null);
+        let res = match (provider.as_str(), op.as_str()) {
+            ("google_calendar", "update") => {
+                let cal_url = v.get("calendarUrl").and_then(Value::as_str).unwrap_or("");
+                let patch = GoogleEventPatch {
+                    summary: v
+                        .get("summary")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .into(),
+                    description: v
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .into(),
+                    location: v
+                        .get("location")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .into(),
+                    dtstart_utc: v
+                        .get("dtstartUtc")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(now_utc),
+                    dtend_utc: v
+                        .get("dtendUtc")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(now_utc + 3600),
+                    is_all_day: v.get("isAllDay").and_then(Value::as_bool).unwrap_or(false),
+                };
+                if let Some(rid) = remote_id.as_deref().filter(|s| !s.is_empty()) {
+                    update_google_event_blocking(writer, acct_id, cal_url, rid, &patch, now_utc)
+                } else {
+                    Ok(())
+                }
+            }
+            ("google_calendar", "create") => {
+                let cal_url = v.get("calendarUrl").and_then(Value::as_str).unwrap_or("");
+                let patch = GoogleEventPatch {
+                    summary: v
+                        .get("summary")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .into(),
+                    description: v
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .into(),
+                    location: v
+                        .get("location")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .into(),
+                    dtstart_utc: v
+                        .get("dtstartUtc")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(now_utc),
+                    dtend_utc: v
+                        .get("dtendUtc")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(now_utc + 3600),
+                    is_all_day: v.get("isAllDay").and_then(Value::as_bool).unwrap_or(false),
+                };
+                create_google_event_blocking(
+                    writer,
+                    acct_id,
+                    cal_url,
+                    target_id.unwrap_or(0),
+                    &patch,
+                    now_utc,
+                )
+                .map(|_| ())
+            }
+            ("google_calendar", "delete") => {
+                let cal_url = v.get("calendarUrl").and_then(Value::as_str).unwrap_or("");
+                if let Some(rid) = remote_id.as_deref().filter(|s| !s.is_empty()) {
+                    delete_google_event_blocking(writer, acct_id, cal_url, rid, now_utc)
+                } else {
+                    Ok(())
+                }
+            }
+            ("google_contacts", "delete") => {
+                if let Some(rid) = remote_id.as_deref().filter(|s| !s.is_empty()) {
+                    delete_google_contact_blocking(writer, acct_id, rid, now_utc)
+                } else {
+                    Ok(())
+                }
+            }
+            _ => Ok(()),
+        };
+
+        match res {
+            Ok(()) => {
+                let _ = writer.write_blocking(move |conn| {
+                    let _ = conn.execute("DELETE FROM sync_write_queue WHERE id = ?1", [qid]);
+                    Ok(())
+                });
+                flushed += 1;
+            }
+            Err(err) => {
+                let next_attempts = attempts + 1;
+                if next_attempts >= MAX_QUEUE_ATTEMPTS {
+                    let _ = writer.write_blocking(move |conn| {
+                        let _ = conn.execute("DELETE FROM sync_write_queue WHERE id = ?1", [qid]);
+                        Ok(())
+                    });
+                } else {
+                    let retry_at = now_utc + queue_backoff_secs(next_attempts);
+                    let _ = writer.write_blocking(move |conn| {
+                        let _ = conn.execute(
+                            "UPDATE sync_write_queue SET attempts = ?1, last_error = ?2, next_retry_at = ?3 WHERE id = ?4",
+                            params![next_attempts, err, retry_at, qid],
+                        );
+                        Ok(())
+                    });
+                }
+            }
+        }
+    }
+    Ok(flushed)
+}
+
+pub fn list_google_oauth_account_ids(conn: &Connection) -> Vec<i64> {
+    let Ok(mut stmt) = conn
+        .prepare("SELECT id, protocol_config FROM accounts WHERE enabled = 1 AND kind = 'imap'")
+    else {
+        return Vec::new();
+    };
+    let rows: Vec<(i64, String)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .ok()
+        .map(|it| it.filter_map(Result::ok).collect())
+        .unwrap_or_default();
+    rows.into_iter()
+        .filter_map(|(id, cfg)| {
+            let v: Value = serde_json::from_str(&cfg).ok()?;
+            let host = v
+                .get("imap")
+                .and_then(|i| i.get("host"))
+                .or_else(|| v.get("imap_host"))
+                .or_else(|| v.get("host"))
+                .and_then(Value::as_str)?;
+            if lm_oauth::providers::for_imap_host(host) == Some(lm_oauth::providers::Kind::Google) {
+                Some(id)
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -888,5 +1223,26 @@ mod tests {
             "emailAddresses": [{ "value": "bob@example.com" }]
         })];
         assert_eq!(upsert_google_contacts(conn, book_id, &people).unwrap(), 1);
+
+        assert_eq!(list_google_oauth_account_ids(conn), vec![1]);
+        assert_eq!(queue_backoff_secs(1), 120);
+        assert_eq!(queue_backoff_secs(10), 3600);
+        let qid = enqueue_google_write(
+            conn,
+            "google_calendar",
+            1,
+            "update",
+            Some(42),
+            Some("ev1"),
+            "{\"summary\":\"Test\"}",
+            "offline",
+            1000,
+        )
+        .unwrap();
+        assert!(qid > 0);
+        let cnt: i64 = conn
+            .query_row("SELECT count(*) FROM sync_write_queue", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(cnt, 1);
     }
 }

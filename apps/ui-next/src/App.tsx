@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { MESSAGES } from "./lib/messages";
 import type { MessageBody } from "./ipc/MessageBody";
 import type { ImipInvite } from "./ipc/ImipInvite";
 import type { LinkClick } from "./ipc/LinkClick";
-import { allowRemoteFrom, amalgativeConfigSyncPull, amalgativeConfigSyncPush, amalgativeGetConfig, amalgativeListMentions, applyAppimageUpdate, archiveMessages, archiveSubscriptionSender, autoArchiveSubscriptionSender, cancelSubmission, checkForUpdates, composeAndQueue, createMailbox, deleteMailbox, deleteMessages, discardSubmission, dismissFollowUp, emptyMailbox, exportMailboxMbox, exportMessageEml, fetchMessageRawSource, getLocalVaultStatus, getMessageEmlAttachment, listFollowUps, listSavedDrafts, listSnoozed, listSubscriptions, loadAccountStatus, loadAiSettings, loadBody, loadContacts, loadMailboxes, loadMessageImip, loadMessages, loadOccurrences, loadOutbox, loadSmartMailboxes, loadThreadMessages, loadUnifiedMessages, markAllRead, markMessagesJunk, moveMessages, notifyDesktop, oneClickUnsubscribe, openAttachment, openExternalUrl, openMessageWindow, parseNaturalEventText, previewAttachment, readEmlFilePreview, reconsentAccount, removeSavedDraft, removeSmartMailbox, renameMailbox, reportReady, rescheduleSubmission, resolveAmalgativeMailLink, respondToImip, restartIntoUpdate, retrySubmission, runRulesOnMailbox, runRulesOnMessages, saveAttachment, saveContactEntry, saveSmartMailbox, searchCalendarEvents, searchImapServer, searchMessages, sendSubmissionNow, setFollowUp, setMessageFlagColour, setMessagesFlags, setWindowTitle, snoozeFollowUp, snoozeMessages, syncMailboxNow, syncNow, takeLaunchAction, unlockLocalVault, unsnoozeMessages, type AttachmentPreviewDto, type CalendarSearchHit, type FollowUpItemDto, type Loaded, type SubscriptionSenderDto, type UnifiedKind, type UpdateInstallResultDto } from "./lib/store";
+import { allowRemoteFrom, amalgativeConfigSyncPull, amalgativeConfigSyncPush, amalgativeGetConfig, amalgativeListMentions, applyAppimageUpdate, archiveMessages, archiveSubscriptionSender, autoArchiveSubscriptionSender, cancelSubmission, checkForUpdates, composeAndQueue, createMailbox, deleteMailbox, deleteMessages, discardSubmission, dismissFollowUp, emptyMailbox, exportMailboxMbox, exportMessageEml, fetchMessageRawSource, getLocalVaultStatus, getMessageEmlAttachment, listFollowUps, listSavedDrafts, listSnoozed, listSubscriptions, listTasks, loadAccountStatus, loadAiSettings, loadBody, loadContacts, loadMailboxes, loadMessageImip, loadMessages, loadOccurrences, loadOutbox, loadSmartMailboxes, loadThreadMessages, loadUnifiedMessages, markAllRead, markMessagesJunk, moveMessages, notifyDesktop, oneClickUnsubscribe, openAttachment, openExternalUrl, openMessageWindow, parseNaturalEventText, previewAttachment, readEmlFilePreview, reconsentAccount, removeSavedDraft, removeSmartMailbox, renameMailbox, reportReady, rescheduleSubmission, resolveAmalgativeMailLink, respondToImip, restartIntoUpdate, retrySubmission, runRulesOnMailbox, runRulesOnMessages, saveAttachment, saveContactEntry, saveSmartMailbox, searchCalendarEvents, searchImapServer, searchMessages, sendSubmissionNow, setFollowUp, setMessageFlagColour, setMessagesFlags, setWindowTitle, snoozeFollowUp, snoozeMessages, syncMailboxNow, syncNow, takeLaunchAction, unlockLocalVault, unsnoozeMessages, type AttachmentPreviewDto, type CalendarSearchHit, type FollowUpItemDto, type Loaded, type SubscriptionSenderDto, type UnifiedKind, type UpdateInstallResultDto } from "./lib/store";
 import type { UpdateCheckResultDto } from "./ipc/UpdateCheckResultDto";
 import { exportAppPrefsSnapshot, formatHoldDuration, getAiEnabledPref, getAutoCheckUpdatesPref, getAutoDownloadUpdatesPref, getCollapsedSectionsPref, getCompactMsgButtonsPref, getDarkMessagesPref, getDateGroupsPref, getHeaderAddressModePref, getMailTags, getMarkReadDelayMs, getMessageTagsMap, getMinimizeOnClosePref, getMutedThreads, getNotificationsPref, getPinnedFoldersPref, getQuietHoursPref, getShowAvatarsPref, getSkippedUpdateVersionPref, getUndoHoldSecs, hasAiEnabledPref, importAppPrefsSnapshot, isNotificationsQuietNow, removeTagFromAllMessages, saveMailTags, setAiEnabledPref, setCollapsedSectionsPref, setCompactMsgButtonsPref, setDarkMessagesPref, setHeaderAddressModePref, setQuietHoursPref, setSkippedUpdateVersionPref, toggleMessageTag, togglePinnedFolderPref, toggleThreadMuted, type AppPrefsSnapshot, type MailTag, type QuietHoursPref } from "./lib/prefs";
 import type { HeaderAddressMode } from "./lib/format";
@@ -12,15 +12,19 @@ import type { ComposeSeed } from "./ipc/ComposeSeed";
 import type { OutboxEntry } from "./ipc/OutboxEntry";
 import type { SnoozedItem } from "./ipc/SnoozedItem";
 import type { ThreadMember } from "./ipc/ThreadMember";
-import { AssistantPanel } from "./components/AssistantPanel";
-import { CalendarView, type CalendarEventSeed, type CalendarSpan } from "./components/CalendarView";
-import { ContactsView } from "./components/ContactsView";
-import { OutboxView } from "./components/OutboxView";
-import { SnoozedView } from "./components/SnoozedView";
-import { FollowUpsView } from "./components/FollowUpsView";
-import { SubscriptionsView } from "./components/SubscriptionsView";
-import { DraftsView } from "./components/DraftsView";
-import { MentionsView } from "./components/MentionsView";
+import type { CalendarEventSeed, CalendarSpan } from "./components/CalendarView";
+import type { SettingsTab } from "./components/Settings";
+import type { PaletteItem } from "./components/CommandPalette";
+const AssistantPanel = lazy(() => import("./components/AssistantPanel").then((m) => ({ default: m.AssistantPanel })));
+const CalendarView = lazy(() => import("./components/CalendarView").then((m) => ({ default: m.CalendarView })));
+const ContactsView = lazy(() => import("./components/ContactsView").then((m) => ({ default: m.ContactsView })));
+const OutboxView = lazy(() => import("./components/OutboxView").then((m) => ({ default: m.OutboxView })));
+const SnoozedView = lazy(() => import("./components/SnoozedView").then((m) => ({ default: m.SnoozedView })));
+const FollowUpsView = lazy(() => import("./components/FollowUpsView").then((m) => ({ default: m.FollowUpsView })));
+const SubscriptionsView = lazy(() => import("./components/SubscriptionsView").then((m) => ({ default: m.SubscriptionsView })));
+const DraftsView = lazy(() => import("./components/DraftsView").then((m) => ({ default: m.DraftsView })));
+const MentionsView = lazy(() => import("./components/MentionsView").then((m) => ({ default: m.MentionsView })));
+const TasksView = lazy(() => import("./components/TasksView"));
 import type { SavedDraft } from "./ipc/SavedDraft";
 import { pageSize, useMessageWindow } from "./lib/window";
 import type { Sort } from "./ipc/Sort";
@@ -38,11 +42,11 @@ import { ReadingPane } from "./components/ReadingPane";
 import { SearchField } from "./components/SearchField";
 import { describe as describeQuery, EMPTY_QUERY, isEmpty as queryIsEmpty, scopeTerm, toQueryString, type Query, type Scope } from "./lib/query";
 import { Menus } from "./components/Menus";
-import { Settings, type SettingsTab } from "./components/Settings";
+const Settings = lazy(() => import("./components/Settings").then((m) => ({ default: m.Settings })));
 import { Onboarding } from "./components/Onboarding";
-import { CommandPalette, type PaletteItem } from "./components/CommandPalette";
-import { ShortcutsModal } from "./components/ShortcutsModal";
-import { ConnectionDoctorModal } from "./components/ConnectionDoctorModal";
+const CommandPalette = lazy(() => import("./components/CommandPalette").then((m) => ({ default: m.CommandPalette })));
+const ShortcutsModal = lazy(() => import("./components/ShortcutsModal").then((m) => ({ default: m.ShortcutsModal })));
+const ConnectionDoctorModal = lazy(() => import("./components/ConnectionDoctorModal").then((m) => ({ default: m.ConnectionDoctorModal })));
 import type { SetupState } from "./ipc/SetupState";
 import { callHost } from "./lib/host";
 import type { SearchSuggestionGroup } from "./ipc/SearchSuggestionGroup";
@@ -298,6 +302,8 @@ export function App() {
   const [vaultBannerPass, setVaultBannerPass] = useState("");
   const [vaultBannerErr, setVaultBannerErr] = useState("");
   const [draftsOpen, setDraftsOpen] = useState(false);
+  const [tasksOpen, setTasksOpen] = useState(false);
+  const [tasksCount, setTasksCount] = useState(0);
   const [savedDrafts, setSavedDrafts] = useState<readonly SavedDraft[]>([]);
   const [ruleSeed, setRuleSeed] = useState<{
     readonly name: string;
@@ -558,7 +564,17 @@ export function App() {
   const [imip, setImip] = useState<ImipInvite | null>(null);
   const [threadMembers, setThreadMembers] = useState<readonly ThreadMember[]>([]);
   const [activeThreadMsgId, setActiveThreadMsgId] = useState<number | undefined>(undefined);
-  const firedRemindersRef = useRef<Set<string>>(new Set());
+  const firedRemindersRef = useRef<Set<string>>(
+    (() => {
+      try {
+        const raw = localStorage.getItem("lm-mail:fired-reminders");
+        const arr = raw ? (JSON.parse(raw) as string[]) : [];
+        return new Set(Array.isArray(arr) ? arr.slice(-200) : []);
+      } catch {
+        return new Set<string>();
+      }
+    })(),
+  );
   const [mode, setMode] = useState<AppMode>("mail");
   const [calSpan, setCalSpan] = useState<CalendarSpan>("month");
   const [calAnchor, setCalAnchor] = useState<Date>(() => {
@@ -763,12 +779,42 @@ export function App() {
           if (firedRemindersRef.current.has(key)) continue;
           if (now >= start - offset && now <= start + 300) {
             firedRemindersRef.current.add(key);
+            try {
+              localStorage.setItem(
+                "lm-mail:fired-reminders",
+                JSON.stringify([...firedRemindersRef.current].slice(-200)),
+              );
+            } catch {
+              // ignore
+            }
             const when = o.isAllDay
               ? "All day"
               : new Date(start * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
             const bodyText = o.location ? `${when} · ${o.location}` : when;
             if (shouldNotifyDesktop(false)) {
               void notifyDesktop(`Reminder: ${o.summary}`, bodyText);
+            }
+          }
+        }
+      });
+      void listTasks(false).then((rows) => {
+        setTasksCount(rows.length);
+        for (const t of rows) {
+          if (!t.dueUtc) continue;
+          const key = `task:${t.id}:${t.dueUtc}`;
+          if (firedRemindersRef.current.has(key)) continue;
+          if (now >= t.dueUtc && now <= t.dueUtc + 3600) {
+            firedRemindersRef.current.add(key);
+            try {
+              localStorage.setItem(
+                "lm-mail:fired-reminders",
+                JSON.stringify([...firedRemindersRef.current].slice(-200)),
+              );
+            } catch {
+              // ignore
+            }
+            if (shouldNotifyDesktop(false)) {
+              void notifyDesktop(`Task due: ${t.summary}`, t.description || "Open Tasks to complete");
             }
           }
         }
@@ -1233,6 +1279,7 @@ export function App() {
     setFollowUpsOpen(false);
     setSubscriptionsOpen(false);
     setDraftsOpen(false);
+    setTasksOpen(false);
     setQuickFilter("all");
     // ⚠ Leaving the smart mailbox too. Selecting a real mailbox is leaving the
     // saved search, and a row left highlighted would claim otherwise.
@@ -1263,6 +1310,7 @@ export function App() {
     setFollowUpsOpen(false);
     setSubscriptionsOpen(false);
     setDraftsOpen(false);
+    setTasksOpen(false);
     setQuickFilter("all");
     setOpenSmart(undefined);
     setQuery(EMPTY_QUERY);
@@ -1304,6 +1352,7 @@ export function App() {
     setFollowUpsOpen(false);
     setSubscriptionsOpen(false);
     setDraftsOpen(false);
+    setTasksOpen(false);
     setUnifiedView(null);
     setOpenSmart(undefined);
     setQuery(EMPTY_QUERY);
@@ -1362,6 +1411,7 @@ export function App() {
     setScheduledOpen(false);
     setMentionsOpen(false);
     setDraftsOpen(false);
+    setTasksOpen(false);
     setUnifiedView(null);
     setOpenSmart(undefined);
     setQuery(EMPTY_QUERY);
@@ -1375,6 +1425,7 @@ export function App() {
     setScheduledOpen(false);
     setMentionsOpen(false);
     setDraftsOpen(false);
+    setTasksOpen(false);
     setUnifiedView(null);
     setOpenSmart(undefined);
     setQuery(EMPTY_QUERY);
@@ -1388,6 +1439,7 @@ export function App() {
     setScheduledOpen(false);
     setMentionsOpen(false);
     setDraftsOpen(false);
+    setTasksOpen(false);
     setUnifiedView(null);
     setOpenSmart(undefined);
     setQuery(EMPTY_QUERY);
@@ -1396,6 +1448,7 @@ export function App() {
 
   const onSelectDrafts = useCallback(() => {
     setDraftsOpen(true);
+    setTasksOpen(false);
     setFollowUpsOpen(false);
     setSubscriptionsOpen(false);
     setScheduledOpen(false);
@@ -1406,6 +1459,20 @@ export function App() {
     setQuery(EMPTY_QUERY);
     void refreshDrafts();
   }, [refreshDrafts]);
+
+  const onSelectTasks = useCallback(() => {
+    setTasksOpen(true);
+    setDraftsOpen(false);
+    setFollowUpsOpen(false);
+    setSubscriptionsOpen(false);
+    setScheduledOpen(false);
+    setMentionsOpen(false);
+    setSnoozedOpen(false);
+    setUnifiedView(null);
+    setOpenSmart(undefined);
+    setQuery(EMPTY_QUERY);
+    setMode("mail");
+  }, []);
 
   const onResumeDraft = useCallback(
     (d: SavedDraft) => {
@@ -1496,6 +1563,7 @@ export function App() {
     setFollowUpsOpen(false);
     setSubscriptionsOpen(false);
     setDraftsOpen(false);
+    setTasksOpen(false);
     setQuery({ tokens: [{ field: "from", value: addr.trim() }], text: "" });
   }, []);
 
@@ -3822,6 +3890,7 @@ export function App() {
 
       <div className="panes">
         {mode === "calendar" ? (
+          <Suspense fallback={<div style={{ padding: 16, opacity: 0.65, fontSize: 13 }}>Loading Calendar…</div>}>
           <CalendarView
             span={calSpan}
             onSpanChange={setCalSpan}
@@ -3840,7 +3909,9 @@ export function App() {
             refreshTick={syncRefreshTick}
             onOpenContacts={() => setMode("contacts")}
           />
+          </Suspense>
         ) : mode === "contacts" ? (
+          <Suspense fallback={<div style={{ padding: 16, opacity: 0.65, fontSize: 13 }}>Loading Contacts…</div>}>
           <ContactsView
             refreshTick={syncRefreshTick}
             onComposeTo={onComposeTo}
@@ -3852,6 +3923,7 @@ export function App() {
             showRail={sidebar}
             onCountsChange={onContactsCountsChange}
           />
+          </Suspense>
         ) : (
           <>
         <Sidebar
@@ -3903,6 +3975,7 @@ export function App() {
                         setFollowUpsOpen(false);
                         setSubscriptionsOpen(false);
                         setDraftsOpen(false);
+    setTasksOpen(false);
                         setMentionsOpen(true);
                         setMode("mail");
                       },
@@ -3919,6 +3992,9 @@ export function App() {
                 draftsOpen,
                 draftsCount: savedDrafts.length,
                 onSelectDrafts,
+                tasksOpen,
+                tasksCount,
+                onSelectTasks,
                 onMarkAllReadMailbox,
                 onRenameMailbox,
                 onDeleteMailbox,
@@ -3939,6 +4015,7 @@ export function App() {
     setMentionsOpen(false);
               setSnoozedOpen(false);
               setDraftsOpen(false);
+    setTasksOpen(false);
               setMode("mail");
             }
           }}
@@ -4032,8 +4109,15 @@ export function App() {
           />
         )}
         {mentionsOpen && source === "store" ? (
+          <Suspense fallback={<div style={{ padding: 16, opacity: 0.65, fontSize: 13 }}>Loading Mentions…</div>}>
           <MentionsView onUnreadChange={setUnreadMentionsCount} />
+          </Suspense>
+        ) : tasksOpen && source === "store" ? (
+          <Suspense fallback={<div style={{ padding: 16, opacity: 0.65, fontSize: 13 }}>Loading Tasks…</div>}>
+          <TasksView onCountChange={setTasksCount} onClose={() => setTasksOpen(false)} />
+          </Suspense>
         ) : scheduledOpen && source === "store" ? (
+          <Suspense fallback={<div style={{ padding: 16, opacity: 0.65, fontSize: 13 }}>Loading Scheduled…</div>}>
           <OutboxView
             entries={outboxEntries}
             nowSec={nowSec}
@@ -4044,13 +4128,17 @@ export function App() {
             onDiscard={onDiscardSubmission}
             onOpenCompose={() => openCompose()}
           />
+          </Suspense>
         ) : snoozedOpen && source === "store" ? (
+          <Suspense fallback={<div style={{ padding: 16, opacity: 0.65, fontSize: 13 }}>Loading Snoozed…</div>}>
           <SnoozedView
             items={snoozedItems}
             onUnsnooze={onUnsnoozeOne}
             onReschedule={onRescheduleSnooze}
           />
+          </Suspense>
         ) : followUpsOpen && source === "store" ? (
+          <Suspense fallback={<div style={{ padding: 16, opacity: 0.65, fontSize: 13 }}>Loading Follow-Ups…</div>}>
           <FollowUpsView
             items={followUpItems}
             onOpenMessage={(id) => {
@@ -4095,7 +4183,9 @@ export function App() {
               await refreshFollowUps();
             }}
           />
+          </Suspense>
         ) : subscriptionsOpen && source === "store" ? (
+          <Suspense fallback={<div style={{ padding: 16, opacity: 0.65, fontSize: 13 }}>Loading Subscriptions…</div>}>
           <SubscriptionsView
             items={subscriptionItems}
             onUnsubscribe={async (item) => {
@@ -4115,13 +4205,16 @@ export function App() {
               await autoArchiveSubscriptionSender(senderAddr, senderName);
             }}
           />
+          </Suspense>
         ) : draftsOpen && source === "store" ? (
+          <Suspense fallback={<div style={{ padding: 16, opacity: 0.65, fontSize: 13 }}>Loading Drafts…</div>}>
           <DraftsView
             drafts={savedDrafts}
             onResume={onResumeDraft}
             onDiscard={onDiscardDraft}
             onNewMessage={() => openCompose()}
           />
+          </Suspense>
         ) : (
           <>
         <MessageList
@@ -4319,6 +4412,7 @@ export function App() {
           </>
         )}
         {aiEnabled && assistantOpen && (
+          <Suspense fallback={null}>
           <AssistantPanel
             selectedMessageId={selectedId}
             onSelectMessage={(id) => {
@@ -4328,6 +4422,7 @@ export function App() {
             onOpenSettings={() => setSettingsOpen(true)}
             onClose={() => setAssistantOpen(false)}
           />
+          </Suspense>
         )}
           </>
         )}
@@ -4675,6 +4770,7 @@ export function App() {
       </div>
 
       {settingsOpen && (
+        <Suspense fallback={null}>
         <Settings
           state={menuState}
           initialTab={settingsInitialTab}
@@ -4726,6 +4822,7 @@ export function App() {
             setErrorFor(a);
           }}
         />
+        </Suspense>
       )}
       {helpOpen && (
         <div
@@ -4896,11 +4993,13 @@ export function App() {
         </div>
       )}
       {paletteOpen && (
+        <Suspense fallback={null}>
         <CommandPalette
           onClose={() => setPaletteOpen(false)}
           items={(() => {
             const list: PaletteItem[] = [
               { id: "act-compose", group: "Action", label: "New Message", hint: "Ctrl+N", run: () => openCompose() },
+              { id: "act-tasks", group: "View", label: "Open Tasks & Reminders", run: () => onSelectTasks() },
               { id: "act-sync", group: "Action", label: "Get New Mail (Sync Now)", run: () => onSyncNow() },
               { id: "act-sidebar", group: "Action", label: sidebar ? "Hide Sidebar" : "Show Sidebar", run: () => setSidebar((v) => !v) },
               { id: "act-settings", group: "Action", label: "Open Settings…", hint: "Ctrl+,", run: () => setSettingsOpen(true) },
@@ -4977,12 +5076,17 @@ export function App() {
             return list;
           })()}
         />
+        </Suspense>
       )}
       {shortcutsOpen && (
+        <Suspense fallback={null}>
         <ShortcutsModal modifier={modifier} onClose={() => setShortcutsOpen(false)} />
+        </Suspense>
       )}
       {doctorOpen && (
+        <Suspense fallback={null}>
         <ConnectionDoctorModal onClose={() => setDoctorOpen(false)} />
+        </Suspense>
       )}
       {rawSourceOpen && (
         <div

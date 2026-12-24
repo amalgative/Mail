@@ -152,7 +152,122 @@ pub enum RejectWhy {
     NonUtf8Path,
 }
 
-/// Classify one mailbox — 04 §2.2's precedence, as far as it is implemented.
+/// Tier-3 localised folder name table (case-insensitive leaf match).
+///
+/// Only consulted when neither RFC 3501 `INBOX` nor RFC 6154 `SPECIAL-USE`
+/// matched, and never overwrites a server-declared or user-assigned role.
+fn classify_localised(leaf: &str) -> Option<Role> {
+    let key = leaf.trim().to_lowercase();
+    match key.as_str() {
+        // Sent
+        "sent"
+        | "sent messages"
+        | "sent mail"
+        | "sent items"
+        | "gesendet"
+        | "gesendete objekte"
+        | "gesendete elemente"
+        | "gesendete nachrichten"
+        | "envoyés"
+        | "messages envoyés"
+        | "éléments envoyés"
+        | "enviados"
+        | "elementos enviados"
+        | "correo enviado"
+        | "posta inviata"
+        | "inviata"
+        | "inviati"
+        | "itens enviados"
+        | "verzonden"
+        | "verzonden items"
+        | "skickat"
+        | "sendt"
+        | "wysłane"
+        | "отправленные"
+        | "送信済み"
+        | "已发送"
+        | "보낸편지함" => Some(Role::Sent),
+
+        // Drafts
+        "drafts" | "draft" | "entwürfe" | "entwurf" | "brouillons" | "borradores" | "bozze"
+        | "rascunhos" | "concepten" | "utkast" | "kladder" | "wersje robocze" | "szkice"
+        | "черновики" | "下書き" | "草稿" | "임시보관함" => Some(Role::Drafts),
+
+        // Trash
+        "trash"
+        | "bin"
+        | "deleted"
+        | "deleted messages"
+        | "deleted items"
+        | "papierkorb"
+        | "gelöschte objekte"
+        | "gelöschte elemente"
+        | "corbeille"
+        | "éléments supprimés"
+        | "papelera"
+        | "elementos eliminados"
+        | "cestino"
+        | "posta eliminata"
+        | "lixeira"
+        | "itens excluídos"
+        | "prullenbak"
+        | "verwijderde items"
+        | "papperskorg"
+        | "papirkurv"
+        | "kosz"
+        | "корзина"
+        | "ゴミ箱"
+        | "已删除"
+        | "휴지통" => Some(Role::Trash),
+
+        // Junk / Spam
+        "junk"
+        | "junk e-mail"
+        | "junk email"
+        | "junk mail"
+        | "spam"
+        | "bulk"
+        | "bulk mail"
+        | "courrier indésirable"
+        | "indésirables"
+        | "correo no deseado"
+        | "posta indesiderata"
+        | "lixo eletrônico"
+        | "ongewenste e-mail"
+        | "skräppost"
+        | "uønsket e-post"
+        | "wiadomości-śmieci"
+        | "спам"
+        | "迷惑メール"
+        | "垃圾邮件"
+        | "스팸" => Some(Role::Junk),
+
+        // Archive
+        "archive" | "archives" | "archiv" | "archivio" | "archivo" | "arquivo" | "archief"
+        | "arkiwum" | "архив" | "アーカイブ" | "归档" | "보관" => Some(Role::Archive),
+
+        // All Mail
+        "all mail"
+        | "alle nachrichten"
+        | "tous les messages"
+        | "todos"
+        | "todos los mensajes"
+        | "tutti i messaggi"
+        | "todos os e-mails"
+        | "alle berichten"
+        | "alla mejl"
+        | "wszystkie"
+        | "вся почта"
+        | "すべてのメール"
+        | "所有邮件"
+        | "전체보관함" => Some(Role::All),
+
+        _ => None,
+    }
+}
+
+/// Classify one mailbox — 04 §2.2's precedence (`INBOX`/`SPECIAL-USE`, then
+/// localised-name heuristic fallback).
 ///
 /// ⚠⚠ **`INBOX` is tier one, not a heuristic.** RFC 3501 §5.1 makes `INBOX` a
 /// protocol-mandated mailbox whose name is case-insensitive, so recognising it
@@ -164,20 +279,24 @@ pub fn classify(item: &ListItem, path: &str) -> Option<(Role, RoleSource)> {
     if path.eq_ignore_ascii_case("INBOX") {
         return Some((Role::Inbox, RoleSource::SpecialUse));
     }
-    let attr = item.special_use()?;
-    let role = match attr.to_ascii_lowercase().as_str() {
-        "\\sent" => Role::Sent,
-        "\\drafts" => Role::Drafts,
-        "\\trash" => Role::Trash,
-        "\\junk" => Role::Junk,
-        "\\archive" => Role::Archive,
-        "\\all" => Role::All,
-        // ⚠ `special_use` only returns the six it knows, so this is
-        // unreachable today. Returning None rather than panicking: a server
-        // adding a seventh RFC 6154 attribute must not take the app down.
-        _ => return None,
+    if let Some(attr) = item.special_use() {
+        let role = match attr.to_ascii_lowercase().as_str() {
+            "\\sent" => Role::Sent,
+            "\\drafts" => Role::Drafts,
+            "\\trash" => Role::Trash,
+            "\\junk" => Role::Junk,
+            "\\archive" => Role::Archive,
+            "\\all" => Role::All,
+            _ => return None,
+        };
+        return Some((role, RoleSource::SpecialUse));
+    }
+    let decoded = lm_imap::decode_name(&item.name, true).unwrap_or_else(|_| path.to_string());
+    let leaf = match item.delimiter {
+        Some(d) => decoded.rsplit(d).next().unwrap_or(&decoded),
+        None => decoded.as_str(),
     };
-    Some((role, RoleSource::SpecialUse))
+    classify_localised(leaf).map(|role| (role, RoleSource::Heuristic))
 }
 
 /// Turn a `LIST` response into rows. Pure: no store, no I/O, no clock.
@@ -228,7 +347,10 @@ pub fn plan(items: &[ListItem], utf8_accept: bool) -> (Vec<Discovered>, Vec<Reje
         };
         let (role, role_source) = match classify(item, path) {
             Some((r, s)) => (Some(r), Some(s)),
-            None => (None, None),
+            None => match classify_localised(&name) {
+                Some(r) => (Some(r), Some(RoleSource::Heuristic)),
+                None => (None, None),
+            },
         };
 
         ok.push(Discovered {
@@ -428,14 +550,34 @@ mod tests {
         );
     }
 
-    /// ⚠ A folder with no attribute gets NO role rather than a guessed one.
-    /// The localised-name tier is not implemented, and a wrongly-labelled Trash
-    /// is worse than an unlabelled folder.
+    /// Arbitrary non-special-use folders stay unlabelled (`None`).
     #[test]
     fn an_unattributed_folder_gets_no_role_rather_than_a_guess() {
-        let (ok, _) = plan(&[item("Papierkorb", &[], Some('/'))], false);
+        let (ok, _) = plan(&[item("Projects", &[], Some('/'))], false);
         assert_eq!(ok[0].role, None);
         assert_eq!(ok[0].role_source, None);
+    }
+
+    #[test]
+    fn localised_special_use_names_map_with_heuristic_source() {
+        let cases = [
+            ("Papierkorb", Role::Trash),
+            ("Gesendet", Role::Sent),
+            ("Entwürfe", Role::Drafts),
+            ("Éléments envoyés", Role::Sent),
+            ("Borradores", Role::Drafts),
+            ("Corbeille", Role::Trash),
+            ("Courrier indésirable", Role::Junk),
+            ("Archivio", Role::Archive),
+            ("Todos os e-mails", Role::All),
+            ("Rascunhos", Role::Drafts),
+        ];
+        for (name, expected) in cases {
+            let (ok, bad) = plan(&[item(name, &[], Some('/'))], true);
+            assert!(bad.is_empty(), "{name}: {bad:?}");
+            assert_eq!(ok[0].role, Some(expected), "{name}");
+            assert_eq!(ok[0].role_source, Some(RoleSource::Heuristic), "{name}");
+        }
     }
 
     /// ⚠⚠ THE PATH IS THE WIRE FORM AND THE NAME IS DECODED. Storing the

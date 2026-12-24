@@ -43,6 +43,19 @@ impl<'a> CalDavClient<'a> {
 
     /// Resolve `.well-known/caldav` -> `current-user-principal` -> `calendar-home-set` -> `PROPFIND Depth: 1`.
     pub fn discover(&self, base_url: &str) -> Result<Vec<CalendarCollection>, CalDavError> {
+        self.discover_inner(base_url, false)
+    }
+
+    /// Like [`Self::discover`], but returns collections supporting `VTODO` tasks.
+    pub fn discover_tasks(&self, base_url: &str) -> Result<Vec<CalendarCollection>, CalDavError> {
+        self.discover_inner(base_url, true)
+    }
+
+    fn discover_inner(
+        &self,
+        base_url: &str,
+        tasks_mode: bool,
+    ) -> Result<Vec<CalendarCollection>, CalDavError> {
         let base = Url::parse(base_url).map_err(|e| CalDavError::Url(e.to_string()))?;
         let well_known = base
             .join("/.well-known/caldav")
@@ -112,7 +125,11 @@ impl<'a> CalDavClient<'a> {
             Some(propfind_collections_xml()),
         )?;
         Self::check_status(col_resp.status, &col_resp.body)?;
-        parse_calendar_collections(&col_resp.body, &home_url)
+        if tasks_mode {
+            crate::xml::parse_task_collections(&col_resp.body, &home_url)
+        } else {
+            parse_calendar_collections(&col_resp.body, &home_url)
+        }
     }
 
     /// Fetch `sync-collection` delta, falling back to full ETag diff on `valid-sync-token` expiry.

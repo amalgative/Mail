@@ -242,6 +242,13 @@ const MIGRATIONS: &[Migration] = &[
         // ⚠ Purely additive: client_auto_replies and client_auto_reply_log tables.
         destructive: false,
     },
+    Migration {
+        version: 23,
+        name: "0023_tasks_and_sync_queue",
+        sql: include_str!("../migrations/0023_tasks_and_sync_queue.sql"),
+        // ⚠ Purely additive: tasks and sync_write_queue tables.
+        destructive: false,
+    },
 ];
 
 /// The schema version this build expects.

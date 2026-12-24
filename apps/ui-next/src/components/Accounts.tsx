@@ -4,6 +4,7 @@ import type { AccountFootprint } from "../ipc/AccountFootprint";
 import {
   accountFootprint,
   deleteIdentity,
+  jmapDiscoverMailboxes,
   listIdentities,
   removeAccount,
   saveIdentity,
@@ -166,6 +167,33 @@ export function Accounts({ accounts, onChanged, onReconsent, microsoftGraphEnabl
                   Sync Google
                 </button>
               )}
+              {!a.email.toLowerCase().endsWith("@gmail.com") &&
+                !a.email.toLowerCase().endsWith("@icloud.com") &&
+                !a.email.toLowerCase().endsWith("@me.com") &&
+                !a.email.toLowerCase().endsWith("@mac.com") &&
+                !a.email.toLowerCase().endsWith("@outlook.com") &&
+                !a.email.toLowerCase().endsWith("@hotmail.com") && (
+                  <button
+                    type="button"
+                    disabled={busyId === a.id}
+                    title="Probe native JMAP (RFC 8620/8621) session & mailboxes"
+                    onClick={() => {
+                      setBusyId(a.id);
+                      setError(undefined);
+                      setNotice(undefined);
+                      void jmapDiscoverMailboxes(Number(a.id))
+                        .then((r) => {
+                          setNotice(
+                            `JMAP ready (${r.supportsMail ? "mail" : "core"}): ${r.mailboxes.length} mailbox(es) discovered.`,
+                          );
+                        })
+                        .catch((e) => setError(String(e)))
+                        .finally(() => setBusyId(undefined));
+                    }}
+                  >
+                    Test JMAP
+                  </button>
+                )}
               <button
                 type="button"
                 onClick={() => {

@@ -7,3 +7,4 @@ pub mod nl;
 pub mod parser;
 pub mod rrule;
 pub mod tz;
+pub mod vtodo;

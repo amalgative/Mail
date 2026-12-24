@@ -2697,3 +2697,82 @@ export async function getMessageEmlAttachment(messageId: number): Promise<EmlAtt
   if (!invoke) throw new Error("not running in the app");
   return (await invoke("get_message_eml_attachment", { messageId })) as EmlAttachmentDto;
 }
+
+export interface TaskDto {
+  readonly id: number;
+  readonly calendarId: number | null;
+  readonly uid: string;
+  readonly summary: string;
+  readonly description: string;
+  readonly status: string;
+  readonly priority: number;
+  readonly dueUtc: number | null;
+  readonly completedUtc: number | null;
+  readonly isAllDay: boolean;
+  readonly rrule: string | null;
+  readonly updatedAt: number;
+}
+
+export interface TaskInput {
+  readonly id?: number | null;
+  readonly calendarId?: number | null;
+  readonly summary: string;
+  readonly description: string;
+  readonly status?: string | null;
+  readonly priority: number;
+  readonly dueUtc?: number | null;
+  readonly isAllDay: boolean;
+  readonly rrule?: string | null;
+}
+
+export async function listTasks(includeCompleted = true): Promise<TaskDto[]> {
+  const invoke = invoker();
+  if (!invoke) return [];
+  return (await invoke("list_tasks", { includeCompleted })) as TaskDto[];
+}
+
+export async function saveTask(input: TaskInput): Promise<TaskDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("save_task", { input })) as TaskDto;
+}
+
+export async function toggleTaskComplete(taskId: number, completed: boolean): Promise<TaskDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("toggle_task_complete", { taskId, completed })) as TaskDto;
+}
+
+export async function deleteTask(taskId: number): Promise<void> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  await invoke("delete_task", { taskId });
+}
+
+export interface JmapMailboxDto {
+  readonly id: string;
+  readonly name: string;
+  readonly role: string | null;
+  readonly totalEmails: number;
+  readonly unreadEmails: number;
+}
+
+export interface JmapDiscoveryDto {
+  readonly accountId: number;
+  readonly jmapAccountId: string;
+  readonly apiUrl: string;
+  readonly supportsMail: boolean;
+  readonly mailboxes: readonly JmapMailboxDto[];
+}
+
+export async function jmapDiscoverMailboxes(
+  accountId: number,
+  sessionUrlOverride?: string,
+): Promise<JmapDiscoveryDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("jmap_discover_mailboxes", {
+    accountId,
+    sessionUrlOverride: sessionUrlOverride ?? null,
+  })) as JmapDiscoveryDto;
+}

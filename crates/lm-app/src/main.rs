@@ -58,6 +58,7 @@ mod follow_up;
 mod google_sync;
 mod imap_ops;
 mod importer;
+mod jmap_sync;
 mod junk;
 mod list;
 mod mcp_bridge;
@@ -79,6 +80,7 @@ mod subscriptions;
 mod suggest;
 mod sync_engine;
 mod sync_once;
+mod tasks;
 mod updater;
 mod watch_health;
 mod watch_reserve;
@@ -4304,10 +4306,54 @@ async fn save_event(
     }
     if let Some((aid, curl, gid, patch)) = google_patch {
         let patch_now = unix_now();
+        let is_local_new = gid.is_empty() || !gid.starts_with("gcal:");
+        let clean_gid = gid.strip_prefix("gcal:").unwrap_or(&gid).to_string();
         tauri::async_runtime::spawn_blocking(move || {
-            let _ = google_sync::update_google_event_blocking(
-                &writer, aid, &curl, &gid, &patch, patch_now,
-            );
+            let payload_json = serde_json::json!({
+                "calendarUrl": curl,
+                "summary": patch.summary,
+                "description": patch.description,
+                "location": patch.location,
+                "dtstartUtc": patch.dtstart_utc,
+                "dtendUtc": patch.dtend_utc,
+                "isAllDay": patch.is_all_day,
+            })
+            .to_string();
+            let res = if is_local_new && clean_gid.is_empty() {
+                google_sync::create_google_event_blocking(
+                    &writer, aid, &curl, id, &patch, patch_now,
+                )
+                .map(|_| ())
+            } else {
+                google_sync::update_google_event_blocking(
+                    &writer, aid, &curl, &clean_gid, &patch, patch_now,
+                )
+            };
+            if let Err(err) = res {
+                let op = if is_local_new && clean_gid.is_empty() {
+                    "create"
+                } else {
+                    "update"
+                };
+                let _ = writer.write_blocking(move |conn| {
+                    let _ = google_sync::enqueue_google_write(
+                        conn,
+                        "google_calendar",
+                        aid,
+                        op,
+                        Some(id),
+                        if clean_gid.is_empty() {
+                            None
+                        } else {
+                            Some(clean_gid.as_str())
+                        },
+                        &payload_json,
+                        &err,
+                        patch_now,
+                    );
+                    Ok(())
+                });
+            }
         });
     }
     Ok(id)
@@ -4392,9 +4438,27 @@ async fn delete_event(state: tauri::State<'_, StoreHandles>, event_id: i64) -> R
     }
     if let Some((account_id, curl, gid)) = google_target {
         let now = unix_now();
+        let clean_gid = gid.strip_prefix("gcal:").unwrap_or(&gid).to_string();
         let _ = tauri::async_runtime::spawn_blocking(move || {
-            let _ =
-                google_sync::delete_google_event_blocking(&writer, account_id, &curl, &gid, now);
+            if let Err(err) = google_sync::delete_google_event_blocking(
+                &writer, account_id, &curl, &clean_gid, now,
+            ) {
+                let payload_json = serde_json::json!({ "calendarUrl": curl }).to_string();
+                let _ = writer.write_blocking(move |conn| {
+                    let _ = google_sync::enqueue_google_write(
+                        conn,
+                        "google_calendar",
+                        account_id,
+                        "delete",
+                        Some(event_id),
+                        Some(clean_gid.as_str()),
+                        &payload_json,
+                        &err,
+                        now,
+                    );
+                    Ok(())
+                });
+            }
         })
         .await;
     }
@@ -4713,6 +4777,77 @@ async fn sync_google_account(
 }
 
 #[tauri::command]
+async fn list_tasks(
+    state: tauri::State<'_, StoreHandles>,
+    include_completed: Option<bool>,
+) -> Result<Vec<tasks::TaskDto>, String> {
+    let token = tokio_util::sync::CancellationToken::new();
+    let show_done = include_completed.unwrap_or(true);
+    state
+        .reader
+        .read(&token, move |conn| Ok(tasks::list_tasks(conn, show_done)))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn save_task(
+    state: tauri::State<'_, StoreHandles>,
+    input: tasks::TaskInput,
+) -> Result<tasks::TaskDto, String> {
+    let now = unix_now();
+    state
+        .writer
+        .write(move |conn| Ok(tasks::save_task(conn, &input, now)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn toggle_task_complete(
+    state: tauri::State<'_, StoreHandles>,
+    task_id: i64,
+    completed: bool,
+) -> Result<tasks::TaskDto, String> {
+    let now = unix_now();
+    state
+        .writer
+        .write(move |conn| Ok(tasks::toggle_task_complete(conn, task_id, completed, now)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn delete_task(state: tauri::State<'_, StoreHandles>, task_id: i64) -> Result<(), String> {
+    state
+        .writer
+        .write(move |conn| Ok(tasks::delete_task(conn, task_id)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn jmap_discover_mailboxes(
+    state: tauri::State<'_, StoreHandles>,
+    account_id: i64,
+    session_url_override: Option<String>,
+) -> Result<jmap_sync::JmapDiscoveryDto, String> {
+    let token = tokio_util::sync::CancellationToken::new();
+    state
+        .reader
+        .read(&token, move |conn| {
+            Ok(jmap_sync::discover_jmap_mailboxes_blocking(
+                conn,
+                account_id,
+                session_url_override.as_deref(),
+            ))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn list_identities(
     state: tauri::State<'_, StoreHandles>,
     account_id: Option<i64>,
@@ -4914,7 +5049,24 @@ async fn delete_contact(
         let writer = state.writer.clone();
         let now = unix_now();
         tokio::task::spawn_blocking(move || {
-            let _ = google_sync::delete_google_contact_blocking(&writer, acct_id, &res_name, now);
+            if let Err(err) =
+                google_sync::delete_google_contact_blocking(&writer, acct_id, &res_name, now)
+            {
+                let _ = writer.write_blocking(move |conn| {
+                    let _ = google_sync::enqueue_google_write(
+                        conn,
+                        "google_contacts",
+                        acct_id,
+                        "delete",
+                        Some(contact_id),
+                        Some(res_name.as_str()),
+                        "{}",
+                        &err,
+                        now,
+                    );
+                    Ok(())
+                });
+            }
         });
     }
     Ok(())
@@ -7717,6 +7869,11 @@ fn main() {
             set_client_auto_reply,
             clear_client_auto_reply_log,
             sync_google_account,
+            list_tasks,
+            save_task,
+            toggle_task_complete,
+            delete_task,
+            jmap_discover_mailboxes,
             list_identities,
             save_identity,
             delete_identity,
@@ -7994,6 +8151,49 @@ fn main() {
                 if synced_any {
                     let _ = tauri::Emitter::emit(&graph_handle, "accounts:changed", ());
                     let _ = tauri::Emitter::emit(&graph_handle, "dav:changed", ());
+                }
+            }
+        });
+    }
+    if !selftest {
+        let google_handle = app.handle().clone();
+        tauri::async_runtime::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(900));
+            interval.tick().await; // skip immediate tick at boot
+            loop {
+                interval.tick().await;
+                let Some(state) = tauri::Manager::try_state::<StoreHandles>(&google_handle) else {
+                    continue;
+                };
+                let token = tokio_util::sync::CancellationToken::new();
+                let Ok(account_ids) = state
+                    .reader
+                    .read(&token, |conn| {
+                        Ok(google_sync::list_google_oauth_account_ids(conn))
+                    })
+                    .await
+                else {
+                    continue;
+                };
+                if account_ids.is_empty() {
+                    continue;
+                }
+                let mut synced_any = false;
+                for aid in account_ids {
+                    let writer = state.writer.clone();
+                    let now = unix_now();
+                    let res = tauri::async_runtime::spawn_blocking(move || {
+                        google_sync::sync_google_account_blocking(&writer, aid, now)
+                    })
+                    .await;
+                    if let Ok(Ok(r)) = res {
+                        if r.events_synced > 0 || r.contacts_synced > 0 {
+                            synced_any = true;
+                        }
+                    }
+                }
+                if synced_any {
+                    let _ = tauri::Emitter::emit(&google_handle, "dav:changed", ());
                 }
             }
         });
