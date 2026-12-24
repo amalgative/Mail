@@ -3696,11 +3696,11 @@ async fn delete_messages(
     mailbox_id: Option<i64>,
 ) -> Result<usize, String> {
     let writer = state.writer.clone();
-    let ids_for_graph = message_ids.clone();
-    let (targets, already_in_trash) = writer
+    let now = unix_now();
+    let (changed, notify, targets, already_in_trash) = writer
         .write(move |conn| {
-            let t = ms_graph::graph_remote_targets_for_messages(conn, &ids_for_graph);
-            let in_trash = mailbox_id
+            let targets = ms_graph::graph_remote_targets_for_messages(conn, &message_ids);
+            let already_in_trash = mailbox_id
                 .and_then(|mid| {
                     conn.query_row("SELECT role FROM mailboxes WHERE id = ?1", [mid], |r| {
                         r.get::<_, Option<String>>(0)
@@ -3709,14 +3709,40 @@ async fn delete_messages(
                     .flatten()
                 })
                 .is_some_and(|r| r == "trash");
-            Ok((t, in_trash))
+            let mut changed = 0usize;
+            let mut notify_set = std::collections::HashSet::new();
+            for id in message_ids {
+                match imap_ops::delete_message(conn, id, mailbox_id, now) {
+                    Ok(imap_ops::ActionOutcome::Queued {
+                        account_id,
+                        mailbox_id,
+                        ..
+                    }) => {
+                        changed += 1;
+                        notify_set.insert((account_id, mailbox_id));
+                    }
+                    Ok(imap_ops::ActionOutcome::LocalOnly) => changed += 1,
+                    Ok(imap_ops::ActionOutcome::NoOp) => {}
+                    Err(e) => {
+                        return Ok(Err::<
+                            (usize, Vec<(i64, i64)>, Vec<(i64, String)>, bool),
+                            String,
+                        >(e.to_string()))
+                    }
+                }
+            }
+            Ok(Ok((
+                changed,
+                notify_set.into_iter().collect::<Vec<_>>(),
+                targets,
+                already_in_trash,
+            )))
         })
         .await
-        .unwrap_or_default();
-    let changed = run_message_batch(&state, message_ids, move |conn, id, now| {
-        imap_ops::delete_message(conn, id, mailbox_id, now).map_err(|e| e.to_string())
-    })
-    .await?;
+        .map_err(|e| e.to_string())??;
+    for (account_id, mb) in notify {
+        sync_engine::notify_outbound(account_id, mb);
+    }
     if changed > 0 && !targets.is_empty() {
         let now = unix_now();
         tauri::async_runtime::spawn_blocking(move || {
@@ -7727,12 +7753,36 @@ fn main() {
                 std::thread::spawn(move || responder.respond(body::serve_cid(&b, &uri)));
             },
         );
-        // Layer 5 — nothing, until there is an HTTP client to fetch with.
+        // Layer 5 — remote images off the GTK main thread using a small bounded OS thread pool.
         let b = bs.clone();
-        builder = builder
-            .register_uri_scheme_protocol(lm_sanitize::REMOTE_SCHEME, move |_, req| {
-                body::serve_remote(&b, &req.uri().to_string())
-            });
+        let (remote_tx, remote_rx) =
+            std::sync::mpsc::channel::<Box<dyn FnOnce() + Send + 'static>>();
+        let remote_rx = std::sync::Arc::new(std::sync::Mutex::new(remote_rx));
+        for idx in 0..6 {
+            let rx = std::sync::Arc::clone(&remote_rx);
+            let _ = std::thread::Builder::new()
+                .name(format!("lm-remote-{idx}"))
+                .spawn(move || loop {
+                    let job = match rx.lock() {
+                        Ok(guard) => guard.recv(),
+                        Err(_) => break,
+                    };
+                    match job {
+                        Ok(task) => task(),
+                        Err(_) => break,
+                    }
+                });
+        }
+        builder = builder.register_asynchronous_uri_scheme_protocol(
+            lm_sanitize::REMOTE_SCHEME,
+            move |_, req, responder| {
+                let b = b.clone();
+                let uri = req.uri().to_string();
+                let _ = remote_tx.send(Box::new(move || {
+                    responder.respond(body::serve_remote(&b, &uri));
+                }));
+            },
+        );
         // Layer 6 — where a click goes instead of the network.
         builder = builder.register_uri_scheme_protocol(lm_sanitize::LINK_SCHEME, {
             let b = bs.clone();

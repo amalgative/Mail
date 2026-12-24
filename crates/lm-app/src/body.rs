@@ -670,6 +670,8 @@ pub fn serve_cid(state: &BodyState, uri: &str) -> Res {
 /// response cap, wrapped via `inline_resource` so only safe non-SVG image
 /// MIME types can render inside the isolated frame.
 pub fn serve_remote(state: &BodyState, uri: &str) -> Res {
+    static REMOTE_HTTP_CLIENT: std::sync::OnceLock<Option<lm_policy::HttpClient>> =
+        std::sync::OnceLock::new();
     let Some(want) = lm_sanitize::RemoteRef::parse(uri) else {
         return nothing();
     };
@@ -683,10 +685,16 @@ pub fn serve_remote(state: &BodyState, uri: &str) -> Res {
     if !(want.url.starts_with("https://") || want.url.starts_with("http://")) {
         return nothing();
     }
-    let Ok(client) = lm_policy::HttpClient::new(
-        lm_policy::EgressPolicy::new(lm_policy::EgressMode::Open),
-        std::time::Duration::from_secs(10),
-    ) else {
+    let Some(client) = REMOTE_HTTP_CLIENT
+        .get_or_init(|| {
+            lm_policy::HttpClient::new(
+                lm_policy::EgressPolicy::new(lm_policy::EgressMode::Open),
+                std::time::Duration::from_secs(10),
+            )
+            .ok()
+        })
+        .as_ref()
+    else {
         return nothing();
     };
     let Ok((mime, bytes)) = client.get_bytes(&want.url, 8 * 1024 * 1024) else {

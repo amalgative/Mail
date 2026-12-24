@@ -1769,27 +1769,71 @@ export function App() {
     [virtualWindow, messages],
   );
 
+  const optimisticRemoveFromList = useCallback(
+    (removedIds: readonly number[]) => {
+      if (removedIds.length === 0) return;
+      const gone = new Set(removedIds);
+      const firstGoneIdx = messages.findIndex((m) => gone.has(m.id));
+      const remaining = messages.filter((m) => !gone.has(m.id));
+      setSelection((prev) => {
+        const kept = [...prev].filter((id) => !gone.has(id));
+        if (kept.length > 0) return new Set(kept);
+        const next =
+          firstGoneIdx >= 0 && remaining.length > 0
+            ? remaining[Math.min(firstGoneIdx, remaining.length - 1)]
+            : remaining[0];
+        if (next) {
+          setAnchor(next.id);
+          return new Set([next.id]);
+        }
+        return new Set();
+      });
+      setLoaded((prev) => {
+        if (!prev) return prev;
+        const filtered = prev.messages.filter((m) => !gone.has(m.id));
+        const removedCount = prev.messages.length - filtered.length;
+        if (removedCount === 0) return prev;
+        return {
+          ...prev,
+          messages: filtered,
+          total: Math.max(0, prev.total - removedCount),
+        };
+      });
+    },
+    [messages],
+  );
+
   const refreshAfterAction = useCallback(
     async (removedIds?: readonly number[]) => {
       if (removedIds && removedIds.length > 0) {
-        const gone = new Set(removedIds);
-        const firstGoneIdx = messages.findIndex((m) => gone.has(m.id));
-        const remaining = messages.filter((m) => !gone.has(m.id));
-        setSelection((prev) => {
-          const kept = [...prev].filter((id) => !gone.has(id));
-          if (kept.length > 0) return new Set(kept);
-          const next =
-            firstGoneIdx >= 0 && remaining.length > 0
-              ? remaining[Math.min(firstGoneIdx, remaining.length - 1)]
-              : remaining[0];
-          if (next) {
-            setAnchor(next.id);
-            return new Set([next.id]);
-          }
-          return new Set();
-        });
+        optimisticRemoveFromList(removedIds);
       }
-      const mbs = await loadMailboxes();
+      if (virtualWindow) virtualWindow.refresh();
+      const loadPage = async () => {
+        if (openSmart !== undefined) {
+          const sm = smart?.find((x) => Number(x.id) === openSmart);
+          if (sm) {
+            const r = await searchMessages(sm.predicate, 0, 200);
+            if (r) {
+              setSearchUsedIndex(r.usedIndex);
+              setLoaded({ messages: r.messages, total: r.total, ...(r.error ? { error: r.error } : {}) });
+            }
+          }
+        } else if (unifiedView !== null) {
+          const p = await loadUnifiedMessages(unifiedView, serverSort ?? "dateReceived", 0, 200);
+          if (p) setLoaded(p);
+        } else if (!queryIsEmpty(query)) {
+          const r = await searchMessages(scopedQuery, 0, 200);
+          if (r) {
+            setSearchUsedIndex(r.usedIndex);
+            setLoaded({ messages: r.messages, total: r.total, ...(r.error ? { error: r.error } : {}) });
+          }
+        } else {
+          const p = await loadMessages(mailbox.id, serverSort ?? "dateReceived", 0, 200, grouped);
+          if (p) setLoaded(p);
+        }
+      };
+      const [mbs] = await Promise.all([loadMailboxes(), loadPage()]);
       if (mbs) {
         setBoxes(
           mbs.map((m) => ({
@@ -1806,31 +1850,8 @@ export function App() {
           })),
         );
       }
-      if (virtualWindow) virtualWindow.refresh();
-      if (openSmart !== undefined) {
-        const sm = smart?.find((x) => Number(x.id) === openSmart);
-        if (sm) {
-          const r = await searchMessages(sm.predicate, 0, 200);
-          if (r) {
-            setSearchUsedIndex(r.usedIndex);
-            setLoaded({ messages: r.messages, total: r.total, ...(r.error ? { error: r.error } : {}) });
-          }
-        }
-      } else if (unifiedView !== null) {
-        const p = await loadUnifiedMessages(unifiedView, serverSort ?? "dateReceived", 0, 200);
-        if (p) setLoaded(p);
-      } else if (!queryIsEmpty(query)) {
-        const r = await searchMessages(scopedQuery, 0, 200);
-        if (r) {
-          setSearchUsedIndex(r.usedIndex);
-          setLoaded({ messages: r.messages, total: r.total, ...(r.error ? { error: r.error } : {}) });
-        }
-      } else {
-        const p = await loadMessages(mailbox.id, serverSort ?? "dateReceived", 0, 200, grouped);
-        if (p) setLoaded(p);
-      }
     },
-    [messages, virtualWindow, openSmart, unifiedView, smart, query, scopedQuery, mailbox.id, serverSort, grouped],
+    [optimisticRemoveFromList, virtualWindow, openSmart, unifiedView, smart, query, scopedQuery, mailbox.id, serverSort, grouped],
   );
 
   const activeMailboxId =
@@ -1854,13 +1875,15 @@ export function App() {
           await refreshAfterAction(srcMb !== null ? [messageId] : undefined);
         });
       } else if (action === "delete") {
+        optimisticRemoveFromList([messageId]);
         void deleteMessages([messageId], srcMb).then(async (res) => {
           if (!res.ok) {
             if (res.error) setActionError(res.error);
+            await refreshAfterAction();
             return;
           }
           showMailUndo("Moved 1 message to Trash", [messageId], srcMb);
-          await refreshAfterAction([messageId]);
+          await refreshAfterAction();
         });
       } else if (action === "toggleRead") {
         const msg = findMessage(messageId);
@@ -1897,7 +1920,7 @@ export function App() {
         });
       }
     },
-    [source, activeMailboxId, findMessage, refreshAfterAction, refreshSnoozed, showMailUndo],
+    [source, activeMailboxId, findMessage, optimisticRemoveFromList, refreshAfterAction, refreshSnoozed, showMailUndo],
   );
 
   const onArchiveSelected = useCallback(() => {
@@ -1924,9 +1947,11 @@ export function App() {
     const ids = [...selection];
     const srcMb = activeMailboxId;
     setActionError(null);
+    optimisticRemoveFromList(ids);
     void deleteMessages(ids, srcMb).then(async (res) => {
       if (!res.ok) {
         if (res.error) setActionError(res.error);
+        await refreshAfterAction();
         return;
       }
       showMailUndo(
@@ -1934,9 +1959,9 @@ export function App() {
         ids,
         srcMb,
       );
-      await refreshAfterAction(ids);
+      await refreshAfterAction();
     });
-  }, [source, selection, activeMailboxId, refreshAfterAction, showMailUndo]);
+  }, [source, selection, activeMailboxId, optimisticRemoveFromList, refreshAfterAction, showMailUndo]);
 
   const onSnoozeSelected = useCallback(
     (untilUtc: number) => {
