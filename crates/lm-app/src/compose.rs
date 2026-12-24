@@ -126,6 +126,10 @@ pub struct ComposeDraft {
     pub disposition_notification_to: Option<String>,
     /// Optional local timezone offset in seconds east of UTC for the `Date:` header.
     pub date_offset_secs: Option<i32>,
+    /// Optional RFC 3834 `Auto-Submitted` header value (e.g., `"auto-replied"`).
+    pub auto_submitted: Option<String>,
+    /// Optional `X-Auto-Response-Suppress` header value (e.g., `"All"`).
+    pub auto_response_suppress: Option<String>,
 }
 
 const B64_ALPHA: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -399,6 +403,30 @@ pub fn build_full_message(draft: &ComposeDraft, unix: i64, nonce: &str) -> Vec<u
         .collect();
     if !refs.is_empty() {
         head.push_str(&format!("References: {}\r\n", refs.join(" ")));
+    }
+
+    if let Some(auto_sub) = draft
+        .auto_submitted
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        head.push_str(&format!(
+            "Auto-Submitted: {}\r\n",
+            lm_mime::encode_word(auto_sub)
+        ));
+    }
+
+    if let Some(suppress) = draft
+        .auto_response_suppress
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        head.push_str(&format!(
+            "X-Auto-Response-Suppress: {}\r\n",
+            lm_mime::encode_word(suppress)
+        ));
     }
 
     head.push_str(&format!(
@@ -750,6 +778,8 @@ pub fn build_message(
             priority: None,
             disposition_notification_to: None,
             date_offset_secs: None,
+            auto_submitted: None,
+            auto_response_suppress: None,
         },
         unix,
         nonce,
@@ -1942,5 +1972,41 @@ mod tests {
             head.contains("Content-Type: text/plain; charset=utf-8"),
             "{head}"
         );
+    }
+
+    #[test]
+    fn auto_submitted_and_suppress_headers_emitted_only_when_set() {
+        let plain = build_full_message(
+            &ComposeDraft {
+                from: "alice@example.test".into(),
+                to: vec!["bob@example.test".into()],
+                subject: "Hi".into(),
+                body: "Body".into(),
+                ..ComposeDraft::default()
+            },
+            1_798_068_592,
+            "auto0",
+        );
+        let plain_head = String::from_utf8_lossy(&plain);
+        assert!(!plain_head.contains("Auto-Submitted:"));
+        assert!(!plain_head.contains("X-Auto-Response-Suppress:"));
+
+        let auto = build_full_message(
+            &ComposeDraft {
+                from: "alice@example.test".into(),
+                to: vec!["bob@example.test".into()],
+                subject: "Out of Office".into(),
+                body: "Away".into(),
+                auto_submitted: Some("auto-replied".into()),
+                auto_response_suppress: Some("All".into()),
+                ..ComposeDraft::default()
+            },
+            1_798_068_592,
+            "auto1",
+        );
+        let auto_head = String::from_utf8_lossy(&auto);
+        let head = auto_head.split("\r\n\r\n").next().expect("head");
+        assert!(head.contains("Auto-Submitted: auto-replied\r\n"), "{head}");
+        assert!(head.contains("X-Auto-Response-Suppress: All\r\n"), "{head}");
     }
 }

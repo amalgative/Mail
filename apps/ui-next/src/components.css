@@ -6668,3 +6668,52 @@ button.acct-backoff-btn:hover {
   padding: 2px 8px;
   font-size: 0.71rem;
 }
+
+.ar-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ar-cap-badge {
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--separator);
+  background: var(--bg-raised);
+  color: var(--text-secondary);
+}
+
+.ar-mode-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.ar-mode-pill {
+  appearance: none;
+  border: 1px solid var(--separator);
+  background: var(--bg-raised);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 0.74rem;
+  font-weight: 500;
+  padding: 5px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ar-mode-pill:hover {
+  background: var(--fill-hover);
+}
+
+.ar-mode-pill.is-active {
+  background: var(--fill-selected);
+  border-color: var(--fill-selected);
+  color: #fff;
+}

@@ -2320,6 +2320,236 @@ export async function setMicrosoftGraphAutoReplies(
   })) as GraphAutoRepliesDto;
 }
 
+export interface AutoReplyCapabilitiesDto {
+  readonly accountId: number;
+  readonly email: string;
+  readonly providerKind: string;
+  readonly supportsExchange: boolean;
+  readonly supportsGmailVacation: boolean;
+  readonly supportsJmapVacation: boolean;
+  readonly supportsAmalgativeServer: boolean;
+  readonly amalgativeServerUrl: string;
+  readonly defaultJmapUrl: string;
+  readonly defaultSieveHost: string;
+  readonly defaultSievePort: number;
+  readonly supportsClientAutoReply: boolean;
+}
+
+export interface GmailVacationDto {
+  readonly enableAutoReply: boolean;
+  readonly responseSubject: string;
+  readonly responseBodyPlainText: string;
+  readonly restrictToContacts: boolean;
+  readonly restrictToDomain: boolean;
+  readonly startTimeMs: number | null;
+  readonly endTimeMs: number | null;
+}
+
+export interface JmapVacationDto {
+  readonly sessionUrl: string;
+  readonly isEnabled: boolean;
+  readonly fromDate: string | null;
+  readonly toDate: string | null;
+  readonly subject: string;
+  readonly textBody: string;
+}
+
+export interface SieveVacationDto {
+  readonly host: string;
+  readonly port: number;
+  readonly enabled: boolean;
+  readonly days: number;
+  readonly subject: string;
+  readonly body: string;
+  readonly scriptName: string;
+}
+
+export interface AmalgativeServerAutoReplyDto {
+  readonly configured: boolean;
+  readonly email: string;
+  readonly enabled: boolean;
+  readonly startUtc: number | null;
+  readonly endUtc: number | null;
+  readonly subject: string;
+  readonly body: string;
+  readonly cooldownDays: number;
+  readonly contactsOnly: boolean;
+  readonly hasCredentials: boolean;
+  readonly imapHost: string;
+  readonly imapPort: number;
+  readonly smtpHost: string;
+  readonly smtpPort: number;
+  readonly repliedCount: number;
+  readonly lastPollAt: number | null;
+  readonly lastError: string | null;
+  readonly updatedAt: number | null;
+}
+
+export interface AmalgativeServerAutoReplyInput {
+  readonly accountId: number;
+  readonly enabled: boolean;
+  readonly startUtc: number | null;
+  readonly endUtc: number | null;
+  readonly subject: string;
+  readonly body: string;
+  readonly cooldownDays: number;
+  readonly contactsOnly: boolean;
+  readonly syncCredentials: boolean;
+}
+
+export interface ClientAutoReplyDto {
+  readonly accountId: number;
+  readonly enabled: boolean;
+  readonly enabledAt: number;
+  readonly startUtc: number | null;
+  readonly endUtc: number | null;
+  readonly subject: string;
+  readonly body: string;
+  readonly cooldownDays: number;
+  readonly contactsOnly: boolean;
+  readonly repliedCount: number;
+}
+
+export async function getAutoReplyCapabilities(
+  accountId: number,
+): Promise<AutoReplyCapabilitiesDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("get_auto_reply_capabilities", {
+    accountId,
+  })) as AutoReplyCapabilitiesDto;
+}
+
+export async function getGmailVacation(accountId: number): Promise<GmailVacationDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("get_gmail_vacation", { accountId })) as GmailVacationDto;
+}
+
+export async function setGmailVacation(
+  accountId: number,
+  config: GmailVacationDto,
+): Promise<GmailVacationDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("set_gmail_vacation", {
+    accountId,
+    config,
+  })) as GmailVacationDto;
+}
+
+export async function getJmapVacation(
+  accountId: number,
+  sessionUrl?: string,
+): Promise<JmapVacationDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("get_jmap_vacation", {
+    accountId,
+    sessionUrl: sessionUrl ?? null,
+  })) as JmapVacationDto;
+}
+
+export async function setJmapVacation(
+  accountId: number,
+  config: JmapVacationDto,
+): Promise<JmapVacationDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("set_jmap_vacation", {
+    accountId,
+    config,
+  })) as JmapVacationDto;
+}
+
+export async function getSieveVacation(
+  accountId: number,
+  host?: string,
+  port?: number,
+  scriptName?: string,
+): Promise<SieveVacationDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("get_sieve_vacation", {
+    accountId,
+    host: host ?? null,
+    port: port ?? null,
+    scriptName: scriptName ?? null,
+  })) as SieveVacationDto;
+}
+
+export async function setSieveVacation(
+  accountId: number,
+  config: SieveVacationDto,
+): Promise<SieveVacationDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("set_sieve_vacation", {
+    accountId,
+    config,
+  })) as SieveVacationDto;
+}
+
+export async function getAmalgativeServerAutoReply(
+  accountId: number,
+): Promise<AmalgativeServerAutoReplyDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("get_amalgative_server_auto_reply", {
+    accountId,
+  })) as AmalgativeServerAutoReplyDto;
+}
+
+export async function setAmalgativeServerAutoReply(
+  input: AmalgativeServerAutoReplyInput,
+): Promise<AmalgativeServerAutoReplyDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("set_amalgative_server_auto_reply", {
+    input,
+  })) as AmalgativeServerAutoReplyDto;
+}
+
+export async function deleteAmalgativeServerAutoReply(accountId: number): Promise<void> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  await invoke("delete_amalgative_server_auto_reply", { accountId });
+}
+
+export async function resetAmalgativeServerAutoReplyLog(accountId: number): Promise<number> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("reset_amalgative_server_auto_reply_log", {
+    accountId,
+  })) as number;
+}
+
+export async function getClientAutoReply(accountId: number): Promise<ClientAutoReplyDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("get_client_auto_reply", {
+    accountId,
+  })) as ClientAutoReplyDto;
+}
+
+export async function setClientAutoReply(
+  config: ClientAutoReplyDto,
+): Promise<ClientAutoReplyDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("set_client_auto_reply", {
+    config,
+  })) as ClientAutoReplyDto;
+}
+
+export async function clearClientAutoReplyLog(accountId: number): Promise<number> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("clear_client_auto_reply_log", {
+    accountId,
+  })) as number;
+}
+
 export async function setWindowTitle(title: string): Promise<void> {
   const invoke = invoker();
   if (!invoke) return;

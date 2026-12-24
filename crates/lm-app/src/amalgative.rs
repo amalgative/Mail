@@ -338,6 +338,28 @@ fn http_for_url(raw_url: &str, timeout_secs: u64) -> Result<HttpClient, String> 
     HttpClient::new(policy, Duration::from_secs(timeout_secs)).map_err(|e| e.to_string())
 }
 
+pub(crate) fn http_for_server_url(raw_url: &str, timeout_secs: u64) -> Result<HttpClient, String> {
+    http_for_url(raw_url, timeout_secs)
+}
+
+/// Return `(server_url, session_token)` for the configured **self-hosted**
+/// Amalgative Server (never `cloud_url`).
+pub(crate) fn server_connection(conn: &Connection) -> Result<(String, String), String> {
+    let cfg = load_stored(conn);
+    let server_url = cfg.server_url.trim().trim_end_matches('/').to_string();
+    if server_url.is_empty() {
+        return Err(
+            "No self-hosted Amalgative Server URL configured. Connect one in Settings → Amalgative."
+                .into(),
+        );
+    }
+    let validated = validate_server_url(&server_url)?;
+    let token = read_secret(SECRET_SESSION_TOKEN).ok_or_else(|| {
+        "No Amalgative session token saved. Sign in in Settings → Amalgative first.".to_string()
+    })?;
+    Ok((validated, token))
+}
+
 fn base_cloud_url(cfg: &StoredConfig) -> String {
     if !cfg.cloud_url.trim().is_empty() {
         cfg.cloud_url.trim().trim_end_matches('/').to_string()

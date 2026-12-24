@@ -313,7 +313,7 @@ pub fn resolve_provider(conn: Option<&Connection>, kind: Kind) -> Option<lm_oaut
                     ])
                 })
                 .or_else(build_google_client_secret);
-            Some(kind.provider_with_options(id, secret, None, false))
+            Some(kind.provider_with_options(id, secret, None, true))
         }
         Kind::Microsoft => {
             let tenant = match conn {

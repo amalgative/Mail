@@ -60,27 +60,33 @@ impl Kind {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
         match self {
-            Kind::Google => Provider {
-                authorize_url: "https://accounts.google.com/o/oauth2/v2/auth".into(),
-                token_url: "https://oauth2.googleapis.com/token".into(),
-                client_id: client_id.into(),
-                client_secret,
-                // ⚠ `mail.google.com` is the full-IMAP scope. The narrower
-                // gmail.readonly scopes cannot APPEND or STORE, so an account
-                // granted one of those syncs and then silently fails every
-                // write the offline queue makes.
-                // ⚠ `openid` and `email` are here for ONE reason: they are
-                // what makes the provider send an `id_token` carrying the
-                // address that was actually consented to. Without them the
-                // address on an account is only ever what the user typed, and
-                // a mismatch surfaces as an unexplained `Auth::Expired` loop.
-                // See `crate::identity`.
-                scopes: vec![
+            Kind::Google => {
+                let mut scopes = vec![
                     "https://mail.google.com/".into(),
                     "openid".into(),
                     "email".into(),
-                ],
-            },
+                ];
+                if include_graph_scopes {
+                    scopes.push("https://www.googleapis.com/auth/gmail.settings.basic".into());
+                }
+                Provider {
+                    authorize_url: "https://accounts.google.com/o/oauth2/v2/auth".into(),
+                    token_url: "https://oauth2.googleapis.com/token".into(),
+                    client_id: client_id.into(),
+                    client_secret,
+                    // ⚠ `mail.google.com` is the full-IMAP scope. The narrower
+                    // gmail.readonly scopes cannot APPEND or STORE, so an account
+                    // granted one of those syncs and then silently fails every
+                    // write the offline queue makes.
+                    // ⚠ `openid` and `email` are here for ONE reason: they are
+                    // what makes the provider send an `id_token` carrying the
+                    // address that was actually consented to. Without them the
+                    // address on an account is only ever what the user typed, and
+                    // a mismatch surfaces as an unexplained `Auth::Expired` loop.
+                    // See `crate::identity`.
+                    scopes,
+                }
+            }
             Kind::Microsoft => {
                 let tenant = sanitize_tenant_id(tenant_id);
                 let mut scopes = vec![
@@ -232,6 +238,15 @@ mod tests {
     fn google_desktop_client_secret_and_microsoft_tenant_and_graph_options() {
         let g = Kind::Google.provider_with_options("gid", Some("gsec".into()), None, false);
         assert_eq!(g.client_secret.as_deref(), Some("gsec"));
+        assert!(!g
+            .scopes
+            .iter()
+            .any(|s| s == "https://www.googleapis.com/auth/gmail.settings.basic"));
+        let g_settings = Kind::Google.provider_with_options("gid", Some("gsec".into()), None, true);
+        assert!(g_settings
+            .scopes
+            .iter()
+            .any(|s| s == "https://www.googleapis.com/auth/gmail.settings.basic"));
         let g_blank = Kind::Google.provider_with_options("gid", Some("   ".into()), None, false);
         assert_eq!(g_blank.client_secret, None);
 

@@ -354,8 +354,9 @@ impl PassRunner for Runner {
                 if !new_batches.is_empty() {
                     use lm_sync::driver::StoreAccess as _;
                     let blobs = self.blobs.clone();
-                    if let Ok(pairs) = self.store.write(move |conn| {
+                    if let Ok((pairs, woke_auto_reply)) = self.store.write(move |conn| {
                         let mut out = Vec::new();
+                        let mut woke_auto_reply = false;
                         for (mb_id, msg_ids) in &new_batches {
                             let role: Option<String> = conn
                                 .query_row(
@@ -391,16 +392,37 @@ impl PassRunner for Runner {
                                     ) {
                                         out.push(pair);
                                     }
+                                    if role.as_deref() == Some("inbox") {
+                                        let kept_in_inbox: bool = conn
+                                            .query_row(
+                                                "SELECT COUNT(*) FROM message_mailboxes WHERE message_id = ?1 AND mailbox_id = ?2",
+                                                [msg_id, *mb_id],
+                                                |r| r.get::<_, i64>(0),
+                                            )
+                                            .map(|n| n > 0)
+                                            .unwrap_or(false);
+                                        if kept_in_inbox
+                                            && crate::auto_reply::evaluate_on_arrival(
+                                                conn, &blobs, msg_id, *mb_id, now,
+                                            )
+                                            .unwrap_or(false)
+                                        {
+                                            woke_auto_reply = true;
+                                        }
+                                    }
                                 }
                             }
                         }
-                        Ok(out)
+                        Ok((out, woke_auto_reply))
                     }) {
                         let mut seen = std::collections::HashSet::new();
                         for (acc, mb) in pairs {
                             if seen.insert((acc, mb)) {
                                 notify_outbound(acc, mb);
                             }
+                        }
+                        if woke_auto_reply {
+                            crate::submit::wake();
                         }
                     }
                 }

@@ -45,6 +45,7 @@ mod ai;
 mod amalgative;
 mod amalgative_sync;
 mod attach_text;
+mod auto_reply;
 mod automation;
 mod body;
 mod calendar;
@@ -2149,6 +2150,8 @@ async fn compose_and_queue(
                 None
             },
             date_offset_secs: tz_offset_secs,
+            auto_submitted: None,
+            auto_response_suppress: None,
         },
         effective_date,
         &nonce[..32],
@@ -2357,6 +2360,8 @@ async fn save_draft(
                     priority: None,
                     disposition_notification_to: None,
                     date_offset_secs: None,
+                    auto_submitted: None,
+                    auto_response_suppress: None,
                 };
                 if let Some((_, mb_id)) =
                     compose::enqueue_draft_remote_sync(conn, id, account_id, &draft, now)?
@@ -4435,6 +4440,198 @@ async fn set_microsoft_graph_auto_replies(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn get_auto_reply_capabilities(
+    state: tauri::State<'_, StoreHandles>,
+    account_id: i64,
+) -> Result<auto_reply::AutoReplyCapabilitiesDto, String> {
+    state
+        .writer
+        .write(move |conn| Ok(auto_reply::get_capabilities(conn, account_id)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn get_gmail_vacation(
+    state: tauri::State<'_, StoreHandles>,
+    account_id: i64,
+) -> Result<auto_reply::GmailVacationDto, String> {
+    let writer = state.writer.clone();
+    let now = unix_now();
+    tokio::task::spawn_blocking(move || {
+        auto_reply::get_gmail_vacation_blocking(&writer, account_id, now)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn set_gmail_vacation(
+    state: tauri::State<'_, StoreHandles>,
+    account_id: i64,
+    config: auto_reply::GmailVacationDto,
+) -> Result<auto_reply::GmailVacationDto, String> {
+    let writer = state.writer.clone();
+    let now = unix_now();
+    tokio::task::spawn_blocking(move || {
+        auto_reply::set_gmail_vacation_blocking(&writer, account_id, &config, now)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn get_jmap_vacation(
+    state: tauri::State<'_, StoreHandles>,
+    account_id: i64,
+    session_url: Option<String>,
+) -> Result<auto_reply::JmapVacationDto, String> {
+    let writer = state.writer.clone();
+    let now = unix_now();
+    tokio::task::spawn_blocking(move || {
+        auto_reply::get_jmap_vacation_blocking(&writer, account_id, session_url, now)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn set_jmap_vacation(
+    state: tauri::State<'_, StoreHandles>,
+    account_id: i64,
+    config: auto_reply::JmapVacationDto,
+) -> Result<auto_reply::JmapVacationDto, String> {
+    let writer = state.writer.clone();
+    let now = unix_now();
+    tokio::task::spawn_blocking(move || {
+        auto_reply::set_jmap_vacation_blocking(&writer, account_id, &config, now)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn get_sieve_vacation(
+    state: tauri::State<'_, StoreHandles>,
+    account_id: i64,
+    host: Option<String>,
+    port: Option<u16>,
+    script_name: Option<String>,
+) -> Result<auto_reply::SieveVacationDto, String> {
+    let writer = state.writer.clone();
+    let now = unix_now();
+    tokio::task::spawn_blocking(move || {
+        auto_reply::get_sieve_vacation_blocking(&writer, account_id, host, port, script_name, now)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn set_sieve_vacation(
+    state: tauri::State<'_, StoreHandles>,
+    account_id: i64,
+    config: auto_reply::SieveVacationDto,
+) -> Result<auto_reply::SieveVacationDto, String> {
+    let writer = state.writer.clone();
+    let now = unix_now();
+    tokio::task::spawn_blocking(move || {
+        auto_reply::set_sieve_vacation_blocking(&writer, account_id, &config, now)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn get_amalgative_server_auto_reply(
+    state: tauri::State<'_, StoreHandles>,
+    account_id: i64,
+) -> Result<auto_reply::AmalgativeServerAutoReplyDto, String> {
+    let writer = state.writer.clone();
+    tokio::task::spawn_blocking(move || {
+        auto_reply::get_amalgative_server_auto_reply_blocking(&writer, account_id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn set_amalgative_server_auto_reply(
+    state: tauri::State<'_, StoreHandles>,
+    input: auto_reply::AmalgativeServerAutoReplyInput,
+) -> Result<auto_reply::AmalgativeServerAutoReplyDto, String> {
+    let writer = state.writer.clone();
+    tokio::task::spawn_blocking(move || {
+        auto_reply::set_amalgative_server_auto_reply_blocking(&writer, &input)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn delete_amalgative_server_auto_reply(
+    state: tauri::State<'_, StoreHandles>,
+    account_id: i64,
+) -> Result<(), String> {
+    let writer = state.writer.clone();
+    tokio::task::spawn_blocking(move || {
+        auto_reply::delete_amalgative_server_auto_reply_blocking(&writer, account_id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn reset_amalgative_server_auto_reply_log(
+    state: tauri::State<'_, StoreHandles>,
+    account_id: i64,
+) -> Result<usize, String> {
+    let writer = state.writer.clone();
+    tokio::task::spawn_blocking(move || {
+        auto_reply::reset_amalgative_server_auto_reply_log_blocking(&writer, account_id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn get_client_auto_reply(
+    state: tauri::State<'_, StoreHandles>,
+    account_id: i64,
+) -> Result<auto_reply::ClientAutoReplyDto, String> {
+    state
+        .writer
+        .write(move |conn| Ok(auto_reply::get_client_auto_reply(conn, account_id)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn set_client_auto_reply(
+    state: tauri::State<'_, StoreHandles>,
+    config: auto_reply::ClientAutoReplyDto,
+) -> Result<auto_reply::ClientAutoReplyDto, String> {
+    let now = unix_now();
+    state
+        .writer
+        .write(move |conn| Ok(auto_reply::set_client_auto_reply(conn, &config, now)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn clear_client_auto_reply_log(
+    state: tauri::State<'_, StoreHandles>,
+    account_id: i64,
+) -> Result<usize, String> {
+    state
+        .writer
+        .write(move |conn| Ok(auto_reply::clear_client_auto_reply_log(conn, account_id)))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -7315,6 +7512,20 @@ fn main() {
             search_calendar_events,
             get_microsoft_graph_auto_replies,
             set_microsoft_graph_auto_replies,
+            get_auto_reply_capabilities,
+            get_gmail_vacation,
+            set_gmail_vacation,
+            get_jmap_vacation,
+            set_jmap_vacation,
+            get_sieve_vacation,
+            set_sieve_vacation,
+            get_amalgative_server_auto_reply,
+            set_amalgative_server_auto_reply,
+            delete_amalgative_server_auto_reply,
+            reset_amalgative_server_auto_reply_log,
+            get_client_auto_reply,
+            set_client_auto_reply,
+            clear_client_auto_reply_log,
             set_window_title,
             get_storage_breakdown,
             compact_storage_db,

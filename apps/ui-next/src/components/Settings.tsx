@@ -95,14 +95,11 @@ import {
   changeLocalVaultPassphrase,
   compactStorageDb,
   getLocalVaultStatus,
-  getMicrosoftGraphAutoReplies,
   getOAuthProviderConfig,
   getStorageBreakdown,
   lockLocalVault,
-  setMicrosoftGraphAutoReplies,
   sweepOrphanBlobs,
   unlockLocalVault,
-  type GraphAutoRepliesDto,
   type StorageBreakdownDto,
   type VaultStatusDto,
   listDavSources,
@@ -127,6 +124,7 @@ import type { Rule } from "../ipc/Rule";
 import type { UsageSummary } from "../ipc/UsageSummary";
 import { Accounts } from "./Accounts";
 import { AmalgativeSettingsTab } from "./AmalgativeSettingsTab";
+import { AutoRepliesTab } from "./AutoRepliesTab";
 import { Icon, type IconName } from "./Icon";
 
 interface Props {
@@ -164,6 +162,7 @@ export type SettingsTab =
   | "signatures"
   | "accounts"
   | "oauth"
+  | "autoreplies"
   | "dav"
   | "rules"
   | "security"
@@ -192,7 +191,8 @@ const NAV_GROUPS: readonly { readonly title: string; readonly items: readonly Na
     title: "Accounts & Sync",
     items: [
       { id: "accounts", label: "Accounts", icon: "contacts", keywords: "imap smtp gmail icloud apple add account password" },
-      { id: "oauth", label: "OAuth & Exchange", icon: "key", keywords: "google client secret entra microsoft graph office out of office auto reply" },
+      { id: "oauth", label: "OAuth & Exchange", icon: "key", keywords: "google client secret entra microsoft graph office" },
+      { id: "autoreplies", label: "Auto-Replies", icon: "reply", keywords: "out of office vacation auto reply exchange gmail jmap fastmail sieve icloud dreamhost amalgative server" },
       { id: "dav", label: "Calendar & Contacts", icon: "calendar", keywords: "caldav carddav ics sync icloud fastmail nextcloud" },
     ],
   },
@@ -421,19 +421,6 @@ export function Settings({
   const [storageBusy, setStorageBusy] = useState(false);
   const [storageNote, setStorageNote] = useState("");
   const [composeDef, setComposeDef] = useState(() => getComposeDefaultsPref());
-  const [oofAcctId, setOofAcctId] = useState<number>(() =>
-    accounts && accounts.length > 0 ? Number(accounts[0]!.id) : 0,
-  );
-  const [oofCfg, setOofCfg] = useState<GraphAutoRepliesDto>({
-    status: "disabled",
-    externalAudience: "all",
-    scheduledStartIso: null,
-    scheduledEndIso: null,
-    internalReplyMessage: "",
-    externalReplyMessage: "",
-  });
-  const [oofBusy, setOofBusy] = useState(false);
-  const [oofStatus, setOofStatus] = useState("");
   const [blockInput, setBlockInput] = useState("");
   const [templates, setTemplates] = useState<readonly EmailTemplate[]>(() =>
     getEmailTemplatesPref(),
@@ -1536,158 +1523,24 @@ export function Settings({
               </div>
               </div>
 
-              {accounts && accounts.length > 0 && (
-                <div className="prefs-card">
-                  <h3 className="prefs-card-title" style={{ marginBottom: 10 }}>Out of Office / Automatic Replies (Microsoft 365 / Exchange)</h3>
-                  <div className="prefs-form oof-box">
-                    <label className="prefs-label" htmlFor="oof-acct">Account:</label>
-                    <div className="prefs-control am-inline">
-                      <select
-                        id="oof-acct"
-                        value={oofAcctId || Number(accounts[0]!.id)}
-                        onChange={(e) => setOofAcctId(Number(e.target.value))}
-                      >
-                        {accounts.map((a) => (
-                          <option key={String(a.id)} value={Number(a.id)}>
-                            {a.displayName} ({a.email})
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        className="btn"
-                        disabled={oofBusy}
-                        onClick={() => {
-                          const targetId = oofAcctId || Number(accounts[0]!.id);
-                          setOofBusy(true);
-                          setOofStatus("");
-                          void getMicrosoftGraphAutoReplies(targetId)
-                            .then((res) => {
-                              setOofCfg(res);
-                              setOofStatus(`Loaded (${res.status})`);
-                            })
-                            .catch((err) => setOofStatus(`Error: ${String(err)}`))
-                            .finally(() => setOofBusy(false));
-                        }}
-                      >
-                        {oofBusy ? "Loading…" : "Load from Exchange"}
-                      </button>
-                    </div>
-
-                    <label className="prefs-label" htmlFor="oof-status">Status:</label>
-                    <div className="prefs-control">
-                      <select
-                        id="oof-status"
-                        value={oofCfg.status}
-                        onChange={(e) => setOofCfg({ ...oofCfg, status: e.target.value })}
-                      >
-                        <option value="disabled">Disabled</option>
-                        <option value="alwaysEnabled">Always On</option>
-                        <option value="scheduled">Scheduled Window</option>
-                      </select>
-                    </div>
-
-                    {oofCfg.status === "scheduled" && (
-                      <>
-                        <label className="prefs-label" htmlFor="oof-start">Start (UTC):</label>
-                        <div className="prefs-control">
-                          <input
-                            id="oof-start"
-                            type="datetime-local"
-                            value={(oofCfg.scheduledStartIso ?? "").slice(0, 16)}
-                            onChange={(e) =>
-                              setOofCfg({
-                                ...oofCfg,
-                                scheduledStartIso: e.target.value ? `${e.target.value}:00` : null,
-                              })
-                            }
-                          />
-                        </div>
-                        <label className="prefs-label" htmlFor="oof-end">End (UTC):</label>
-                        <div className="prefs-control">
-                          <input
-                            id="oof-end"
-                            type="datetime-local"
-                            value={(oofCfg.scheduledEndIso ?? "").slice(0, 16)}
-                            onChange={(e) =>
-                              setOofCfg({
-                                ...oofCfg,
-                                scheduledEndIso: e.target.value ? `${e.target.value}:00` : null,
-                              })
-                            }
-                          />
-                        </div>
-                      </>
-                    )}
-
-                    <label className="prefs-label" htmlFor="oof-aud">External audience:</label>
-                    <div className="prefs-control">
-                      <select
-                        id="oof-aud"
-                        value={oofCfg.externalAudience}
-                        onChange={(e) =>
-                          setOofCfg({ ...oofCfg, externalAudience: e.target.value })
-                        }
-                      >
-                        <option value="none">Internal only (none)</option>
-                        <option value="contactsOnly">Contacts only</option>
-                        <option value="all">Everyone</option>
-                      </select>
-                    </div>
-
-                    <label className="prefs-label" htmlFor="oof-int">Internal reply:</label>
-                    <div className="prefs-control">
-                      <textarea
-                        id="oof-int"
-                        rows={2}
-                        placeholder="I am currently out of the office…"
-                        value={oofCfg.internalReplyMessage}
-                        onChange={(e) =>
-                          setOofCfg({ ...oofCfg, internalReplyMessage: e.target.value })
-                        }
-                      />
-                    </div>
-
-                    <label className="prefs-label" htmlFor="oof-ext">External reply:</label>
-                    <div className="prefs-control">
-                      <textarea
-                        id="oof-ext"
-                        rows={2}
-                        placeholder="Thank you for your email. I will return on…"
-                        value={oofCfg.externalReplyMessage}
-                        onChange={(e) =>
-                          setOofCfg({ ...oofCfg, externalReplyMessage: e.target.value })
-                        }
-                      />
-                    </div>
-
-                    <span className="prefs-label" />
-                    <div className="prefs-control am-inline">
-                      <button
-                        type="button"
-                        className="btn primary"
-                        disabled={oofBusy}
-                        onClick={() => {
-                          const targetId = oofAcctId || Number(accounts[0]!.id);
-                          setOofBusy(true);
-                          setOofStatus("");
-                          void setMicrosoftGraphAutoReplies(targetId, oofCfg)
-                            .then((saved) => {
-                              setOofCfg(saved);
-                              setOofStatus("Automatic replies updated in Exchange.");
-                            })
-                            .catch((err) => setOofStatus(`Error: ${String(err)}`))
-                            .finally(() => setOofBusy(false));
-                        }}
-                      >
-                        Save Automatic Replies
-                      </button>
-                      {oofStatus && <span className="shint">{oofStatus}</span>}
-                    </div>
-                  </div>
-                </div>
-              )}
+              <div className="prefs-card">
+                <h3 className="prefs-card-title" style={{ marginBottom: 6 }}>Out of Office / Automatic Replies</h3>
+                <p className="prefs-note" style={{ marginBottom: 10 }}>
+                  Configure automatic replies for Exchange, Gmail OAuth, JMAP (Fastmail), ManageSieve, self-hosted Amalgative Server (24/7 for DreamHost/iCloud/IMAP), or local Client-Side auto-replies in the dedicated <strong>Auto-Replies</strong> tab.
+                </p>
+                <button type="button" className="btn primary" onClick={() => setTab("autoreplies")}>
+                  Open Auto-Replies
+                </button>
+              </div>
             </div>
+          )}
+
+          {tab === "autoreplies" && (
+            <AutoRepliesTab
+              accounts={accounts}
+              onOpenAmalgativeTab={() => setTab("amalgative")}
+              onOpenAccountsTab={() => setTab("accounts")}
+            />
           )}
 
           {tab === "amalgative" && (

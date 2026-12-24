@@ -889,6 +889,7 @@ pub struct JsonResponse {
     pub status: u16,
     pub retry_after: Option<String>,
     pub content_type: Option<String>,
+    pub location: Option<String>,
     pub body: String,
 }
 
@@ -1255,6 +1256,11 @@ impl HttpClient {
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .map(|s| s.to_owned());
+        let location = resp
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_owned());
 
         let mut buf = Vec::new();
         std::io::Read::take(resp, MAX_JSON_BODY)
@@ -1266,6 +1272,7 @@ impl HttpClient {
             status,
             retry_after,
             content_type: resp_ct,
+            location,
             body,
         })
     }
@@ -1304,6 +1311,11 @@ impl HttpClient {
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .map(|s| s.to_owned());
+        let location = resp
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_owned());
 
         let mut buf = Vec::new();
         std::io::Read::take(resp, MAX_JSON_BODY)
@@ -1315,6 +1327,7 @@ impl HttpClient {
             status,
             retry_after,
             content_type,
+            location,
             body,
         })
     }

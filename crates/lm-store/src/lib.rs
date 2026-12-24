@@ -235,6 +235,13 @@ const MIGRATIONS: &[Migration] = &[
         // ⚠ Purely additive: pending_outbound_follow_ups table and idx_pending_follow_ups_at index.
         destructive: false,
     },
+    Migration {
+        version: 22,
+        name: "0022_auto_replies",
+        sql: include_str!("../migrations/0022_auto_replies.sql"),
+        // ⚠ Purely additive: client_auto_replies and client_auto_reply_log tables.
+        destructive: false,
+    },
 ];
 
 /// The schema version this build expects.
