@@ -4,9 +4,10 @@ import { MESSAGES } from "./lib/messages";
 import type { MessageBody } from "./ipc/MessageBody";
 import type { ImipInvite } from "./ipc/ImipInvite";
 import type { LinkClick } from "./ipc/LinkClick";
-import { allowRemoteFrom, amalgativeConfigSyncPull, amalgativeConfigSyncPush, amalgativeGetConfig, amalgativeListMentions, applyAppimageUpdate, archiveMessages, archiveSubscriptionSender, autoArchiveSubscriptionSender, cancelSubmission, checkForUpdates, composeAndQueue, createMailbox, deleteMailbox, deleteMessages, discardSubmission, dismissFollowUp, downloadAttachment, emptyMailbox, exportMailboxMbox, exportMessageEml, fetchMessageRawSource, getLocalVaultStatus, getMessageEmlAttachment, launchProfile, listFollowUps, listProfiles, listSavedDrafts, listSnoozed, listSubscriptions, listTasks, loadAccountStatus, loadAiSettings, loadBody, loadContacts, loadMailboxes, loadMessageImip, loadMessages, loadOccurrences, loadOutbox, loadSmartMailboxes, loadThreadMessages, loadUnifiedMessages, markAllRead, markMessagesJunk, moveMessages, notifyDesktop, oneClickUnsubscribe, openAttachment, openExternalUrl, openMessageWindow, parseNaturalEventText, previewAttachment, readEmlFilePreview, reconsentAccount, removeSavedDraft, removeSmartMailbox, renameMailbox, reportReady, rescheduleSubmission, resolveAmalgativeMailLink, respondToImip, restartIntoUpdate, retrySubmission, runRulesOnMailbox, runRulesOnMessages, saveAttachment, saveContactEntry, saveSmartMailbox, saveTask, searchCalendarEvents, searchImapServer, searchMessages, sendSubmissionNow, setFollowUp, setMessageFlagColour, setMessagesFlags, setWindowTitle, snoozeFollowUp, snoozeMessages, syncAllDavSources, syncMailboxNow, syncNow, takeLaunchAction, unlockLocalVault, unsnoozeMessages, type AttachmentPreviewDto, type CalendarSearchHit, type FollowUpItemDto, type Loaded, type SubscriptionSenderDto, type UnifiedKind, type UpdateInstallResultDto } from "./lib/store";
+import { allowRemoteFrom, amalgativeConfigSyncPull, amalgativeConfigSyncPush, amalgativeGetConfig, amalgativeListMentions, applyAppimageUpdate, archiveMessages, archiveSubscriptionSender, autoArchiveSubscriptionSender, buildPrintableMessagesHtml, cancelSubmission, checkForUpdates, composeAndQueue, createMailbox, deleteMailbox, deleteMessages, discardSubmission, dismissFollowUp, downloadAttachment, emptyMailbox, exportMailboxMbox, exportMessageEml, fetchMessageRawSource, getLocalVaultStatus, getMessageEmlAttachment, launchProfile, listFollowUps, listProfiles, listSavedDrafts, listSnoozed, listSubscriptions, listTasks, loadAccountStatus, loadAiSettings, loadBody, loadContacts, loadMailboxes, loadMessageImip, loadMessages, loadOccurrences, loadOutbox, loadSmartMailboxes, loadThreadMessages, loadUnifiedMessages, markAllRead, markMessagesJunk, moveMessages, notifyDesktop, oneClickUnsubscribe, openAttachment, openExternalUrl, openMessageWindow, parseNaturalEventText, previewAttachment, readEmlFilePreview, reconsentAccount, removeSavedDraft, removeSmartMailbox, renameMailbox, reportReady, rescheduleSubmission, resolveAmalgativeMailLink, respondToImip, restartIntoUpdate, retrySubmission, runRulesOnMailbox, runRulesOnMessages, saveAttachment, saveContactEntry, saveSmartMailbox, saveTask, searchCalendarEvents, searchImapServer, searchMessages, sendSubmissionNow, setFollowUp, setMessageFlagColour, setMessagesFlags, setWindowTitle, snoozeFollowUp, snoozeMessages, syncAllDavSources, syncMailboxNow, syncNow, takeLaunchAction, unlockLocalVault, unsnoozeMessages, type AttachmentPreviewDto, type CalendarSearchHit, type FollowUpItemDto, type Loaded, type SubscriptionSenderDto, type UnifiedKind, type UpdateInstallResultDto } from "./lib/store";
+import { printHtmlDocument } from "./lib/printMessages";
 import type { UpdateCheckResultDto } from "./ipc/UpdateCheckResultDto";
-import { exportAppPrefsSnapshot, formatHoldDuration, getAiEnabledPref, getAutoCheckUpdatesPref, getAutoDownloadUpdatesPref, getCollapsedSectionsPref, getCompactMsgButtonsPref, getDarkMessagesPref, getDateGroupsPref, getHeaderAddressModePref, getInboxCategoriesPref, getMailTags, getMarkReadDelayMs, getMessageTagsMap, getMinimizeOnClosePref, getMutedThreads, getNotificationsPref, getPinnedFoldersPref, getQuietHoursPref, getShowAvatarsPref, getSkippedUpdateVersionPref, getUndoHoldSecs, hasAiEnabledPref, importAppPrefsSnapshot, isNotificationsQuietNow, removeTagFromAllMessages, saveMailTags, setAiEnabledPref, setCollapsedSectionsPref, setCompactMsgButtonsPref, setDarkMessagesPref, setHeaderAddressModePref, setInboxCategoriesPref, setQuietHoursPref, setSkippedUpdateVersionPref, toggleMessageTag, togglePinnedFolderPref, toggleThreadMuted, type AppPrefsSnapshot, type MailTag, type QuietHoursPref } from "./lib/prefs";
+import { exportAppPrefsSnapshot, formatHoldDuration, getAiEnabledPref, getAutoCheckUpdatesPref, getAutoDownloadUpdatesPref, getCollapsedSectionsPref, getCompactMsgButtonsPref, getDarkMessagesPref, getDateGroupsPref, getHeaderAddressModePref, getInboxCategoriesPref, getMailTags, getMarkReadDelayMs, getMessageTagsMap, getMinimizeOnClosePref, getMutedThreads, getNotificationsPref, getPinnedFoldersPref, getQuietHoursPref, getShortcutPrefs, getShowAvatarsPref, getSkippedUpdateVersionPref, getUndoHoldSecs, getWorkOfflinePref, hasAiEnabledPref, importAppPrefsSnapshot, isNotificationsQuietNow, removeTagFromAllMessages, saveMailTags, setAiEnabledPref, setCollapsedSectionsPref, setCompactMsgButtonsPref, setDarkMessagesPref, setHeaderAddressModePref, setInboxCategoriesPref, setQuietHoursPref, setSkippedUpdateVersionPref, setWorkOfflinePref, toggleMessageTag, togglePinnedFolderPref, toggleThreadMuted, type AppPrefsSnapshot, type MailTag, type QuietHoursPref } from "./lib/prefs";
 import {
   getCategoryOverrides,
   setSenderCategoryOverride,
@@ -31,6 +32,7 @@ const SubscriptionsView = lazy(() => import("./components/SubscriptionsView").th
 const DraftsView = lazy(() => import("./components/DraftsView").then((m) => ({ default: m.DraftsView })));
 const MentionsView = lazy(() => import("./components/MentionsView").then((m) => ({ default: m.MentionsView })));
 const TasksView = lazy(() => import("./components/TasksView"));
+const TasksDrawer = lazy(() => import("./components/TasksDrawer").then((m) => ({ default: m.TasksDrawer })));
 const AttachmentsView = lazy(() => import("./components/AttachmentsView").then((m) => ({ default: m.AttachmentsView })));
 import type { SavedDraft } from "./ipc/SavedDraft";
 import { pageSize, useMessageWindow } from "./lib/window";
@@ -73,7 +75,7 @@ async function fetchSuggestions(prefix: string): Promise<SearchSuggestionGroup[]
 }
 import { buildMenus, type AppMode, type MenuState, type Theme } from "./lib/menus";
 import { buttonLayout, modifierDefault, selftestRequested, windowCommand } from "./lib/host";
-import { matchShortcut } from "./lib/shortcuts";
+import { matchShortcut, matchSingleKeyShortcut } from "./lib/shortcuts";
 import { runSelfTest, reportSelfTest } from "./selftest/run";
 import { WindowControls } from "./components/WindowControls";
 import type { AppSnapshot, Controls } from "./selftest/types";
@@ -374,7 +376,6 @@ export function App() {
   const [vaultBannerPass, setVaultBannerPass] = useState("");
   const [vaultBannerErr, setVaultBannerErr] = useState("");
   const [draftsOpen, setDraftsOpen] = useState(false);
-  const [tasksOpen, setTasksOpen] = useState(false);
   const [attachmentsOpen, setAttachmentsOpen] = useState(false);
   const [inboxCategory, setInboxCategory] = useState<InboxCategory>("all");
   const [categoryOverrides, setCategoryOverrides] = useState<Record<string, ConcreteInboxCategory>>(
@@ -740,6 +741,8 @@ export function App() {
   const [contactsQuery, setContactsQuery] = useState("");
   const [contactsFilter, setContactsFilter] = useState<"all" | "vip">("all");
   const [contactsNewTick, setContactsNewTick] = useState(0);
+  const [tasksQuery, setTasksQuery] = useState("");
+  const [tasksNewTick, setTasksNewTick] = useState(0);
   const [contactsCounts, setContactsCounts] = useState<{ all: number; vip: number }>({
     all: 0,
     vip: 0,
@@ -773,6 +776,8 @@ export function App() {
     [calSpan],
   );
   const [assistantOpen, setAssistantOpen] = useState(false);
+  const [tasksDrawerOpen, setTasksDrawerOpen] = useState(false);
+  const [tasksTick, setTasksTick] = useState(0);
   const [aiEnabled, setAiEnabled] = useState<boolean>(() => getAiEnabledPref());
   const [mutedThreads, setMutedThreads] = useState<Set<number>>(() => getMutedThreads());
   const [mailTags, setMailTags] = useState<MailTag[]>(() => getMailTags());
@@ -782,6 +787,32 @@ export function App() {
   const [showDateGroups, setShowDateGroups] = useState<boolean>(() => getDateGroupsPref());
   const [quietHours, setQuietHours] = useState<QuietHoursPref>(() => getQuietHoursPref());
   const [dndPopOpen, setDndPopOpen] = useState(false);
+  const [workOffline, setWorkOffline] = useState<boolean>(() => getWorkOfflinePref());
+  const [connPopOpen, setConnPopOpen] = useState(false);
+  const [lastSyncAt, setLastSyncAt] = useState<number | null>(null);
+  const [shortcutPrefs, setShortcutPrefsState] = useState(() => getShortcutPrefs());
+  useEffect(() => {
+    const onOffline = () => setWorkOffline(getWorkOfflinePref());
+    const onShortcuts = () => setShortcutPrefsState(getShortcutPrefs());
+    window.addEventListener("lm-offline-changed", onOffline);
+    window.addEventListener("lm-shortcuts-changed", onShortcuts);
+    window.addEventListener("storage", onOffline);
+    window.addEventListener("storage", onShortcuts);
+    return () => {
+      window.removeEventListener("lm-offline-changed", onOffline);
+      window.removeEventListener("lm-shortcuts-changed", onShortcuts);
+      window.removeEventListener("storage", onOffline);
+      window.removeEventListener("storage", onShortcuts);
+    };
+  }, []);
+  const toggleWorkOffline = useCallback(() => {
+    const next = !getWorkOfflinePref();
+    setWorkOfflinePref(next);
+    setWorkOffline(next);
+    setOutboxNotice(
+      next ? "Working offline — background sync paused." : "Back online — sync resumed.",
+    );
+  }, []);
   const [pinnedFolderIds, setPinnedFolderIds] = useState<number[]>(() => getPinnedFoldersPref());
   const quietHoursRef = useRef(quietHours);
   quietHoursRef.current = quietHours;
@@ -1441,7 +1472,6 @@ export function App() {
     setFollowUpsOpen(false);
     setSubscriptionsOpen(false);
     setDraftsOpen(false);
-    setTasksOpen(false);
     setAttachmentsOpen(false);
     setQuickFilter("all");
     setInboxCategory("all");
@@ -1474,7 +1504,6 @@ export function App() {
     setFollowUpsOpen(false);
     setSubscriptionsOpen(false);
     setDraftsOpen(false);
-    setTasksOpen(false);
     setAttachmentsOpen(false);
     setQuickFilter("all");
     setInboxCategory("all");
@@ -1518,7 +1547,6 @@ export function App() {
     setFollowUpsOpen(false);
     setSubscriptionsOpen(false);
     setDraftsOpen(false);
-    setTasksOpen(false);
     setAttachmentsOpen(false);
     setUnifiedView(null);
     setOpenSmart(undefined);
@@ -1578,7 +1606,6 @@ export function App() {
     setScheduledOpen(false);
     setMentionsOpen(false);
     setDraftsOpen(false);
-    setTasksOpen(false);
     setAttachmentsOpen(false);
     setUnifiedView(null);
     setOpenSmart(undefined);
@@ -1593,7 +1620,6 @@ export function App() {
     setScheduledOpen(false);
     setMentionsOpen(false);
     setDraftsOpen(false);
-    setTasksOpen(false);
     setAttachmentsOpen(false);
     setUnifiedView(null);
     setOpenSmart(undefined);
@@ -1608,7 +1634,6 @@ export function App() {
     setScheduledOpen(false);
     setMentionsOpen(false);
     setDraftsOpen(false);
-    setTasksOpen(false);
     setAttachmentsOpen(false);
     setUnifiedView(null);
     setOpenSmart(undefined);
@@ -1618,7 +1643,6 @@ export function App() {
 
   const onSelectDrafts = useCallback(() => {
     setDraftsOpen(true);
-    setTasksOpen(false);
     setAttachmentsOpen(false);
     setFollowUpsOpen(false);
     setSubscriptionsOpen(false);
@@ -1632,23 +1656,11 @@ export function App() {
   }, [refreshDrafts]);
 
   const onSelectTasks = useCallback(() => {
-    setTasksOpen(true);
-    setAttachmentsOpen(false);
-    setDraftsOpen(false);
-    setFollowUpsOpen(false);
-    setSubscriptionsOpen(false);
-    setScheduledOpen(false);
-    setMentionsOpen(false);
-    setSnoozedOpen(false);
-    setUnifiedView(null);
-    setOpenSmart(undefined);
-    setQuery(EMPTY_QUERY);
-    setMode("mail");
+    setMode("tasks");
   }, []);
 
   const onSelectAttachments = useCallback(() => {
     setAttachmentsOpen(true);
-    setTasksOpen(false);
     setDraftsOpen(false);
     setFollowUpsOpen(false);
     setSubscriptionsOpen(false);
@@ -1750,7 +1762,6 @@ export function App() {
     setFollowUpsOpen(false);
     setSubscriptionsOpen(false);
     setDraftsOpen(false);
-    setTasksOpen(false);
     setAttachmentsOpen(false);
     setQuery({ tokens: [{ field: "from", value: addr.trim() }], text: "" });
   }, []);
@@ -2655,11 +2666,11 @@ export function App() {
   );
 
   const onQuickReply = useCallback(
-    async (messageId: number, text: string) => {
+    async (messageId: number, text: string, replyMode: "reply" | "reply_all" = "reply") => {
       setActionError(null);
       const seed = await callHost<ComposeSeed | null>("prepare_compose", {
         messageId,
-        mode: "reply",
+        mode: replyMode,
       });
       if (!seed) {
         setActionError("Could not prepare reply.");
@@ -2674,7 +2685,7 @@ export function App() {
         accountId: Number(acct.id),
         from: acct.email,
         to: seed.to,
-        cc: [],
+        cc: replyMode === "reply_all" ? seed.cc : [],
         bcc: [],
         subject: seed.subject,
         body: `${text.trim()}\n\n${seed.body}`,
@@ -2687,14 +2698,14 @@ export function App() {
         replyTo: null,
         priority: null,
       });
-      setOutboxNotice("Reply queued.");
+      setOutboxNotice(replyMode === "reply_all" ? "Reply All queued." : "Reply queued.");
       await refreshOutbox();
     },
     [statuses, refreshOutbox],
   );
 
   const onPopOutReply = useCallback(
-    (messageId: number, text: string) => {
+    (messageId: number, text: string, replyMode: "reply" | "reply_all" = "reply") => {
       try {
         if (text.trim()) {
           localStorage.setItem("lm-mail:compose-quick-prefix", text);
@@ -2702,7 +2713,7 @@ export function App() {
       } catch {
         // ignore
       }
-      openCompose({ mode: "reply", messageId });
+      openCompose({ mode: replyMode, messageId });
     },
     [openCompose],
   );
@@ -2915,13 +2926,55 @@ export function App() {
 
   const onSyncNow = useCallback(() => {
     if (syncingNow) return;
+    if (workOffline) {
+      setOutboxNotice("Currently offline — turn off Work Offline to sync.");
+      return;
+    }
     setSyncingNow(true);
     setActionError(null);
     void syncNow()
-      .then(() => reloadStore(false))
+      .then(() => {
+        setLastSyncAt(Math.floor(Date.now() / 1000));
+        return reloadStore(false);
+      })
       .catch((e) => setActionError(String(e)))
       .finally(() => setSyncingNow(false));
-  }, [syncingNow, reloadStore]);
+  }, [syncingNow, workOffline, reloadStore]);
+
+  const onCleanupSender = useCallback(
+    async (opts: {
+      readonly action: "archive" | "move" | "delete";
+      readonly messageIds: readonly number[];
+      readonly pattern: string;
+      readonly matchDomain: boolean;
+      readonly destMailboxId?: number;
+      readonly createRule: boolean;
+    }) => {
+      if (opts.messageIds.length === 0) return;
+      setActionError(null);
+      if (opts.action === "archive") {
+        await archiveMessages(opts.messageIds, null);
+        setOutboxNotice(`Archived ${opts.messageIds.length} message(s) from ${opts.pattern}.`);
+      } else if (opts.action === "move" && opts.destMailboxId !== undefined) {
+        await moveMessages(opts.messageIds, null, opts.destMailboxId);
+        setOutboxNotice(`Moved ${opts.messageIds.length} message(s) from ${opts.pattern}.`);
+      } else if (opts.action === "delete") {
+        await deleteMessages(opts.messageIds, null);
+        setOutboxNotice(`Deleted ${opts.messageIds.length} message(s) from ${opts.pattern}.`);
+      }
+      await refreshAfterAction();
+      if (opts.createRule) {
+        setRuleSeed({
+          name: `Clean up ${opts.pattern}`,
+          field: "from",
+          value: opts.pattern,
+        });
+        setSettingsInitialTab("rules");
+        setSettingsOpen(true);
+      }
+    },
+    [refreshAfterAction],
+  );
 
   const onMarkAllRead = useCallback(() => {
     if (source !== "store" || activeMailboxId === null) return;
@@ -3106,7 +3159,7 @@ export function App() {
   );
 
   const menuState: MenuState = {
-    mode, layout, sidebar, menubar, addresses, headerAddressMode, compactMsgButtons, theme, darkMessages, sort, grouped, inboxCategories: inboxCatsEnabled, tasksOpen, modifier, sortbar,
+    mode, layout, sidebar, menubar, addresses, headerAddressMode, compactMsgButtons, theme, darkMessages, sort, grouped, inboxCategories: inboxCatsEnabled, workOffline, modifier, sortbar,
   };
   const menus = buildMenus(menuState, {
     setMode,
@@ -3129,8 +3182,13 @@ export function App() {
       if (!on) setInboxCategory("all");
     },
     syncAllDav: () => {
+      if (workOffline) {
+        setOutboxNotice("Currently offline — turn off Work Offline to sync.");
+        return;
+      }
       void syncAllDavSources();
     },
+    toggleWorkOffline,
     openProfilesSettings: () => {
       setSettingsInitialTab("general");
       setSettingsOpen(true);
@@ -3279,6 +3337,59 @@ export function App() {
         return;
       }
       const cmd = matchShortcut(e, modifier);
+      if (
+        !cmd &&
+        mode === "mail" &&
+        source === "store" &&
+        !typing &&
+        !settingsOpen &&
+        !aboutOpen &&
+        !helpOpen &&
+        !shortcutsOpen &&
+        !paletteOpen &&
+        !rawSourceOpen &&
+        !quickFiler &&
+        (e.ctrlKey || e.metaKey) &&
+        !e.shiftKey &&
+        !e.altKey &&
+        (e.key === "p" || e.key === "P") &&
+        selection.size > 0
+      ) {
+        e.preventDefault();
+        void buildPrintableMessagesHtml([...selection])
+          .then((html) => printHtmlDocument(html))
+          .catch((err) => setActionError(String(err)));
+        return;
+      }
+      if (
+        !cmd &&
+        mode === "mail" &&
+        !typing &&
+        !settingsOpen &&
+        !aboutOpen &&
+        !helpOpen &&
+        !shortcutsOpen &&
+        !paletteOpen &&
+        !rawSourceOpen &&
+        !quickFiler &&
+        !document.querySelector(".onboarding-scrim") &&
+        shortcutPrefs.preset !== "default"
+      ) {
+        const sk = matchSingleKeyShortcut(e, shortcutPrefs.preset, shortcutPrefs.overrides);
+        if (sk && sk !== "next" && sk !== "prev") {
+          e.preventDefault();
+          if (sk === "archive") onArchiveSelected();
+          else if (sk === "delete") onDeleteSelected();
+          else if (sk === "reply") onReplySelected();
+          else if (sk === "replyAll") onReplyAllSelected();
+          else if (sk === "forward") onForwardSelected();
+          else if (sk === "compose") openCompose();
+          else if (sk === "toggleFlag") onToggleFlagSelected();
+          else if (sk === "toggleRead") onToggleReadSelected();
+          else if (sk === "find") document.querySelector<HTMLInputElement>(".search input")?.focus();
+          return;
+        }
+      }
       if (!cmd) {
         if (
           !typing &&
@@ -3358,7 +3469,6 @@ export function App() {
           !followUpsOpen &&
           !subscriptionsOpen &&
           !draftsOpen &&
-          !tasksOpen &&
           !attachmentsOpen &&
           !mentionsOpen &&
           !document.querySelector(".onboarding-scrim") &&
@@ -3450,7 +3560,8 @@ export function App() {
         cmd !== "commandPalette" &&
         cmd !== "modeMail" &&
         cmd !== "modeCalendar" &&
-        cmd !== "modeContacts"
+        cmd !== "modeContacts" &&
+        cmd !== "modeTasks"
       )
         return;
       e.preventDefault();
@@ -3469,10 +3580,10 @@ export function App() {
       else if (cmd === "reply") onReplySelected();
       else if (cmd === "replyAll") onReplyAllSelected();
       else if (cmd === "forward") onForwardSelected();
-      else if (cmd === "modeMail") { setMode("mail"); setTasksOpen(false); }
+      else if (cmd === "modeMail") setMode("mail");
       else if (cmd === "modeCalendar") setMode("calendar");
       else if (cmd === "modeContacts") setMode("contacts");
-      else if (cmd === "modeTasks") { setMode("mail"); onSelectTasks(); }
+      else if (cmd === "modeTasks") setMode("tasks");
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
@@ -3492,7 +3603,6 @@ export function App() {
     followUpsOpen,
     subscriptionsOpen,
     draftsOpen,
-    tasksOpen,
     attachmentsOpen,
     mentionsOpen,
     virtualWindow,
@@ -3718,9 +3828,9 @@ export function App() {
             aria-label="Mail"
             title="Mail (Ctrl+1)"
             data-tip="Mail"
-            aria-selected={mode === "mail" && !tasksOpen}
-            className={`mode-seg${mode === "mail" && !tasksOpen ? " active" : ""}`}
-            onClick={() => { setMode("mail"); setTasksOpen(false); }}
+            aria-selected={mode === "mail"}
+            className={`mode-seg${mode === "mail" ? " active" : ""}`}
+            onClick={() => setMode("mail")}
           >
             <Icon name="envelope" size={15} />
           </button>
@@ -3754,9 +3864,9 @@ export function App() {
             aria-label="Tasks"
             title="Tasks & Reminders (Ctrl+4)"
             data-tip="Tasks"
-            aria-selected={mode === "mail" && tasksOpen}
-            className={`mode-seg${mode === "mail" && tasksOpen ? " active" : ""}`}
-            onClick={() => { setMode("mail"); onSelectTasks(); }}
+            aria-selected={mode === "tasks"}
+            className={`mode-seg${mode === "tasks" ? " active" : ""}`}
+            onClick={() => setMode("tasks")}
           >
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <rect x="3" y="4" width="18" height="16" rx="3" />
@@ -4036,8 +4146,64 @@ export function App() {
               />
             </div>
           </>
+        ) : mode === "tasks" ? (
+          <>
+            <span className="cal-tb-heading">Tasks</span>
+            <button
+              type="button"
+              className="btn primary cal-tb-new"
+              aria-label="New Task"
+              title="New Task"
+              data-tip="New Task"
+              onClick={() => setTasksNewTick((n) => n + 1)}
+            >
+              +
+            </button>
+            <div className="cal-tb-search">
+              <Icon name="search" size={13} />
+              <input
+                type="search"
+                aria-label="Search tasks"
+                placeholder="Search tasks…"
+                value={tasksQuery}
+                onChange={(e) => setTasksQuery(e.currentTarget.value)}
+              />
+            </div>
+          </>
         ) : (
           <div className="toolbar-spacer" />
+        )}
+        {mode === "mail" && source === "store" && (
+          <div
+            className={`tb${tasksDrawerOpen ? " accent" : ""}`}
+            role="button"
+            tabIndex={0}
+            aria-label="Tasks Drawer"
+            title="Today & Tasks Drawer"
+            data-tip="Tasks Drawer"
+            aria-pressed={tasksDrawerOpen}
+            onClick={() => {
+              setTasksDrawerOpen((o) => {
+                if (!o) setAssistantOpen(false);
+                return !o;
+              });
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                setTasksDrawerOpen((o) => {
+                  if (!o) setAssistantOpen(false);
+                  return !o;
+                });
+              }
+            }}
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="16" rx="2.5" />
+              <line x1="15" y1="4" x2="15" y2="20" />
+              <path d="M6.5 11.5l1.8 1.8 3.2-3.6" />
+            </svg>
+          </div>
         )}
         {aiEnabled && (
           <div
@@ -4048,11 +4214,19 @@ export function App() {
             title="AI Assistant"
             data-tip="AI Assistant"
             aria-pressed={assistantOpen}
-            onClick={() => setAssistantOpen((o) => !o)}
+            onClick={() => {
+              setAssistantOpen((o) => {
+                if (!o) setTasksDrawerOpen(false);
+                return !o;
+              });
+            }}
             onKeyDown={(e) => {
               if (e.key === "Enter" || e.key === " ") {
                 e.preventDefault();
-                setAssistantOpen((o) => !o);
+                setAssistantOpen((o) => {
+                  if (!o) setTasksDrawerOpen(false);
+                  return !o;
+                });
               }
             }}
           >
@@ -4235,8 +4409,13 @@ export function App() {
             pendingFocusEventId={calFocusEventId}
             onConsumedFocusEvent={() => setCalFocusEventId(null)}
             showRail={sidebar}
-            refreshTick={syncRefreshTick}
+            refreshTick={syncRefreshTick + tasksTick}
             onOpenContacts={() => setMode("contacts")}
+            onOpenTasks={() => setMode("tasks")}
+            onTasksChanged={() => {
+              setTasksTick((n) => n + 1);
+              void listTasks(false).then((rows) => setTasksCount(rows.length));
+            }}
           />
           </Suspense>
         ) : mode === "contacts" ? (
@@ -4251,6 +4430,21 @@ export function App() {
             onConsumedNewContact={() => setContactsNewTick(0)}
             showRail={sidebar}
             onCountsChange={onContactsCountsChange}
+          />
+          </Suspense>
+        ) : mode === "tasks" ? (
+          <Suspense fallback={<div style={{ padding: 16, opacity: 0.65, fontSize: 13 }}>Loading Tasks…</div>}>
+          <TasksView
+            query={tasksQuery}
+            newTaskTick={tasksNewTick}
+            onConsumedNewTask={() => setTasksNewTick(0)}
+            showRail={sidebar}
+            refreshTick={syncRefreshTick + tasksTick}
+            onCountChange={setTasksCount}
+            onOpenMessage={(msgId) => {
+              setMode("mail");
+              select(msgId, { range: false, toggle: false });
+            }}
           />
           </Suspense>
         ) : (
@@ -4304,7 +4498,6 @@ export function App() {
                         setFollowUpsOpen(false);
                         setSubscriptionsOpen(false);
                         setDraftsOpen(false);
-                        setTasksOpen(false);
                         setAttachmentsOpen(false);
                         setMentionsOpen(true);
                         setMode("mail");
@@ -4322,7 +4515,6 @@ export function App() {
                 draftsOpen,
                 draftsCount: savedDrafts.length,
                 onSelectDrafts,
-                tasksOpen,
                 tasksCount,
                 onSelectTasks,
                 attachmentsOpen,
@@ -4347,7 +4539,6 @@ export function App() {
     setMentionsOpen(false);
               setSnoozedOpen(false);
               setDraftsOpen(false);
-              setTasksOpen(false);
               setAttachmentsOpen(false);
               setMode("mail");
             }
@@ -4444,17 +4635,6 @@ export function App() {
         {mentionsOpen && source === "store" ? (
           <Suspense fallback={<div style={{ padding: 16, opacity: 0.65, fontSize: 13 }}>Loading Mentions…</div>}>
           <MentionsView onUnreadChange={setUnreadMentionsCount} />
-          </Suspense>
-        ) : tasksOpen && source === "store" ? (
-          <Suspense fallback={<div style={{ padding: 16, opacity: 0.65, fontSize: 13 }}>Loading Tasks…</div>}>
-          <TasksView
-            onCountChange={setTasksCount}
-            onClose={() => setTasksOpen(false)}
-            onOpenMessage={(msgId) => {
-              setTasksOpen(false);
-              select(msgId, { range: false, toggle: false });
-            }}
-          />
           </Suspense>
         ) : scheduledOpen && source === "store" ? (
           <Suspense fallback={<div style={{ padding: 16, opacity: 0.65, fontSize: 13 }}>Loading Scheduled…</div>}>
@@ -4788,8 +4968,49 @@ export function App() {
             : {})}
           mailTags={mailTags}
           onToggleTag={onToggleTag}
+          {...(source === "store" ? { onCleanupSender } : {})}
         />
           </>
+        )}
+        {mode === "mail" && source === "store" && tasksDrawerOpen && (
+          <Suspense fallback={null}>
+            <TasksDrawer
+              refreshTick={syncRefreshTick + tasksTick}
+              selectedMessage={
+                selectedId !== undefined
+                  ? (() => {
+                      const sm = findMessage(selectedId);
+                      return sm
+                        ? {
+                            id: sm.id,
+                            subject: sm.subject || "(No subject)",
+                            from: sm.from.name || sm.from.addr,
+                          }
+                        : null;
+                    })()
+                  : null
+              }
+              onLookupMessage={(mid) => {
+                const sm = findMessage(mid);
+                return sm
+                  ? {
+                      subject: sm.subject || "(No subject)",
+                      from: sm.from.name || sm.from.addr,
+                    }
+                  : undefined;
+              }}
+              onOpenFullTasks={() => setMode("tasks")}
+              onOpenMessage={(msgId) => {
+                setMode("mail");
+                select(msgId, { range: false, toggle: false });
+              }}
+              onTasksChanged={() => {
+                setTasksTick((n) => n + 1);
+                void listTasks(false).then((rows) => setTasksCount(rows.length));
+              }}
+              onClose={() => setTasksDrawerOpen(false)}
+            />
+          </Suspense>
         )}
         {aiEnabled && assistantOpen && (
           <Suspense fallback={null}>
@@ -5128,19 +5349,91 @@ export function App() {
           </span>
           {" · "}
           {source === "store" && (
-            <>
+            <span className="rp-pop-anchor">
               <button
                 type="button"
-                className="status-doctor-pill"
-                title="Open Connection Doctor"
-                onClick={() => setDoctorOpen(true)}
+                className={`status-doctor-pill${workOffline ? " is-offline" : ""}`}
+                title={workOffline ? "Working offline — click for sync activity" : "Live sync activity & connections"}
+                aria-expanded={connPopOpen}
+                onClick={() => {
+                  setDndPopOpen(false);
+                  setConnPopOpen((v) => !v);
+                }}
               >
-                <span className="status status-idle" aria-hidden="true" />
-                Connections
+                <span
+                  className={`status ${workOffline ? "status-offline" : syncingNow ? "status-busy" : "status-idle"}`}
+                  aria-hidden="true"
+                />
+                {workOffline ? "Offline" : syncingNow ? "Syncing…" : "Connections"}
               </button>
-              {" · "}
-            </>
+              {connPopOpen && (
+                <div className="conn-activity-pop" role="dialog" aria-label="Sync activity and connections">
+                  <div className="conn-activity-hdr">
+                    <strong>Sync Activity</strong>
+                    <button
+                      type="button"
+                      className={`btn${workOffline ? " primary" : ""}`}
+                      onClick={toggleWorkOffline}
+                    >
+                      {workOffline ? "Go Online" : "Work Offline"}
+                    </button>
+                  </div>
+                  <div className="conn-activity-meta">
+                    <span>
+                      Last sync:{" "}
+                      {lastSyncAt
+                        ? new Date(lastSyncAt * 1000).toLocaleTimeString([], {
+                            hour: "numeric",
+                            minute: "2-digit",
+                          })
+                        : "Waiting / on open"}
+                    </span>
+                    <span>Outbox queued: {pendingOutbox.length}</span>
+                  </div>
+                  {statuses && statuses.length > 0 && (
+                    <div className="conn-activity-accts">
+                      {statuses.map((st) => (
+                        <div key={String(st.id)} className="conn-activity-row">
+                          <span
+                            className={`status-dot ${st.state === "error" ? "is-err" : st.state === "offline" ? "is-off" : "is-ok"}`}
+                            aria-hidden="true"
+                          />
+                          <span className="conn-activity-email" title={st.email}>
+                            {st.email}
+                          </span>
+                          <span className="conn-activity-state">{workOffline ? "paused" : st.state}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <div className="conn-activity-foot">
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={workOffline || syncingNow}
+                      onClick={() => {
+                        setConnPopOpen(false);
+                        onSyncNow();
+                      }}
+                    >
+                      Sync All Now
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        setConnPopOpen(false);
+                        setDoctorOpen(true);
+                      }}
+                    >
+                      Connection Doctor
+                    </button>
+                  </div>
+                </div>
+              )}
+            </span>
           )}
+          {" · "}
           {selfTest
             ? `self-test ${selfTest.total - selfTest.failed}/${selfTest.total}` +
               (selfTest.failed ? ` · ${selfTest.failed} REQUIRED FAILED` : "") + " · "
@@ -5377,7 +5670,7 @@ export function App() {
           items={(() => {
             const list: PaletteItem[] = [
               { id: "act-compose", group: "Action", label: "New Message", hint: "Ctrl+N", run: () => openCompose() },
-              { id: "act-tasks", group: "View", label: "Open Tasks & Reminders", hint: "Ctrl+4", run: () => { setMode("mail"); onSelectTasks(); } },
+              { id: "act-tasks", group: "View", label: "Open Tasks & Reminders", hint: "Ctrl+4", run: () => setMode("tasks") },
               { id: "act-attachments", group: "View", label: "Open Attachments Browser", run: () => onSelectAttachments() },
               {
                 id: "act-inbox-cats",

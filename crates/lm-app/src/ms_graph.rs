@@ -2673,6 +2673,9 @@ pub fn sync_account_blocking(
         });
     }
 
+    let tasks_synced =
+        sync_graph_tasks_with_http(writer, &http, &access_token, account_id, now_utc);
+
     Ok(GraphSyncResultDto {
         account_id,
         folders_synced,
@@ -2681,10 +2684,314 @@ pub fn sync_account_blocking(
         contacts_synced,
         inbox_checked,
         inbox_messages_seen,
-        detail: format!(
-            "Synced {folders_synced} mail folders ({messages_synced} messages), {events_synced} calendar events, and {contacts_synced} contacts via Microsoft Graph"
-        ),
+        detail: if tasks_synced > 0 {
+            format!(
+                "Synced {folders_synced} mail folders ({messages_synced} messages), {events_synced} calendar events, {contacts_synced} contacts, and {tasks_synced} tasks via Microsoft Graph"
+            )
+        } else {
+            format!(
+                "Synced {folders_synced} mail folders ({messages_synced} messages), {events_synced} calendar events, and {contacts_synced} contacts via Microsoft Graph"
+            )
+        },
     })
+}
+
+fn sync_graph_tasks_with_http(
+    writer: &lm_store::Writer,
+    http: &HttpClient,
+    access_token: &str,
+    account_id: i64,
+    now_utc: i64,
+) -> usize {
+    let auth = format!("Bearer {access_token}");
+    let Ok(lists_resp) = http.get_json(
+        &format!("{GRAPH_BASE}/me/todo/lists"),
+        &[("Authorization", auth.as_str())],
+    ) else {
+        return 0;
+    };
+    if lists_resp.status == 401 || lists_resp.status == 403 || lists_resp.status >= 400 {
+        return 0;
+    }
+    let Ok(lists_val) = serde_json::from_str::<Value>(&lists_resp.body) else {
+        return 0;
+    };
+    let Some(lists) = lists_val.get("value").and_then(Value::as_array) else {
+        return 0;
+    };
+    let mut total = 0usize;
+    for list in lists {
+        let Some(list_id) = list
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let list_name = list
+            .get("displayName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("To Do")
+            .to_string();
+        let list_url = format!("{GRAPH_BASE}/me/todo/lists/{list_id}");
+        let list_uuid = format!("mstodo:{account_id}:{list_id}");
+        let local_list_id: Option<i64> = writer
+            .write_blocking(move |conn| {
+                let existing: Option<i64> = conn
+                    .query_row(
+                        "SELECT id FROM calendars WHERE uuid = ?1 LIMIT 1",
+                        [&list_uuid],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten();
+                let cid = if let Some(id) = existing {
+                    let _ = conn.execute(
+                        "UPDATE calendars SET name = ?1, url = ?2 WHERE id = ?3",
+                        params![list_name, list_url, id],
+                    );
+                    id
+                } else {
+                    conn.execute(
+                        "INSERT INTO calendars (account_id, uuid, name, colour, url, kind, read_only, visible)
+                         VALUES (?1, ?2, ?3, '#0078D4', ?4, 'ms_todo', 0, 0)",
+                        params![account_id, list_uuid, list_name, list_url],
+                    )
+                    .map_err(lm_store::StoreError::Sql)?;
+                    conn.last_insert_rowid()
+                };
+                Ok(Some(cid))
+            })
+            .ok()
+            .flatten();
+        let Some(cal_id) = local_list_id else {
+            continue;
+        };
+        let Ok(tasks_resp) = http.get_json(
+            &format!("{GRAPH_BASE}/me/todo/lists/{list_id}/tasks?$top=100"),
+            &[("Authorization", auth.as_str())],
+        ) else {
+            continue;
+        };
+        if tasks_resp.status >= 400 {
+            continue;
+        }
+        let Ok(tasks_val) = serde_json::from_str::<Value>(&tasks_resp.body) else {
+            continue;
+        };
+        let Some(items) = tasks_val.get("value").and_then(Value::as_array).cloned() else {
+            continue;
+        };
+        let list_id_owned = list_id.to_string();
+        let synced = writer
+            .write_blocking(move |conn| {
+                let mut count = 0usize;
+                for item in items {
+                    let Some(tid) = item.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+                        continue;
+                    };
+                    let title = item
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("(Untitled task)");
+                    let notes = item
+                        .get("body")
+                        .and_then(|b| b.get("content"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let completed = item
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| s.eq_ignore_ascii_case("completed"));
+                    let status = if completed { "COMPLETED" } else { "NEEDS-ACTION" };
+                    let priority = match item.get("importance").and_then(Value::as_str) {
+                        Some("high") => 1,
+                        Some("low") => 9,
+                        _ => 5,
+                    };
+                    let due_utc = item
+                        .get("dueDateTime")
+                        .and_then(|d| d.get("dateTime"))
+                        .and_then(Value::as_str)
+                        .and_then(|s| crate::google_sync::parse_google_task_due(Some(s)));
+                    let completed_utc = if completed { Some(now_utc) } else { None };
+                    let uid = format!("mstodo:{list_id_owned}:{tid}");
+                    let remote_href = format!("{list_id_owned}/{tid}");
+                    let _ = conn.execute(
+                        "INSERT INTO tasks
+                           (calendar_id, uid, remote_href, etag, summary, description, status,
+                            priority, due_utc, completed_utc, is_all_day, rrule, created_at, updated_at)
+                         VALUES (?1, ?2, ?3, '', ?4, ?5, ?6, ?7, ?8, ?9, 1, NULL, ?10, ?10)
+                         ON CONFLICT(uid) DO UPDATE SET
+                           calendar_id = excluded.calendar_id,
+                           remote_href = excluded.remote_href,
+                           summary = excluded.summary,
+                           description = excluded.description,
+                           status = excluded.status,
+                           priority = excluded.priority,
+                           due_utc = excluded.due_utc,
+                           completed_utc = COALESCE(excluded.completed_utc, tasks.completed_utc),
+                           updated_at = excluded.updated_at",
+                        params![
+                            cal_id,
+                            uid,
+                            remote_href,
+                            title,
+                            notes,
+                            status,
+                            priority,
+                            due_utc,
+                            completed_utc,
+                            now_utc,
+                        ],
+                    );
+                    count += 1;
+                }
+                Ok(count)
+            })
+            .unwrap_or(0);
+        total += synced;
+    }
+    total
+}
+
+pub fn push_graph_task_blocking(
+    writer: &lm_store::Writer,
+    account_id: i64,
+    task_id: i64,
+    now_utc: i64,
+) -> Result<(), String> {
+    struct GraphTaskPushMeta {
+        cal_url: String,
+        remote_href: Option<String>,
+        summary: String,
+        description: String,
+        status: String,
+        priority: i32,
+        due_utc: Option<i64>,
+    }
+    let meta: Option<GraphTaskPushMeta> = writer
+        .write_blocking(move |conn| {
+            let row = conn
+                .query_row(
+                    "SELECT COALESCE(c.url, ''), t.remote_href, t.summary, t.description, t.status, t.priority, t.due_utc
+                       FROM tasks t
+                       JOIN calendars c ON c.id = t.calendar_id
+                      WHERE t.id = ?1 AND c.kind = 'ms_todo'",
+                    [task_id],
+                    |r| {
+                        Ok(GraphTaskPushMeta {
+                            cal_url: r.get(0)?,
+                            remote_href: r.get(1)?,
+                            summary: r.get(2)?,
+                            description: r.get(3)?,
+                            status: r.get(4)?,
+                            priority: r.get(5)?,
+                            due_utc: r.get(6)?,
+                        })
+                    },
+                )
+                .optional()
+                .ok()
+                .flatten();
+            Ok(row)
+        })
+        .map_err(|e| e.to_string())?;
+    let Some(GraphTaskPushMeta {
+        cal_url,
+        remote_href,
+        summary,
+        description,
+        status,
+        priority,
+        due_utc,
+    }) = meta
+    else {
+        return Ok(());
+    };
+    let Some(list_id) = cal_url.rsplit('/').next().filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    let (_email, token) = load_graph_access_token(writer, account_id, now_utc)?;
+    let http = build_graph_http()?;
+    let auth = format!("Bearer {token}");
+    let importance = if (1..=4).contains(&priority) {
+        "high"
+    } else if priority >= 6 {
+        "low"
+    } else {
+        "normal"
+    };
+    let mut payload = json!({
+        "title": summary,
+        "body": { "contentType": "text", "content": description },
+        "status": if status == "COMPLETED" { "completed" } else { "notStarted" },
+        "importance": importance,
+    });
+    if let Some(d) = due_utc {
+        if let Ok(ts) = jiff::Timestamp::from_second(d) {
+            payload["dueDateTime"] = json!({
+                "dateTime": ts.strftime("%Y-%m-%dT00:00:00.0000000").to_string(),
+                "timeZone": "UTC"
+            });
+        }
+    }
+    let existing_tid = remote_href
+        .as_deref()
+        .and_then(|h| h.rsplit_once('/').map(|(_, tid)| tid.to_string()));
+    let resp = if let Some(tid) = existing_tid {
+        http.patch_json(
+            &format!("{GRAPH_BASE}/me/todo/lists/{list_id}/tasks/{tid}"),
+            &[("Authorization", auth.as_str())],
+            &payload.to_string(),
+        )
+    } else {
+        http.post_json(
+            &format!("{GRAPH_BASE}/me/todo/lists/{list_id}/tasks"),
+            &[("Authorization", auth.as_str())],
+            &payload.to_string(),
+        )
+    }
+    .map_err(|e| e.to_string())?;
+    if resp.status < 300 {
+        if let Ok(val) = serde_json::from_str::<Value>(&resp.body) {
+            if let Some(new_tid) = val.get("id").and_then(Value::as_str) {
+                let new_href = format!("{list_id}/{new_tid}");
+                let _ = writer.write_blocking(move |conn| {
+                    let _ = conn.execute(
+                        "UPDATE tasks SET remote_href = ?1 WHERE id = ?2",
+                        params![new_href, task_id],
+                    );
+                    Ok(())
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn delete_graph_task_blocking(
+    writer: &lm_store::Writer,
+    account_id: i64,
+    remote_href: &str,
+    now_utc: i64,
+) -> Result<(), String> {
+    let Some((list_id, tid)) = remote_href.rsplit_once('/') else {
+        return Ok(());
+    };
+    let (_email, token) = load_graph_access_token(writer, account_id, now_utc)?;
+    let http = build_graph_http()?;
+    let auth = format!("Bearer {token}");
+    let _ = http.delete_json(
+        &format!("{GRAPH_BASE}/me/todo/lists/{list_id}/tasks/{tid}"),
+        &[("Authorization", auth.as_str())],
+    );
+    Ok(())
 }
 
 #[cfg(test)]

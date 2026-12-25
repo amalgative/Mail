@@ -151,7 +151,7 @@ pub fn ensure_default_calendars(conn: &Connection) -> Result<i64, StoreError> {
     Ok(personal_id)
 }
 
-fn resolve_account_label(
+pub(crate) fn resolve_account_label(
     kind: &str,
     acct_email: Option<&str>,
     dav_user: Option<&str>,
@@ -194,6 +194,7 @@ pub fn list_calendars(conn: &Connection) -> Result<Vec<CalendarInfo>, StoreError
            FROM calendars c
            LEFT JOIN accounts a ON a.id = c.account_id
            LEFT JOIN dav_sources ds ON ds.id = c.source_id
+          WHERE c.kind NOT IN ('local_tasks', 'google_tasks', 'ms_todo')
           ORDER BY CASE c.kind WHEN 'local' THEN 0 WHEN 'caldav' THEN 1 WHEN 'subscription' THEN 2 ELSE 3 END, c.id",
     )?;
     let rows = stmt

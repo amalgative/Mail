@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { LOCALE_OPTIONS, t, type AppLocale } from "../i18n";
 import { modLabel, type MenuState, type Theme } from "../lib/menus";
+import { resolveSingleKeyMap, SINGLE_KEY_LABELS } from "../lib/shortcuts";
 import type { HeaderAddressMode } from "../lib/format";
 import {
   ACCENT_SWATCHES,
@@ -23,6 +24,7 @@ import {
   getAutoDownloadUpdatesPref,
   getQuietHoursPref,
   getSettingsSizePref,
+  getShortcutPrefs,
   getShowAvatarsPref,
   getSkippedUpdateVersionPref,
   getUndoHoldSecs,
@@ -39,10 +41,12 @@ import {
   setInboxCategoriesPref,
   setQuietHoursPref,
   setSettingsSizePref,
+  setShortcutPrefs,
   setShowAvatarsPref,
   setSkippedUpdateVersionPref,
   type QuietHoursPref,
   type CryptoPrefs,
+  type ShortcutPreset,
   type EmailTemplate,
   type NamedSignature,
   exportAppPrefsSnapshot,
@@ -315,6 +319,7 @@ export function Settings({
   const [settingsSize, setSettingsSize] = useState<{ width: number; height: number } | null>(() =>
     getSettingsSizePref(),
   );
+  const [shortcutPrefs, setShortcutPrefsState] = useState(() => getShortcutPrefs());
   const startResize = (edge: "e" | "s" | "se", e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
     e.stopPropagation();
@@ -1301,6 +1306,100 @@ export function Settings({
                   </button>
                 </div>
                 {profileNote && <p className="prefs-note" style={{ marginTop: 6 }}>{profileNote}</p>}
+              </div>
+
+              <div className="prefs-card">
+                <div className="ar-header-row" style={{ marginBottom: 8 }}>
+                  <h3 className="prefs-card-title" style={{ margin: 0 }}>Keyboard Shortcuts</h3>
+                  <select
+                    className="tasks-select"
+                    aria-label="Keyboard shortcut preset"
+                    value={shortcutPrefs.preset}
+                    onChange={(e) => {
+                      const preset = e.currentTarget.value as ShortcutPreset;
+                      const next = {
+                        preset,
+                        overrides:
+                          preset === "custom"
+                            ? resolveSingleKeyMap(shortcutPrefs.preset, shortcutPrefs.overrides)
+                            : shortcutPrefs.overrides,
+                      };
+                      setShortcutPrefsState(next);
+                      setShortcutPrefs(next);
+                    }}
+                  >
+                    <option value="default">Default (desktop)</option>
+                    <option value="gmail">Gmail (j/k, e, #, r, a, f, c, s, u, /)</option>
+                    <option value="custom">Custom single-key</option>
+                  </select>
+                </div>
+                {shortcutPrefs.preset === "default" ? (
+                  <p className="prefs-note">
+                    Using standard {modLabel(state.modifier)}+key shortcuts. Choose <strong>Gmail</strong> or <strong>Custom</strong> to enable single-key Mail navigation and actions.
+                  </p>
+                ) : (() => {
+                  const activeMap = resolveSingleKeyMap(shortcutPrefs.preset, shortcutPrefs.overrides);
+                  const counts = new Map<string, number>();
+                  for (const item of SINGLE_KEY_LABELS) {
+                    const k = (activeMap[item.action] ?? "").trim().toLowerCase();
+                    if (k) counts.set(k, (counts.get(k) ?? 0) + 1);
+                  }
+                  return (
+                    <>
+                      <div className="shortcut-grid">
+                        {SINGLE_KEY_LABELS.map((item) => {
+                          const val = activeMap[item.action] ?? "";
+                          const conflict = Boolean(val.trim()) && (counts.get(val.trim().toLowerCase()) ?? 0) > 1;
+                          return (
+                            <label key={item.action} className="shortcut-edit-row">
+                              <span>{item.desc}</span>
+                              <input
+                                type="text"
+                                className={`shortcut-key-input${conflict ? " is-conflict" : ""}`}
+                                readOnly={shortcutPrefs.preset !== "custom"}
+                                value={val}
+                                placeholder="Unbound"
+                                title={conflict ? "Duplicate key binding" : shortcutPrefs.preset === "custom" ? "Press a key to bind (Backspace clears)" : "Switch to Custom to edit"}
+                                onKeyDown={(e) => {
+                                  if (shortcutPrefs.preset !== "custom") return;
+                                  e.preventDefault();
+                                  const keyVal =
+                                    e.key === "Backspace" || e.key === "Escape"
+                                      ? ""
+                                      : e.key.length === 1
+                                        ? e.key
+                                        : e.key === "Delete"
+                                          ? "Delete"
+                                          : val;
+                                  const next = {
+                                    preset: "custom" as const,
+                                    overrides: { ...activeMap, [item.action]: keyVal },
+                                  };
+                                  setShortcutPrefsState(next);
+                                  setShortcutPrefs(next);
+                                }}
+                                onChange={() => undefined}
+                              />
+                            </label>
+                          );
+                        })}
+                      </div>
+                      <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 8 }}>
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => {
+                            const next = { preset: "default" as const, overrides: {} };
+                            setShortcutPrefsState(next);
+                            setShortcutPrefs(next);
+                          }}
+                        >
+                          Reset to Default
+                        </button>
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
             </div>
           )}

@@ -99,6 +99,10 @@ pub struct MessageBody {
     /// Receiving account's email address (used as fallback when `To:` is empty/undisclosed,
     /// and for the All Inboxes account badge).
     pub account_email: Option<String>,
+    /// How many distinct remote tracking pixels or known tracker URLs were detected & blocked.
+    pub blocked_tracker_count: usize,
+    /// Distinct lowercase hostnames of blocked trackers (sorted, capped at 20).
+    pub tracker_domains: Vec<String>,
     /// Receiving account's display name.
     pub account_name: Option<String>,
 }
@@ -170,6 +174,7 @@ pub struct Rendered {
     pub html: String,
     pub frame_uri: String,
     pub remote_allowed: bool,
+    pub blocked_tracker_urls: std::collections::HashSet<String>,
     pub find_query: String,
     pub find_index: usize,
     pub find_rev: u64,
@@ -728,6 +733,238 @@ impl RemoteImgCache {
     }
 }
 
+pub(crate) fn extract_url_host(url: &str) -> Option<String> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let auth = rest.split(['/', '?', '#']).next()?;
+    let host_port = auth.rsplit('@').next().unwrap_or(auth);
+    let host = if host_port.starts_with('[') {
+        host_port.split(']').next()?.trim_start_matches('[')
+    } else {
+        host_port.split(':').next()?
+    };
+    let h = host.trim().to_ascii_lowercase();
+    if h.is_empty() {
+        None
+    } else {
+        Some(h)
+    }
+}
+
+fn host_matches_domain(host: &str, domain: &str) -> bool {
+    host == domain
+        || (host.len() > domain.len()
+            && host.ends_with(domain)
+            && host.as_bytes()[host.len() - domain.len() - 1] == b'.')
+}
+
+pub(crate) fn is_tracker_url(url: &str) -> Option<String> {
+    let lower = url.to_ascii_lowercase();
+    let host = extract_url_host(&lower)?;
+    let path_and_query = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+        .and_then(|s| s.find('/').map(|i| &s[i..]))
+        .unwrap_or("");
+    let path = path_and_query
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(path_and_query);
+
+    let known_host_only = [
+        "hs-analytics.net",
+        "mixmax.com",
+        "superhuman.com",
+        "salesloft.com",
+        "outreach.io",
+        "mailtrack.io",
+        "yesware.com",
+        "streak.com",
+        "awstrack.me",
+        "sparkpostmail.com",
+        "mailgun.org",
+        "dripemail2.com",
+        "activehosted.com",
+        "emltrk.com",
+        "litmus.com",
+        "sailthru.com",
+        "braze.com",
+        "customer.io",
+        "intercom.io",
+        "beehiiv.com",
+    ];
+    if known_host_only
+        .iter()
+        .any(|d| host_matches_domain(&host, d))
+        || host.contains("sidekickopen")
+        || host.contains("klaviyo")
+        || host.contains("klclick")
+        || host.contains("convertkit-mail")
+        || host.starts_with("pixel.")
+        || host.starts_with("trk.")
+        || host.starts_with("track.")
+        || host.starts_with("open.")
+    {
+        return Some(host);
+    }
+
+    let path_rules: &[(&str, &str)] = &[
+        ("list-manage.com", "/track/open"),
+        ("mailchimp.com", "/track/open"),
+        ("sendgrid.net", "/wf/open"),
+        ("mandrillapp.com", "/track/open"),
+        ("constantcontact.com", "/r.jsp"),
+        ("substack.com", "/o/"),
+        ("exacttarget.com", "/open.aspx"),
+        ("salesforce.com", "/servlet/servlet.imageserver"),
+    ];
+    if path_rules
+        .iter()
+        .any(|(d, p)| host_matches_domain(&host, d) && path.contains(p))
+        || (host.contains("hubspot") && (path.contains("/e2t/") || path.contains("/open")))
+    {
+        return Some(host);
+    }
+
+    let generic_paths = [
+        "/track/open",
+        "/wf/open",
+        "/open.gif",
+        "/pixel.gif",
+        "/spacer.gif",
+        "/beacon.gif",
+        "/t/o/",
+        "/e/o/",
+    ];
+    if generic_paths.iter().any(|p| path.contains(p)) {
+        return Some(host);
+    }
+
+    None
+}
+
+fn extract_html_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let lower = tag.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if let Some(pos) = lower[i..].find(name) {
+            let start = i + pos;
+            let prev_ok = start == 0
+                || bytes[start - 1].is_ascii_whitespace()
+                || bytes[start - 1] == b'/'
+                || bytes[start - 1] == b'"'
+                || bytes[start - 1] == b'\'';
+            let after = start + name.len();
+            if prev_ok && after < bytes.len() {
+                let mut cur = after;
+                while cur < bytes.len() && bytes[cur].is_ascii_whitespace() {
+                    cur += 1;
+                }
+                if cur < bytes.len() && bytes[cur] == b'=' {
+                    cur += 1;
+                    while cur < bytes.len() && bytes[cur].is_ascii_whitespace() {
+                        cur += 1;
+                    }
+                    if cur < bytes.len() {
+                        let q = bytes[cur];
+                        if q == b'"' || q == b'\'' {
+                            let val_start = cur + 1;
+                            if let Some(rel_end) = tag[val_start..].find(q as char) {
+                                return Some(&tag[val_start..val_start + rel_end]);
+                            }
+                            return None;
+                        }
+                        let val_start = cur;
+                        let mut val_end = val_start;
+                        while val_end < bytes.len()
+                            && !bytes[val_end].is_ascii_whitespace()
+                            && bytes[val_end] != b'>'
+                        {
+                            val_end += 1;
+                        }
+                        return Some(&tag[val_start..val_end]);
+                    }
+                }
+            }
+            i = after;
+        } else {
+            break;
+        }
+    }
+    None
+}
+
+fn is_tiny_pixel_img_tag(tag: &str) -> bool {
+    let parse_dim = |v: &str| -> Option<u32> {
+        let cleaned = v.trim().trim_end_matches("px").trim();
+        cleaned.parse::<u32>().ok()
+    };
+    let w = extract_html_attr(tag, "width").and_then(parse_dim);
+    let h = extract_html_attr(tag, "height").and_then(parse_dim);
+    if w == Some(0) || h == Some(0) || (w == Some(1) && h == Some(1)) {
+        return true;
+    }
+    if let Some(style) = extract_html_attr(tag, "style") {
+        let s: String = style
+            .to_ascii_lowercase()
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace())
+            .collect();
+        if s.contains("display:none")
+            || (s.contains("width:1px") && s.contains("height:1px"))
+            || s.contains("width:0")
+            || s.contains("height:0")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn detect_trackers_in_sanitised_html(
+    sanitised_html: &str,
+) -> (std::collections::HashSet<String>, Vec<String>) {
+    let mut urls = std::collections::HashSet::new();
+    let mut domains = std::collections::BTreeSet::new();
+    let lower = sanitised_html.to_ascii_lowercase();
+    let mut cursor = 0;
+    while let Some(rel) = lower[cursor..].find("<img") {
+        let start = cursor + rel;
+        let next_ch = lower.as_bytes().get(start + 4).copied();
+        let is_img_tag = matches!(next_ch, Some(b' ' | b'\t' | b'\n' | b'\r' | b'/' | b'>'));
+        if !is_img_tag {
+            cursor = start + 4;
+            continue;
+        }
+        let Some(end_rel) = lower[start..].find('>') else {
+            break;
+        };
+        let end = start + end_rel + 1;
+        let tag = &sanitised_html[start..end];
+        if let Some(src) = extract_html_attr(tag, "src") {
+            let decoded = src.replace("&amp;", "&");
+            if let Some(remote) = lm_sanitize::RemoteRef::parse(&decoded) {
+                let matched_host = is_tracker_url(&remote.url).or_else(|| {
+                    if is_tiny_pixel_img_tag(tag) {
+                        extract_url_host(&remote.url)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(host) = matched_host {
+                    urls.insert(remote.url);
+                    domains.insert(host);
+                }
+            }
+        }
+        cursor = end;
+    }
+    let domain_list = domains.into_iter().take(20).collect();
+    (urls, domain_list)
+}
+
 pub fn serve_remote(state: &BodyState, uri: &str) -> Res {
     static REMOTE_HTTP_CLIENT: std::sync::OnceLock<Option<lm_policy::HttpClient>> =
         std::sync::OnceLock::new();
@@ -736,11 +973,13 @@ pub fn serve_remote(state: &BodyState, uri: &str) -> Res {
     let Some(want) = lm_sanitize::RemoteRef::parse(uri) else {
         return nothing();
     };
-    let allowed = {
+    let (allowed, is_blocked_tracker) = {
         let cur = state.current.lock().expect("body mutex");
-        cur.message_id == want.message_id && cur.message_id != 0 && cur.remote_allowed
+        let ok = cur.message_id == want.message_id && cur.message_id != 0 && cur.remote_allowed;
+        let blocked = cur.blocked_tracker_urls.contains(&want.url);
+        (ok, blocked)
     };
-    if !allowed {
+    if !allowed || is_blocked_tracker || is_tracker_url(&want.url).is_some() {
         return nothing();
     }
     if !(want.url.starts_with("https://") || want.url.starts_with("http://")) {
@@ -876,6 +1115,8 @@ pub fn render(
         to_addrs: None,
         cc_addrs: None,
         account_email: None,
+        blocked_tracker_count: 0,
+        tracker_domains: Vec::new(),
         account_name: None,
     };
 
@@ -967,6 +1208,10 @@ pub fn render(
     // on consent is what made the button look like it worked.
     out.remote_images = sanitised.remote_images;
     out.dropped_cids = sanitised.dropped_cids;
+    let (blocked_tracker_urls, tracker_domains) =
+        detect_trackers_in_sanitised_html(&sanitised.html);
+    out.blocked_tracker_count = blocked_tracker_urls.len();
+    out.tracker_domains = tracker_domains;
 
     let mut final_html = collapse_quotes(&sanitised.html, !mime.eq_ignore_ascii_case("text/html"));
     // Exclude inline CID images that are already rendered inside the message HTML
@@ -1044,6 +1289,7 @@ pub fn render(
         // is the honest state: no frame has been served yet.
         frame_uri: String::new(),
         remote_allowed: out.remote_allowed,
+        blocked_tracker_urls,
         find_query: String::new(),
         find_index: 0,
         find_rev: 0,
@@ -2897,6 +3143,462 @@ pub fn export_eml_to_dir(
     Ok(dest.to_string_lossy().into_owned())
 }
 
+#[derive(Serialize, Debug, Clone, PartialEq, Eq, ts_rs::TS)]
+#[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
+#[serde(rename_all = "camelCase")]
+pub struct BatchExportResult {
+    pub exported: usize,
+    pub skipped: usize,
+    pub path: String,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq, Eq, ts_rs::TS)]
+#[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
+#[serde(rename_all = "camelCase")]
+pub struct SenderCleanupFolderCount {
+    pub mailbox_id: i64,
+    pub mailbox_name: String,
+    pub count: i64,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq, Eq, ts_rs::TS)]
+#[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
+#[serde(rename_all = "camelCase")]
+pub struct SenderCleanupPreviewDto {
+    pub pattern: String,
+    pub match_domain: bool,
+    pub count: usize,
+    pub folders: Vec<SenderCleanupFolderCount>,
+    pub sample_subjects: Vec<String>,
+    pub message_ids: Vec<i64>,
+}
+
+fn export_timestamp_slug(now_unix: i64) -> String {
+    jiff::Timestamp::from_second(now_unix)
+        .map(|ts| ts.strftime("%Y%m%d-%H%M%S").to_string())
+        .unwrap_or_else(|_| now_unix.to_string())
+}
+
+fn escape_html_text(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn format_addrs_for_print(raw: Option<&str>) -> String {
+    let Some(r) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return String::new();
+    };
+    if let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(r) {
+        let mut out = Vec::new();
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                if !s.trim().is_empty() {
+                    out.push(s.trim().to_string());
+                }
+            } else if let Some(obj) = item.as_object() {
+                let name = obj
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                let addr = obj
+                    .get("addr")
+                    .or_else(|| obj.get("address"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if !name.is_empty() && !addr.is_empty() {
+                    out.push(format!("{name} <{addr}>"));
+                } else if !addr.is_empty() {
+                    out.push(addr.to_string());
+                } else if !name.is_empty() {
+                    out.push(name.to_string());
+                }
+            }
+        }
+        return out.join(", ");
+    }
+    r.to_string()
+}
+
+/// Export multiple messages as individual `.eml` files in a timestamped subfolder.
+pub fn export_messages_eml_to_dir(
+    conn: &rusqlite::Connection,
+    blobs: &lm_blob::Blobs,
+    message_ids: &[i64],
+    base_dir: &std::path::Path,
+    now_unix: i64,
+) -> Result<BatchExportResult, String> {
+    if message_ids.is_empty() {
+        return Err("No messages selected to export.".into());
+    }
+    let folder = base_dir.join(format!(
+        "Amalgative-Mail-Export-{}",
+        export_timestamp_slug(now_unix)
+    ));
+    std::fs::create_dir_all(&folder)
+        .map_err(|e| format!("could not create {}: {e}", folder.display()))?;
+    let mut exported = 0usize;
+    let mut skipped = 0usize;
+    for &id in message_ids {
+        match export_eml_to_dir(conn, blobs, id, &folder) {
+            Ok(_) => exported += 1,
+            Err(_) => skipped += 1,
+        }
+    }
+    if exported == 0 {
+        return Err("Could not export any of the selected messages.".into());
+    }
+    Ok(BatchExportResult {
+        exported,
+        skipped,
+        path: folder.to_string_lossy().into_owned(),
+    })
+}
+
+/// Export multiple messages into a single RFC 4155 `.mbox` file.
+pub fn export_messages_mbox_to_dir(
+    conn: &rusqlite::Connection,
+    blobs: &lm_blob::Blobs,
+    message_ids: &[i64],
+    target_dir: &std::path::Path,
+    now_unix: i64,
+) -> Result<BatchExportResult, String> {
+    if message_ids.is_empty() {
+        return Err("No messages selected to export.".into());
+    }
+    std::fs::create_dir_all(target_dir)
+        .map_err(|e| format!("could not create {}: {e}", target_dir.display()))?;
+    let file_name = format!(
+        "Amalgative-Mail-Export-{}.mbox",
+        export_timestamp_slug(now_unix)
+    );
+    let (dest, _final_name, mut file) = create_unique_file(target_dir, &file_name)?;
+    let mut exported = 0usize;
+    let mut skipped = 0usize;
+    for &id in message_ids {
+        let sender = conn
+            .query_row(
+                "SELECT COALESCE(sender_addr, 'MAILER-DAEMON') FROM messages WHERE id = ?1",
+                [id],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap_or_else(|_| "MAILER-DAEMON".to_string());
+        let date_str = conn
+            .query_row(
+                "SELECT date_received FROM messages WHERE id = ?1",
+                [id],
+                |r| r.get::<_, i64>(0),
+            )
+            .ok()
+            .and_then(|s| jiff::Timestamp::from_second(s).ok())
+            .map(|ts| ts.strftime("%a %b %e %H:%M:%S %Y").to_string())
+            .unwrap_or_else(|| "Thu Jan  1 00:00:00 1970".to_string());
+        let Ok((_subj, eml)) = build_synthesized_eml(conn, blobs, id) else {
+            skipped += 1;
+            continue;
+        };
+        let mut out = String::with_capacity(eml.len() + 96);
+        out.push_str("From ");
+        out.push_str(if sender.trim().is_empty() {
+            "MAILER-DAEMON"
+        } else {
+            sender.trim()
+        });
+        out.push(' ');
+        out.push_str(&date_str);
+        out.push('\n');
+        for line in eml.split('\n') {
+            let trimmed = line.strip_suffix('\r').unwrap_or(line);
+            if trimmed.starts_with("From ") || trimmed.trim_start_matches('>').starts_with("From ")
+            {
+                out.push('>');
+            }
+            out.push_str(trimmed);
+            out.push('\n');
+        }
+        out.push('\n');
+        std::io::Write::write_all(&mut file, out.as_bytes())
+            .map_err(|e| format!("could not write {}: {e}", dest.display()))?;
+        exported += 1;
+    }
+    if exported == 0 {
+        let _ = std::fs::remove_file(&dest);
+        return Err("Could not export any of the selected messages.".into());
+    }
+    Ok(BatchExportResult {
+        exported,
+        skipped,
+        path: dest.to_string_lossy().into_owned(),
+    })
+}
+
+/// Build a self-contained, sanitized, print-ready HTML document for 1 or more messages.
+pub fn build_printable_html_document(
+    conn: &rusqlite::Connection,
+    blobs: &lm_blob::Blobs,
+    message_ids: &[i64],
+) -> Result<String, String> {
+    if message_ids.is_empty() {
+        return Err("No messages selected to print.".into());
+    }
+    struct PrintMeta {
+        subject: String,
+        sender_display: String,
+        sender_addr: String,
+        to_addrs: Option<String>,
+        cc_addrs: Option<String>,
+        date_received: i64,
+    }
+    let mut doc = String::from(
+        "<!doctype html><html><head><meta charset=\"utf-8\">\
+         <title>Amalgative Mail — Print</title>\
+         <style>\
+         body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#111;background:#fff;margin:0;padding:24px;line-height:1.48;font-size:13px;}\
+         .pm-msg{max-width:780px;margin:0 auto 28px;padding-bottom:20px;border-bottom:1px solid #d4d4d8;}\
+         .pm-msg:last-child{border-bottom:none;margin-bottom:0;}\
+         .pm-subject{font-size:19px;font-weight:700;margin:0 0 10px;color:#111;}\
+         .pm-meta{font-size:12px;color:#3f3f46;background:#f4f4f5;border:1px solid #e4e4e7;border-radius:6px;padding:10px 12px;margin-bottom:14px;}\
+         .pm-meta div{margin:2px 0;}\
+         .pm-meta strong{color:#111;display:inline-block;min-width:62px;}\
+         .pm-atts{margin-top:12px;padding-top:8px;border-top:1px dashed #d4d4d8;font-size:11.5px;color:#52525b;}\
+         .pm-body img{max-width:100%;height:auto;}\
+         .pm-body pre{white-space:pre-wrap;word-break:break-word;}\
+         .pm-body blockquote{border-left:3px solid #d4d4d8;margin:8px 0;padding-left:10px;color:#52525b;}\
+         @media print{body{padding:0;}.pm-msg{page-break-after:always;border-bottom:none;max-width:none;}.pm-msg:last-child{page-break-after:auto;}}\
+         </style></head><body>",
+    );
+    let mut rendered = 0usize;
+    for &id in message_ids {
+        let Ok(meta) = conn.query_row(
+            "SELECT COALESCE(subject, ''), COALESCE(sender_display, ''), COALESCE(sender_addr, ''), to_addrs, cc_addrs, date_received
+               FROM messages WHERE id = ?1",
+            [id],
+            |r| {
+                Ok(PrintMeta {
+                    subject: r.get(0)?,
+                    sender_display: r.get(1)?,
+                    sender_addr: r.get(2)?,
+                    to_addrs: r.get(3)?,
+                    cc_addrs: r.get(4)?,
+                    date_received: r.get(5)?,
+                })
+            },
+        ) else {
+            continue;
+        };
+        let from_line = if !meta.sender_display.trim().is_empty()
+            && !meta.sender_addr.trim().is_empty()
+            && !meta
+                .sender_display
+                .to_ascii_lowercase()
+                .contains(&meta.sender_addr.to_ascii_lowercase())
+        {
+            format!(
+                "{} <{}>",
+                meta.sender_display.trim(),
+                meta.sender_addr.trim()
+            )
+        } else if !meta.sender_addr.trim().is_empty() {
+            meta.sender_addr.trim().to_string()
+        } else {
+            meta.sender_display.trim().to_string()
+        };
+        let to_line = format_addrs_for_print(meta.to_addrs.as_deref());
+        let cc_line = format_addrs_for_print(meta.cc_addrs.as_deref());
+        let date_line = jiff::Timestamp::from_second(meta.date_received)
+            .map(|ts| ts.strftime("%a, %d %b %Y %H:%M UTC").to_string())
+            .unwrap_or_else(|_| meta.date_received.to_string());
+        let safe_body = if let Ok(Some(parts)) = read_parts(conn, id) {
+            if let Some((mime, hash)) = choose_body_part(&parts.parts) {
+                if let Ok(bytes) = blobs.get(hash) {
+                    let raw = String::from_utf8_lossy(&bytes).into_owned();
+                    let html = if mime.eq_ignore_ascii_case("text/html") {
+                        raw
+                    } else {
+                        plain_to_html(&raw)
+                    };
+                    let s = lm_sanitize::sanitise(
+                        &html,
+                        &lm_sanitize::Policy {
+                            message_id: id,
+                            cids: std::collections::HashSet::new(),
+                        },
+                    );
+                    s.html
+                } else {
+                    "<p><em>(Message body missing from blob store)</em></p>".into()
+                }
+            } else {
+                "<p><em>(Message body not yet downloaded)</em></p>".into()
+            }
+        } else {
+            "<p><em>(Message unavailable)</em></p>".into()
+        };
+        let atts = read_attachments(conn, id).unwrap_or_default();
+        doc.push_str("<article class=\"pm-msg\">");
+        doc.push_str("<h1 class=\"pm-subject\">");
+        doc.push_str(&escape_html_text(if meta.subject.trim().is_empty() {
+            "(No subject)"
+        } else {
+            meta.subject.trim()
+        }));
+        doc.push_str("</h1><div class=\"pm-meta\">");
+        doc.push_str("<div><strong>From:</strong> ");
+        doc.push_str(&escape_html_text(&from_line));
+        doc.push_str("</div>");
+        if !to_line.is_empty() {
+            doc.push_str("<div><strong>To:</strong> ");
+            doc.push_str(&escape_html_text(&to_line));
+            doc.push_str("</div>");
+        }
+        if !cc_line.is_empty() {
+            doc.push_str("<div><strong>Cc:</strong> ");
+            doc.push_str(&escape_html_text(&cc_line));
+            doc.push_str("</div>");
+        }
+        doc.push_str("<div><strong>Date:</strong> ");
+        doc.push_str(&escape_html_text(&date_line));
+        doc.push_str("</div></div><div class=\"pm-body\">");
+        doc.push_str(&safe_body);
+        doc.push_str("</div>");
+        if !atts.is_empty() {
+            doc.push_str("<div class=\"pm-atts\"><strong>Attachments:</strong> ");
+            let names: Vec<String> = atts
+                .iter()
+                .map(|a| format!("{} ({} B)", escape_html_text(&a.filename), a.size_bytes))
+                .collect();
+            doc.push_str(&names.join(", "));
+            doc.push_str("</div>");
+        }
+        doc.push_str("</article>");
+        rendered += 1;
+    }
+    doc.push_str("</body></html>");
+    if rendered == 0 {
+        return Err("No matching messages found to print.".into());
+    }
+    Ok(doc)
+}
+
+/// Export 1 or more messages as a clean, printable standalone `.html` document.
+pub fn export_messages_print_html_to_dir(
+    conn: &rusqlite::Connection,
+    blobs: &lm_blob::Blobs,
+    message_ids: &[i64],
+    target_dir: &std::path::Path,
+    now_unix: i64,
+) -> Result<BatchExportResult, String> {
+    let html = build_printable_html_document(conn, blobs, message_ids)?;
+    std::fs::create_dir_all(target_dir)
+        .map_err(|e| format!("could not create {}: {e}", target_dir.display()))?;
+    let name = format!(
+        "Amalgative-Mail-Print-{}.html",
+        export_timestamp_slug(now_unix)
+    );
+    let (dest, _final_name, mut file) = create_unique_file(target_dir, &name)?;
+    std::io::Write::write_all(&mut file, html.as_bytes())
+        .map_err(|e| format!("could not write {}: {e}", dest.display()))?;
+    Ok(BatchExportResult {
+        exported: message_ids.len(),
+        skipped: 0,
+        path: dest.to_string_lossy().into_owned(),
+    })
+}
+
+/// Preview all messages matching a sender address or domain for one-click bulk cleanup.
+pub fn preview_sender_cleanup(
+    conn: &rusqlite::Connection,
+    sender_addr: &str,
+    match_domain: bool,
+) -> Result<SenderCleanupPreviewDto, String> {
+    let clean = sender_addr.trim().to_ascii_lowercase();
+    if clean.is_empty() {
+        return Err("Sender address is empty.".into());
+    }
+    let pattern = if match_domain {
+        let dom = clean
+            .rsplit_once('@')
+            .map(|(_, d)| d)
+            .unwrap_or(&clean)
+            .trim();
+        if dom.is_empty() {
+            return Err("Could not extract sender domain.".into());
+        }
+        format!("@{dom}")
+    } else {
+        clean.clone()
+    };
+    let like_pat = if match_domain {
+        format!("%{pattern}")
+    } else {
+        pattern.clone()
+    };
+    let mut stmt = conn
+        .prepare(
+            "SELECT m.id, COALESCE(m.subject, ''), COALESCE(mm.mailbox_id, 0), COALESCE(mb.name, 'Mailbox')
+               FROM messages m
+               LEFT JOIN message_mailboxes mm ON mm.message_id = m.id
+               LEFT JOIN mailboxes mb ON mb.id = mm.mailbox_id
+              WHERE LOWER(COALESCE(m.sender_addr, '')) LIKE ?1
+              ORDER BY m.date_received DESC
+              LIMIT 4000",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([&like_pat], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut message_ids = Vec::new();
+    let mut sample_subjects = Vec::new();
+    let mut folder_map: std::collections::BTreeMap<(i64, String), i64> =
+        std::collections::BTreeMap::new();
+    for row in rows.flatten() {
+        let (mid, subj, mb_id, mb_name) = row;
+        if seen_ids.insert(mid) {
+            message_ids.push(mid);
+            if sample_subjects.len() < 4 && !subj.trim().is_empty() {
+                sample_subjects.push(subj.trim().to_string());
+            }
+        }
+        if mb_id > 0 {
+            *folder_map.entry((mb_id, mb_name)).or_insert(0) += 1;
+        }
+    }
+    let mut folders: Vec<SenderCleanupFolderCount> = folder_map
+        .into_iter()
+        .map(
+            |((mailbox_id, mailbox_name), count)| SenderCleanupFolderCount {
+                mailbox_id,
+                mailbox_name,
+                count,
+            },
+        )
+        .collect();
+    folders.sort_by(|a, b| {
+        b.count
+            .cmp(&a.count)
+            .then_with(|| a.mailbox_name.cmp(&b.mailbox_name))
+    });
+    Ok(SenderCleanupPreviewDto {
+        pattern,
+        match_domain,
+        count: message_ids.len(),
+        folders,
+        sample_subjects,
+        message_ids,
+    })
+}
+
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, serde::Deserialize, ts_rs::TS)]
@@ -4357,5 +5059,114 @@ Please confirm.\r\n";
             })
             .unwrap();
         assert!(raw_h.is_some());
+    }
+
+    #[test]
+    fn tracker_shield_detects_known_domains_and_one_by_one_pixels() {
+        let html = concat!(
+            "<p>Hi</p>",
+            "<img src=\"https://cdn.example.com/banner.png\" width=\"600\" height=\"200\">",
+            "<img src=\"https://list-manage.com/track/open?u=123\" alt=\"\">",
+            "<img src=\"https://metrics.example.org/px.gif\" width=\"1\" height=\"1\">",
+            "<img src=\"https://hidden.example.net/dot.png\" style=\"width: 1px; height: 1px;\">"
+        );
+        let cids = std::collections::HashSet::new();
+        let sanitised = lm_sanitize::sanitise(
+            html,
+            &lm_sanitize::Policy {
+                message_id: 7,
+                cids,
+            },
+        );
+        let (urls, domains) = detect_trackers_in_sanitised_html(&sanitised.html);
+        assert_eq!(urls.len(), 3, "expected 3 trackers, got {urls:?}");
+        assert!(urls.contains("https://list-manage.com/track/open?u=123"));
+        assert!(urls.contains("https://metrics.example.org/px.gif"));
+        assert!(urls.contains("https://hidden.example.net/dot.png"));
+        assert!(!urls.contains("https://cdn.example.com/banner.png"));
+        assert_eq!(
+            domains,
+            vec![
+                "hidden.example.net".to_string(),
+                "list-manage.com".to_string(),
+                "metrics.example.org".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn serve_remote_blocks_trackers_even_when_sender_allowed() {
+        let (_d, s, blobs) = fixture();
+        let (_writer, pool) = s.split(lm_store::PoolConfig::default()).unwrap();
+        let pixel_url = "https://metrics.example.org/px.gif".to_string();
+        let mut blocked = std::collections::HashSet::new();
+        blocked.insert(pixel_url.clone());
+        let cur = Current::new(std::sync::Mutex::new(Rendered {
+            message_id: 1,
+            remote_allowed: true,
+            blocked_tracker_urls: blocked,
+            ..Rendered::default()
+        }));
+        let state = BodyState {
+            reader: pool.handle(),
+            blobs,
+            current: cur,
+        };
+        let pixel_ref = lm_sanitize::RemoteRef {
+            message_id: 1,
+            url: pixel_url,
+        }
+        .to_url();
+        assert_eq!(
+            serve_remote(&state, &pixel_ref).status(),
+            http::StatusCode::NOT_FOUND
+        );
+
+        let known_ref = lm_sanitize::RemoteRef {
+            message_id: 1,
+            url: "https://u123.ct.sendgrid.net/wf/open?upn=abc".into(),
+        }
+        .to_url();
+        assert_eq!(
+            serve_remote(&state, &known_ref).status(),
+            http::StatusCode::NOT_FOUND
+        );
+    }
+
+    #[test]
+    fn batch_export_eml_mbox_and_printable_html_work() {
+        let (dir, s, blobs) = fixture();
+        let eml_res =
+            export_messages_eml_to_dir(s.conn(), &blobs, &[1], dir.path(), 1_760_000_000).unwrap();
+        assert_eq!(eml_res.exported, 1);
+        assert!(std::path::Path::new(&eml_res.path).is_dir());
+
+        let mbox_res =
+            export_messages_mbox_to_dir(s.conn(), &blobs, &[1], dir.path(), 1_760_000_000).unwrap();
+        assert_eq!(mbox_res.exported, 1);
+        let mbox_text = std::fs::read_to_string(&mbox_res.path).unwrap();
+        assert!(mbox_text.starts_with("From "));
+
+        let html = build_printable_html_document(s.conn(), &blobs, &[1]).unwrap();
+        assert!(html.contains("pm-msg"));
+        assert!(html.contains("hello"));
+        assert!(!html.contains("<script"));
+
+        let html_res =
+            export_messages_print_html_to_dir(s.conn(), &blobs, &[1], dir.path(), 1_760_000_000)
+                .unwrap();
+        assert_eq!(html_res.exported, 1);
+        assert!(std::path::Path::new(&html_res.path).is_file());
+    }
+
+    #[test]
+    fn preview_sender_cleanup_groups_exact_and_domain() {
+        let (_dir, s, _blobs) = fixture();
+        let exact = preview_sender_cleanup(s.conn(), "ada@e.test", false).unwrap();
+        assert_eq!(exact.count, 1);
+        assert_eq!(exact.pattern, "ada@e.test");
+        let dom = preview_sender_cleanup(s.conn(), "other@e.test", true).unwrap();
+        assert_eq!(dom.count, 2);
+        assert_eq!(dom.pattern, "@e.test");
     }
 }

@@ -1,5 +1,7 @@
 import { useMemo, useState } from "react";
 import { modLabel } from "../lib/menus";
+import { getShortcutPrefs } from "../lib/prefs";
+import { resolveSingleKeyMap, SINGLE_KEY_LABELS } from "../lib/shortcuts";
 
 interface ShortcutRow {
   readonly group: string;
@@ -16,6 +18,8 @@ export function ShortcutsModal({
 }) {
   const [filter, setFilter] = useState("");
   const mod = modLabel(modifier);
+  const shortcutPrefs = getShortcutPrefs();
+  const singleMap = resolveSingleKeyMap(shortcutPrefs.preset, shortcutPrefs.overrides);
 
   const rows = useMemo<readonly ShortcutRow[]>(
     () => [
@@ -23,11 +27,20 @@ export function ShortcutsModal({
       { group: "Navigation & Search", keys: `${mod}+1`, desc: "Switch to Mail" },
       { group: "Navigation & Search", keys: `${mod}+2`, desc: "Switch to Calendar" },
       { group: "Navigation & Search", keys: `${mod}+3`, desc: "Switch to Contacts" },
+      { group: "Navigation & Search", keys: `${mod}+4`, desc: "Switch to Tasks" },
       { group: "Navigation & Search", keys: `${mod}+F`, desc: "Focus search bar" },
+      { group: "Navigation & Search", keys: `${mod}+P`, desc: "Print selected message(s)" },
       { group: "Navigation & Search", keys: `${mod}+Shift+S`, desc: "Save search as Smart Mailbox" },
       { group: "Navigation & Search", keys: `${mod}+Alt+S`, desc: "Show or hide sidebar" },
       { group: "Navigation & Search", keys: "J / K or ↓ / ↑", desc: "Next / previous message" },
       { group: "Navigation & Search", keys: "?", desc: "Open Keyboard Shortcuts" },
+      ...(shortcutPrefs.preset !== "default"
+        ? SINGLE_KEY_LABELS.filter((item) => Boolean(singleMap[item.action])).map((item) => ({
+            group: `Preset (${shortcutPrefs.preset === "gmail" ? "Gmail" : "Custom"})`,
+            keys: singleMap[item.action]!,
+            desc: item.desc,
+          }))
+        : []),
 
       { group: "Mail", keys: `${mod}+N`, desc: "New message" },
       { group: "Mail", keys: `${mod}+Shift+N`, desc: "Get new mail (sync now)" },

@@ -104,6 +104,14 @@ ccAddrs: string | null,
  */
 accountEmail: string | null, 
 /**
+ * How many distinct remote tracking pixels or known tracker URLs were detected & blocked.
+ */
+blockedTrackerCount: number, 
+/**
+ * Distinct lowercase hostnames of blocked trackers (sorted, capped at 20).
+ */
+trackerDomains: Array<string>, 
+/**
  * Receiving account's display name.
  */
 accountName: string | null, };

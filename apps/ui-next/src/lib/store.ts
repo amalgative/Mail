@@ -401,6 +401,8 @@ export async function loadBody(
       toAddrs: null,
       ccAddrs: null,
       accountEmail: null,
+      blockedTrackerCount: 0,
+      trackerDomains: [],
       accountName: null,
     } as MessageBody;
   }
@@ -1429,6 +1431,65 @@ export async function exportMessageEml(messageId: number): Promise<string> {
   const invoke = invoker();
   if (!invoke) throw new Error("not running in the app");
   return String((await invoke("export_message_eml", { messageId })) as string);
+}
+
+export interface BatchExportResultDto {
+  readonly exported: number;
+  readonly skipped: number;
+  readonly path: string;
+}
+
+export interface SenderCleanupFolderCountDto {
+  readonly mailboxId: number;
+  readonly mailboxName: string;
+  readonly count: number;
+}
+
+export interface SenderCleanupPreviewDto {
+  readonly pattern: string;
+  readonly matchDomain: boolean;
+  readonly count: number;
+  readonly folders: readonly SenderCleanupFolderCountDto[];
+  readonly sampleSubjects: readonly string[];
+  readonly messageIds: readonly number[];
+}
+
+export async function exportMessagesEml(messageIds: readonly number[]): Promise<BatchExportResultDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("export_messages_eml", { messageIds })) as BatchExportResultDto;
+}
+
+export async function exportMessagesMbox(messageIds: readonly number[]): Promise<BatchExportResultDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("export_messages_mbox", { messageIds })) as BatchExportResultDto;
+}
+
+export async function exportMessagesPrintHtml(
+  messageIds: readonly number[],
+): Promise<BatchExportResultDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("export_messages_print_html", { messageIds })) as BatchExportResultDto;
+}
+
+export async function buildPrintableMessagesHtml(messageIds: readonly number[]): Promise<string> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return String((await invoke("build_printable_messages_html", { messageIds })) as string);
+}
+
+export async function previewSenderCleanup(
+  senderAddr: string,
+  matchDomain: boolean,
+): Promise<SenderCleanupPreviewDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("preview_sender_cleanup", {
+    senderAddr,
+    matchDomain,
+  })) as SenderCleanupPreviewDto;
 }
 
 export async function fetchMessageRawSource(messageId: number): Promise<string> {
@@ -2838,6 +2899,68 @@ export async function toggleTaskComplete(taskId: number, completed: boolean): Pr
   const invoke = invoker();
   if (!invoke) throw new Error("not running in the app");
   return (await invoke("toggle_task_complete", { taskId, completed })) as TaskDto;
+}
+
+export interface TaskListDto {
+  readonly id: number;
+  readonly name: string;
+  readonly colour: string;
+  readonly kind: string;
+  readonly accountId: number | null;
+  readonly accountLabel: string;
+  readonly readOnly: boolean;
+}
+
+export async function listTaskLists(): Promise<TaskListDto[]> {
+  const invoke = invoker();
+  if (!invoke) return [];
+  return (await invoke("list_task_lists")) as TaskListDto[];
+}
+
+export async function createTaskList(name: string, colour: string): Promise<TaskListDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("create_task_list", { name, colour })) as TaskListDto;
+}
+
+export async function deleteTaskList(listId: number): Promise<void> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  await invoke("delete_task_list", { listId });
+}
+
+export async function clearCompletedTasks(calendarId?: number | null): Promise<number> {
+  const invoke = invoker();
+  if (!invoke) return 0;
+  return Number(await invoke("clear_completed_tasks", { calendarId: calendarId ?? null }));
+}
+
+export async function syncAllTaskSources(): Promise<{ synced: number; errors: string[] }> {
+  const cal = await syncAllDavSources("caldav");
+  let synced = cal.synced;
+  const errors = [...cal.errors];
+  try {
+    const accounts = await loadAccountStatus();
+    for (const a of accounts ?? []) {
+      const em = a.email.toLowerCase();
+      if (
+        em.endsWith("@outlook.com") ||
+        em.endsWith("@hotmail.com") ||
+        em.endsWith("@live.com") ||
+        em.endsWith("@office365.com")
+      ) {
+        try {
+          await syncMicrosoftGraphAccount(Number(a.id));
+          synced += 1;
+        } catch {
+          // account may not use Graph Tasks yet
+        }
+      }
+    }
+  } catch (e) {
+    errors.push(String(e));
+  }
+  return { synced, errors };
 }
 
 export async function deleteTask(taskId: number): Promise<void> {

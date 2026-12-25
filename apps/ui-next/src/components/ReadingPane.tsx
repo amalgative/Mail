@@ -13,9 +13,14 @@ import {
   amalgativeListDestinations,
   amalgativeListFiledForMessage,
   amalgativeSaveAttachment,
+  buildPrintableMessagesHtml,
   decryptMessageCrypto,
+  exportMessagesEml,
+  exportMessagesMbox,
+  exportMessagesPrintHtml,
   findInMessage,
   openAmalgativeUri,
+  previewSenderCleanup,
   sendReadReceipt,
   verifyMessageCrypto,
   type AmalgativeConfigDto,
@@ -24,7 +29,9 @@ import {
   type AmalgativeProjectDto,
   type CryptoDecryptResult,
   type CryptoVerifyResult,
+  type SenderCleanupPreviewDto,
 } from "../lib/store";
+import { printHtmlDocument } from "../lib/printMessages";
 import { snoozePresets } from "./SnoozedView";
 import { Icon } from "./Icon";
 import { avatarColour, loadContactPhotoUrl } from "../lib/avatar";
@@ -72,8 +79,8 @@ interface Props {
   readonly onSaveAllAttachments?: (messageId: number, partIds: readonly number[]) => Promise<void>;
   readonly onOpenAttachment?: (messageId: number, partId: number) => void;
   readonly onDownloadAttachment?: (messageId: number, partId: number) => Promise<void>;
-  readonly onQuickReply?: (messageId: number, text: string) => Promise<void>;
-  readonly onPopOutReply?: (messageId: number, text: string) => void;
+  readonly onQuickReply?: (messageId: number, text: string, mode: "reply" | "reply_all") => Promise<void>;
+  readonly onPopOutReply?: (messageId: number, text: string, mode: "reply" | "reply_all") => void;
   readonly onReply?: () => void;
   readonly onReplyAll?: () => void;
   readonly onForward?: () => void;
@@ -102,6 +109,14 @@ interface Props {
   readonly mailTags?: readonly MailTag[];
   readonly activeTagIds?: readonly string[];
   readonly onToggleTag?: (messageId: number, tagId: string) => void;
+  readonly onCleanupSender?: (opts: {
+    readonly action: "archive" | "move" | "delete";
+    readonly messageIds: readonly number[];
+    readonly pattern: string;
+    readonly matchDomain: boolean;
+    readonly destMailboxId?: number;
+    readonly createRule: boolean;
+  }) => Promise<void>;
 }
 
 function formatSize(bytes: number): string {
@@ -136,7 +151,7 @@ export function ReadingPane({
   onSnooze, onSetFollowUp, onMoveTo, moveTargets,
   onSaveAttachment, onSaveAllAttachments, onOpenAttachment, onDownloadAttachment, onQuickReply, onPopOutReply, onReply, onReplyAll, onForward, onExportEml, onViewSource,
   onPreviewAttachment, onForwardAsAttachment, onCreateEventFromMessage, onAddToTasks, darkTheme = true, darkMessages = false, onToggleDarkMessages, headerAddressMode, compactMsgButtons = false, onToggleCompactMsgButtons, showAccountBadge = false, findOpenTick = 0, onCreateRuleFromMessage, onFilterFromSender, onComposeToAddr, onAddContactFromSender, contactLookup, storeBacked,
-  isMuted, onToggleMuteThread, mailTags, activeTagIds, onToggleTag,
+  isMuted, onToggleMuteThread, mailTags, activeTagIds, onToggleTag, onCleanupSender,
 }: Props) {
   const [zoom, setZoom] = useState<number>(() => getReaderZoomPref());
   const [exportNote, setExportNote] = useState<string>("");
@@ -155,6 +170,19 @@ export function ReadingPane({
   const [senderPopOpen, setSenderPopOpen] = useState(false);
   const [senderNote, setSenderNote] = useState("");
   const [trustPopOpen, setTrustPopOpen] = useState(false);
+  const [trackerPopOpen, setTrackerPopOpen] = useState(false);
+  const [batchExportOpen, setBatchExportOpen] = useState(false);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [batchNote, setBatchNote] = useState("");
+  const [cleanupOpen, setCleanupOpen] = useState(false);
+  const [cleanupAddr, setCleanupAddr] = useState("");
+  const [cleanupDomain, setCleanupDomain] = useState(false);
+  const [cleanupPreview, setCleanupPreview] = useState<SenderCleanupPreviewDto | null>(null);
+  const [cleanupLoading, setCleanupLoading] = useState(false);
+  const [cleanupMoveId, setCleanupMoveId] = useState("");
+  const [cleanupCreateRule, setCleanupCreateRule] = useState(false);
+  const [cleanupErr, setCleanupErr] = useState("");
+  const [cleanupBusy, setCleanupBusy] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
   const [findCount, setFindCount] = useState(0);
@@ -166,7 +194,10 @@ export function ReadingPane({
   const [decryptErr, setDecryptErr] = useState<string | null>(null);
   const [decryptBusy, setDecryptBusy] = useState(false);
   const [quickText, setQuickText] = useState("");
+  const [quickMode, setQuickMode] = useState<"reply" | "reply_all">("reply");
+  const [quickFocused, setQuickFocused] = useState(false);
   const [quickSending, setQuickSending] = useState(false);
+  const quickAreaRef = useRef<HTMLTextAreaElement | null>(null);
   const [saveAllNote, setSaveAllNote] = useState("");
   const [downloadingPartId, setDownloadingPartId] = useState<number | null>(null);
   const [unsubBusy, setUnsubBusy] = useState(false);
@@ -215,6 +246,10 @@ export function ReadingPane({
 
   useEffect(() => {
     setTrustPopOpen(false);
+    setTrackerPopOpen(false);
+    setQuickText("");
+    setQuickMode("reply");
+    setQuickFocused(false);
     setCopiedLink(false);
     setFindOpen(false);
     setFindQuery("");
@@ -540,7 +575,96 @@ export function ReadingPane({
                 )}
               </div>
             )}
+            {storeBacked && (
+              <>
+                <div className="rp-pop-anchor">
+                  <div
+                    className="bulk-btn"
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => {
+                      setSnoozeOpen(false);
+                      setMoveOpen(false);
+                      setFlagOpen(false);
+                      setBatchExportOpen((v) => !v);
+                    }}
+                  >
+                    <Icon name="download" size={15} />
+                    <span>{batchBusy ? "Exporting…" : "Export"}</span>
+                  </div>
+                  {batchExportOpen && (
+                    <div className="rp-snooze-pop" role="menu" aria-label="Export selected messages">
+                      <button
+                        type="button"
+                        className="rp-snooze-item"
+                        onClick={() => {
+                          setBatchExportOpen(false);
+                          setBatchBusy(true);
+                          setBatchNote("");
+                          void exportMessagesEml([...selection])
+                            .then((r) => setBatchNote(`Exported ${r.exported} .eml file(s) to ${r.path.split("/").pop() ?? r.path}`))
+                            .catch((e) => setBatchNote(String(e)))
+                            .finally(() => setBatchBusy(false));
+                        }}
+                      >
+                        Export as .eml files…
+                      </button>
+                      <button
+                        type="button"
+                        className="rp-snooze-item"
+                        onClick={() => {
+                          setBatchExportOpen(false);
+                          setBatchBusy(true);
+                          setBatchNote("");
+                          void exportMessagesMbox([...selection])
+                            .then((r) => setBatchNote(`Exported ${r.exported} message(s) to ${r.path.split("/").pop() ?? r.path}`))
+                            .catch((e) => setBatchNote(String(e)))
+                            .finally(() => setBatchBusy(false));
+                        }}
+                      >
+                        Export as single .mbox…
+                      </button>
+                      <button
+                        type="button"
+                        className="rp-snooze-item"
+                        onClick={() => {
+                          setBatchExportOpen(false);
+                          setBatchBusy(true);
+                          setBatchNote("");
+                          void exportMessagesPrintHtml([...selection])
+                            .then((r) => setBatchNote(`Saved printable HTML: ${r.path.split("/").pop() ?? r.path}`))
+                            .catch((e) => setBatchNote(String(e)))
+                            .finally(() => setBatchBusy(false));
+                        }}
+                      >
+                        Export as printable .html…
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <div
+                  className="bulk-btn"
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => {
+                    setBatchBusy(true);
+                    setBatchNote("");
+                    void buildPrintableMessagesHtml([...selection])
+                      .then((html) => {
+                        printHtmlDocument(html);
+                        setBatchNote(`Prepared ${selection.size} message(s) for printing.`);
+                      })
+                      .catch((e) => setBatchNote(String(e)))
+                      .finally(() => setBatchBusy(false));
+                  }}
+                >
+                  <Icon name="drafts" size={15} />
+                  <span>Print</span>
+                </div>
+              </>
+            )}
           </div>
+          {batchNote && <div className="rp-export-note" role="status">{batchNote}</div>}
         </div>
       </div>
     );
@@ -1157,15 +1281,47 @@ export function ReadingPane({
                   role="menuitem"
                   onClick={() => {
                     setMoreOpen(false);
-                    try {
-                      frameRef.current?.contentWindow?.print();
-                    } catch {
-                      window.print();
+                    if (storeBacked && body) {
+                      setExportNote("");
+                      void buildPrintableMessagesHtml([Number(body.messageId)])
+                        .then((html) => printHtmlDocument(html))
+                        .catch((e) => setExportNote(String(e)));
+                    } else {
+                      try {
+                        frameRef.current?.contentWindow?.print();
+                      } catch {
+                        window.print();
+                      }
                     }
                   }}
                 >
                   Print
                 </button>
+                {storeBacked && onCleanupSender && (body?.senderAddr || m.from.addr) && (
+                  <button
+                    type="button"
+                    className="rp-snooze-item"
+                    role="menuitem"
+                    onClick={() => {
+                      const addr = (body?.senderAddr || m.from.addr || "").trim();
+                      setMoreOpen(false);
+                      setCleanupAddr(addr);
+                      setCleanupDomain(false);
+                      setCleanupCreateRule(false);
+                      setCleanupMoveId(moveTargets?.[0] ? String(moveTargets[0].id) : "");
+                      setCleanupErr("");
+                      setCleanupPreview(null);
+                      setCleanupOpen(true);
+                      setCleanupLoading(true);
+                      void previewSenderCleanup(addr, false)
+                        .then(setCleanupPreview)
+                        .catch((e) => setCleanupErr(String(e)))
+                        .finally(() => setCleanupLoading(false));
+                    }}
+                  >
+                    Clean up sender…
+                  </button>
+                )}
                 {onViewSource && body && (
                   <button
                     type="button"
@@ -1675,16 +1831,6 @@ export function ReadingPane({
             <div className="blocked" role="status">
               <Icon name="envelope" size={14} />
               <span className="blocked-n">
-                {/* ⚠⚠ THE NOTICE STAYS UP AFTER CONSENT, and only its wording
-                  * changes. It used to disappear — the core zeroed the count
-                  * when the sender was allowlisted — so clicking "Always load
-                  * from <sender>" removed the warning while `serve_remote`
-                  * still resolved to nothing. The button looked like it had
-                  * worked and no image ever appeared.
-                  *
-                  * ⚠ Pluralised in both branches. "1 remote images" is the
-                  * kind of detail that reads as carelessness everywhere else
-                  * in the app. */}
                 {body.remoteAllowed
                   ? body.remoteImages === 1
                     ? "Loaded 1 remote image (sender allowed)"
@@ -1693,14 +1839,38 @@ export function ReadingPane({
                     ? "Blocked 1 remote image"
                     : `Blocked ${body.remoteImages} remote images`}
               </span>
-              {/* ⚠ No "Load once" button. 10 §4 gives Load and "Always load
-                * from <sender>"; a one-shot load needs the same fetch path
-                * that does not exist yet, so offering it would be a control
-                * that silently does nothing. Only the durable decision is
-                * offered, and it is honest about what it records. */}
-              {/* ⚠ No button once consent is recorded. Offering it again
-                * would invite the user to re-grant something already granted
-                * in the hope of a different outcome. */}
+              {(body.blockedTrackerCount ?? 0) > 0 && (
+                <span className="tracker-shield-anchor">
+                  <button
+                    type="button"
+                    className="tracker-shield-pill"
+                    aria-expanded={trackerPopOpen}
+                    onClick={() => setTrackerPopOpen((v) => !v)}
+                  >
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                      <path d="M9 12l2 2 4-4" />
+                    </svg>
+                    <span>
+                      Blocked {body.blockedTrackerCount} tracker
+                      {body.blockedTrackerCount === 1 ? "" : "s"}
+                    </span>
+                  </button>
+                  {trackerPopOpen && (
+                    <div className="tracker-shield-pop" role="dialog" aria-label="Blocked trackers">
+                      <div className="tracker-shield-pop-title">Tracking Shield</div>
+                      <ul className="tracker-shield-domains">
+                        {(body.trackerDomains ?? []).map((dom) => (
+                          <li key={dom}>{dom}</li>
+                        ))}
+                      </ul>
+                      <p className="tracker-shield-note">
+                        Known tracking pixels stay blocked even when you allow images from this sender.
+                      </p>
+                    </div>
+                  )}
+                </span>
+              )}
               {!body.remoteAllowed && body.senderAddr && (
                 <button
                   type="button"
@@ -1713,6 +1883,40 @@ export function ReadingPane({
                   Always load from {body.senderDisplay || body.senderAddr}
                 </button>
               )}
+            </div>
+          )}
+          {body.remoteImages === 0 && (body.blockedTrackerCount ?? 0) > 0 && (
+            <div className="tracker-shield-bar" role="status">
+              <span className="tracker-shield-anchor">
+                <button
+                  type="button"
+                  className="tracker-shield-pill"
+                  aria-expanded={trackerPopOpen}
+                  onClick={() => setTrackerPopOpen((v) => !v)}
+                >
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                    <path d="M9 12l2 2 4-4" />
+                  </svg>
+                  <span>
+                    Blocked {body.blockedTrackerCount} tracker
+                    {body.blockedTrackerCount === 1 ? "" : "s"}
+                  </span>
+                </button>
+                {trackerPopOpen && (
+                  <div className="tracker-shield-pop" role="dialog" aria-label="Blocked trackers">
+                    <div className="tracker-shield-pop-title">Tracking Shield</div>
+                    <ul className="tracker-shield-domains">
+                      {(body.trackerDomains ?? []).map((dom) => (
+                        <li key={dom}>{dom}</li>
+                      ))}
+                    </ul>
+                    <p className="tracker-shield-note">
+                      Known tracking pixels stay blocked even when you allow images from this sender.
+                    </p>
+                  </div>
+                )}
+              </span>
             </div>
           )}
           {findOpen && storeBacked && (
@@ -1956,50 +2160,295 @@ export function ReadingPane({
         </div>
       ) : null}
 
-      {onQuickReply && body && !body.error && (
-        <div className="quick-reply" role="region" aria-label="Quick reply">
-          <textarea
-            rows={2}
-            placeholder="Quick reply… (Ctrl+Enter to send)"
-            value={quickText}
-            onChange={(e) => setQuickText(e.currentTarget.value)}
-            onKeyDown={(e) => {
-              if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && quickText.trim() && !quickSending) {
-                e.preventDefault();
-                setQuickSending(true);
-                void onQuickReply(Number(body.messageId), quickText)
-                  .then(() => setQuickText(""))
-                  .finally(() => setQuickSending(false));
-              }
-            }}
-          />
-          <div className="quick-reply-actions">
-            {onPopOutReply && (
-              <button
-                type="button"
-                className="btn"
+      {onQuickReply && body && !body.error && (() => {
+        const countAddrs = (raw: string | null | undefined): number => {
+          if (!raw || !raw.trim()) return 0;
+          try {
+            const parsed = JSON.parse(raw) as unknown;
+            if (Array.isArray(parsed)) return parsed.length;
+          } catch {
+            // fallback comma-separated
+          }
+          return raw.split(",").map((s) => s.trim()).filter(Boolean).length;
+        };
+        const hasMultipleRecipients = countAddrs(body.toAddrs) + countAddrs(body.ccAddrs) > 1;
+        const replyTarget = body.senderDisplay || body.senderAddr || m.from.name || m.from.addr;
+        const lineCount = quickText.split("\n").length;
+        const rows = quickFocused || quickText ? Math.min(6, Math.max(2, lineCount)) : 1;
+        return (
+          <div className={`quick-reply${quickFocused || quickText ? " is-expanded" : ""}`} role="region" aria-label="Quick reply">
+            <div className="quick-reply-head">
+              <div className="quick-reply-modes" role="tablist" aria-label="Reply mode">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={quickMode === "reply"}
+                  className={`quick-reply-mode${quickMode === "reply" ? " active" : ""}`}
+                  onClick={() => {
+                    setQuickMode("reply");
+                    quickAreaRef.current?.focus();
+                  }}
+                >
+                  <Icon name="reply" size={12} />
+                  <span>Reply</span>
+                </button>
+                {hasMultipleRecipients && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={quickMode === "reply_all"}
+                    className={`quick-reply-mode${quickMode === "reply_all" ? " active" : ""}`}
+                    onClick={() => {
+                      setQuickMode("reply_all");
+                      quickAreaRef.current?.focus();
+                    }}
+                  >
+                    <Icon name="replyAll" size={12} />
+                    <span>Reply All</span>
+                  </button>
+                )}
+              </div>
+              <span className="quick-reply-target" title={replyTarget}>
+                {quickMode === "reply_all" ? "Replying to all" : `Replying to ${replyTarget}`}
+              </span>
+              {onPopOutReply && (
+                <button
+                  type="button"
+                  className="quick-reply-expand"
+                  title="Expand to Composer"
+                  onClick={() => {
+                    onPopOutReply(Number(body.messageId), quickText, quickMode);
+                    setQuickText("");
+                  }}
+                >
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <polyline points="15 3 21 3 21 9" />
+                    <polyline points="9 21 3 21 3 15" />
+                    <line x1="21" y1="3" x2="14" y2="10" />
+                    <line x1="3" y1="21" x2="10" y2="14" />
+                  </svg>
+                  <span>Expand</span>
+                </button>
+              )}
+            </div>
+            <textarea
+              ref={quickAreaRef}
+              rows={rows}
+              placeholder={quickMode === "reply_all" ? "Quick reply all… (Ctrl+Enter to send)" : "Quick reply… (Ctrl+Enter to send)"}
+              value={quickText}
+              onFocus={() => setQuickFocused(true)}
+              onBlur={() => setQuickFocused(false)}
+              onChange={(e) => setQuickText(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.currentTarget.blur();
+                  return;
+                }
+                if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && quickText.trim() && !quickSending) {
+                  e.preventDefault();
+                  setQuickSending(true);
+                  void onQuickReply(Number(body.messageId), quickText, quickMode)
+                    .then(() => {
+                      setQuickText("");
+                      setQuickFocused(false);
+                    })
+                    .finally(() => setQuickSending(false));
+                }
+              }}
+            />
+            {(quickFocused || quickText) && (
+              <div className="quick-reply-foot">
+                <span className="quick-reply-hint">Ctrl+Enter to send · Queued with Undo Send</span>
+                <div className="quick-reply-actions">
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={!quickText.trim() || quickSending}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      if (!quickText.trim() || quickSending) return;
+                      setQuickSending(true);
+                      void onQuickReply(Number(body.messageId), quickText, quickMode)
+                        .then(() => {
+                          setQuickText("");
+                          setQuickFocused(false);
+                        })
+                        .finally(() => setQuickSending(false));
+                    }}
+                  >
+                    {quickSending ? "Sending…" : "Send"}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
+      {cleanupOpen && onCleanupSender && (
+        <div
+          className="sheet-scrim"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !cleanupBusy) setCleanupOpen(false);
+          }}
+        >
+          <div className="sheet cleanup-sheet" role="dialog" aria-modal="true" aria-label="Clean up sender">
+            <div className="sheet-head">
+              <h2>Clean Up Sender</h2>
+              <span
+                className="sheet-close"
+                role="button"
+                tabIndex={0}
                 onClick={() => {
-                  onPopOutReply(Number(body.messageId), quickText);
-                  setQuickText("");
+                  if (!cleanupBusy) setCleanupOpen(false);
                 }}
               >
-                Pop out
-              </button>
-            )}
-            <button
-              type="button"
-              className="btn primary"
-              disabled={!quickText.trim() || quickSending}
-              onClick={() => {
-                if (!quickText.trim() || quickSending) return;
-                setQuickSending(true);
-                void onQuickReply(Number(body.messageId), quickText)
-                  .then(() => setQuickText(""))
-                  .finally(() => setQuickSending(false));
-              }}
-            >
-              {quickSending ? "Sending…" : "Send"}
-            </button>
+                Close
+              </span>
+            </div>
+            <div className="cleanup-body">
+              <div className="cleanup-scope-row">
+                <button
+                  type="button"
+                  className={`btn${!cleanupDomain ? " primary" : ""}`}
+                  onClick={() => {
+                    setCleanupDomain(false);
+                    setCleanupLoading(true);
+                    setCleanupErr("");
+                    void previewSenderCleanup(cleanupAddr, false)
+                      .then(setCleanupPreview)
+                      .catch((e) => setCleanupErr(String(e)))
+                      .finally(() => setCleanupLoading(false));
+                  }}
+                >
+                  Exact: {cleanupAddr}
+                </button>
+                <button
+                  type="button"
+                  className={`btn${cleanupDomain ? " primary" : ""}`}
+                  onClick={() => {
+                    setCleanupDomain(true);
+                    setCleanupLoading(true);
+                    setCleanupErr("");
+                    void previewSenderCleanup(cleanupAddr, true)
+                      .then(setCleanupPreview)
+                      .catch((e) => setCleanupErr(String(e)))
+                      .finally(() => setCleanupLoading(false));
+                  }}
+                >
+                  Domain: @{cleanupAddr.split("@")[1] ?? cleanupAddr}
+                </button>
+              </div>
+              {cleanupLoading ? (
+                <div className="cleanup-note">Scanning mailbox folders…</div>
+              ) : cleanupPreview ? (
+                <>
+                  <div className="cleanup-summary">
+                    Found <strong>{cleanupPreview.count}</strong> message
+                    {cleanupPreview.count === 1 ? "" : "s"} matching <code>{cleanupPreview.pattern}</code>
+                  </div>
+                  {cleanupPreview.folders.length > 0 && (
+                    <div className="cleanup-folders">
+                      {cleanupPreview.folders.map((f) => (
+                        <span key={f.mailboxId} className="task-pill">
+                          {f.mailboxName}: {f.count}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <label className="cleanup-rule-chk">
+                    <input
+                      type="checkbox"
+                      checked={cleanupCreateRule}
+                      onChange={(e) => setCleanupCreateRule(e.currentTarget.checked)}
+                    />
+                    <span>Also create a rule for future mail from {cleanupPreview.pattern}</span>
+                  </label>
+                  <div className="cleanup-actions">
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={cleanupBusy || cleanupPreview.count === 0}
+                      onClick={() => {
+                        setCleanupBusy(true);
+                        setCleanupErr("");
+                        void onCleanupSender({
+                          action: "archive",
+                          messageIds: cleanupPreview.messageIds,
+                          pattern: cleanupPreview.pattern,
+                          matchDomain: cleanupPreview.matchDomain,
+                          createRule: cleanupCreateRule,
+                        })
+                          .then(() => setCleanupOpen(false))
+                          .catch((e) => setCleanupErr(String(e)))
+                          .finally(() => setCleanupBusy(false));
+                      }}
+                    >
+                      Archive All ({cleanupPreview.count})
+                    </button>
+                    {moveTargets && moveTargets.length > 0 && (
+                      <div className="cleanup-move-group">
+                        <select
+                          className="tasks-select"
+                          value={cleanupMoveId}
+                          onChange={(e) => setCleanupMoveId(e.currentTarget.value)}
+                        >
+                          {moveTargets.map((t) => (
+                            <option key={t.id} value={String(t.id)}>
+                              {t.name}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={cleanupBusy || cleanupPreview.count === 0 || !cleanupMoveId}
+                          onClick={() => {
+                            setCleanupBusy(true);
+                            setCleanupErr("");
+                            void onCleanupSender({
+                              action: "move",
+                              messageIds: cleanupPreview.messageIds,
+                              pattern: cleanupPreview.pattern,
+                              matchDomain: cleanupPreview.matchDomain,
+                              destMailboxId: Number(cleanupMoveId),
+                              createRule: cleanupCreateRule,
+                            })
+                              .then(() => setCleanupOpen(false))
+                              .catch((e) => setCleanupErr(String(e)))
+                              .finally(() => setCleanupBusy(false));
+                          }}
+                        >
+                          Move All
+                        </button>
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      className="btn danger"
+                      disabled={cleanupBusy || cleanupPreview.count === 0}
+                      onClick={() => {
+                        setCleanupBusy(true);
+                        setCleanupErr("");
+                        void onCleanupSender({
+                          action: "delete",
+                          messageIds: cleanupPreview.messageIds,
+                          pattern: cleanupPreview.pattern,
+                          matchDomain: cleanupPreview.matchDomain,
+                          createRule: cleanupCreateRule,
+                        })
+                          .then(() => setCleanupOpen(false))
+                          .catch((e) => setCleanupErr(String(e)))
+                          .finally(() => setCleanupBusy(false));
+                      }}
+                    >
+                      Delete All
+                    </button>
+                  </div>
+                </>
+              ) : null}
+              {cleanupErr && <div className="tasks-error">{cleanupErr}</div>}
+            </div>
           </div>
         </div>
       )}

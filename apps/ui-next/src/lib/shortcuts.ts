@@ -134,3 +134,92 @@ export function matchShortcut(
       return null;
   }
 }
+
+export type SingleKeyAction =
+  | "next"
+  | "prev"
+  | "archive"
+  | "delete"
+  | "reply"
+  | "replyAll"
+  | "forward"
+  | "compose"
+  | "toggleFlag"
+  | "toggleRead"
+  | "find";
+
+export const GMAIL_SINGLE_KEY_MAP: Readonly<Record<SingleKeyAction, string>> = {
+  next: "j",
+  prev: "k",
+  archive: "e",
+  delete: "#",
+  reply: "r",
+  replyAll: "a",
+  forward: "f",
+  compose: "c",
+  toggleFlag: "s",
+  toggleRead: "u",
+  find: "/",
+};
+
+export const DEFAULT_SINGLE_KEY_MAP: Readonly<Record<SingleKeyAction, string>> = {
+  next: "j",
+  prev: "k",
+  archive: "",
+  delete: "Delete",
+  reply: "",
+  replyAll: "",
+  forward: "",
+  compose: "",
+  toggleFlag: "",
+  toggleRead: "",
+  find: "",
+};
+
+export const SINGLE_KEY_LABELS: readonly { readonly action: SingleKeyAction; readonly desc: string }[] = [
+  { action: "next", desc: "Next message" },
+  { action: "prev", desc: "Previous message" },
+  { action: "archive", desc: "Archive selected" },
+  { action: "delete", desc: "Delete selected" },
+  { action: "reply", desc: "Reply" },
+  { action: "replyAll", desc: "Reply All" },
+  { action: "forward", desc: "Forward" },
+  { action: "compose", desc: "New message" },
+  { action: "toggleFlag", desc: "Star / Flag" },
+  { action: "toggleRead", desc: "Toggle read / unread" },
+  { action: "find", desc: "Focus search" },
+];
+
+export function resolveSingleKeyMap(
+  preset: "default" | "gmail" | "custom",
+  overrides: Readonly<Record<string, string>>,
+): Record<SingleKeyAction, string> {
+  const base = preset === "gmail" ? GMAIL_SINGLE_KEY_MAP : DEFAULT_SINGLE_KEY_MAP;
+  const out = { ...base };
+  if (preset === "custom") {
+    for (const item of SINGLE_KEY_LABELS) {
+      if (typeof overrides[item.action] === "string") {
+        out[item.action] = overrides[item.action]!;
+      }
+    }
+  }
+  return out;
+}
+
+export function matchSingleKeyShortcut(
+  e: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey">,
+  preset: "default" | "gmail" | "custom",
+  overrides: Readonly<Record<string, string>>,
+): SingleKeyAction | null {
+  if (e.ctrlKey || e.metaKey || e.altKey) return null;
+  if (preset === "default") return null;
+  const map = resolveSingleKeyMap(preset, overrides);
+  for (const item of SINGLE_KEY_LABELS) {
+    const bound = map[item.action]?.trim();
+    if (!bound) continue;
+    if (bound.length === 1 ? e.key === bound || e.key.toLowerCase() === bound.toLowerCase() : e.key === bound) {
+      return item.action;
+    }
+  }
+  return null;
+}

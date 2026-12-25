@@ -14,8 +14,10 @@ use serde_json::{json, Value};
 
 const GCAL_HOST: &str = "www.googleapis.com";
 const PEOPLE_HOST: &str = "people.googleapis.com";
+const GTASKS_HOST: &str = "tasks.googleapis.com";
 const GCAL_BASE: &str = "https://www.googleapis.com/calendar/v3";
 const PEOPLE_BASE: &str = "https://people.googleapis.com/v1";
+const GTASKS_BASE: &str = "https://tasks.googleapis.com/tasks/v1";
 const MAX_PAGES: usize = 12;
 
 fn fetch_google_contact_groups(http: &HttpClient, auth: &str) -> HashMap<String, String> {
@@ -83,6 +85,7 @@ pub struct GoogleSyncResultDto {
     pub calendars_synced: usize,
     pub events_synced: usize,
     pub contacts_synced: usize,
+    pub tasks_synced: usize,
     pub detail: String,
 }
 
@@ -112,6 +115,7 @@ fn build_google_http() -> Result<HttpClient, String> {
     let policy = EgressPolicy::new(EgressMode::Configured)
         .with(GCAL_HOST, HostKind::Service)
         .and_then(|p| p.with(PEOPLE_HOST, HostKind::Service))
+        .and_then(|p| p.with(GTASKS_HOST, HostKind::Service))
         .map_err(|e| e.to_string())?;
     HttpClient::new(policy, Duration::from_secs(30)).map_err(|e| e.to_string())
 }
@@ -1032,23 +1036,349 @@ pub fn sync_google_account_blocking(
         })
         .map_err(|e| e.to_string())??;
 
+    let tasks_synced = sync_google_tasks_with_http(writer, &http, &auth, account_id, now_utc);
     let flushed = flush_google_write_queue_blocking(writer, account_id, now_utc).unwrap_or(0);
+    let mut parts = vec![
+        format!("{calendars_synced} Google calendar(s)"),
+        format!("{events_synced} event(s)"),
+        format!("{contacts_synced} contact(s)"),
+    ];
+    if tasks_synced > 0 {
+        parts.push(format!("{tasks_synced} task(s)"));
+    }
     let detail = if flushed > 0 {
         format!(
-            "Synced {calendars_synced} Google calendar(s), {events_synced} event(s), {contacts_synced} contact(s), and flushed {flushed} queued edit(s)."
+            "Synced {}, and flushed {flushed} queued edit(s).",
+            parts.join(", ")
         )
     } else {
-        format!(
-            "Synced {calendars_synced} Google calendar(s), {events_synced} event(s), and {contacts_synced} contact(s)."
-        )
+        format!("Synced {}.", parts.join(", "))
     };
     Ok(GoogleSyncResultDto {
         account_id,
         calendars_synced,
         events_synced,
         contacts_synced,
+        tasks_synced,
         detail,
     })
+}
+
+pub fn parse_google_task_due(raw: Option<&str>) -> Option<i64> {
+    let s = raw?.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let date_part = s.get(..10)?;
+    let y: i64 = date_part.get(0..4)?.parse().ok()?;
+    let m: i64 = date_part.get(5..7)?.parse().ok()?;
+    let d: i64 = date_part.get(8..10)?.parse().ok()?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let y_adj = y - if m <= 2 { 1 } else { 0 };
+    let era = if y_adj >= 0 { y_adj } else { y_adj - 399 } / 400;
+    let yoe = y_adj - era * 400;
+    let mp = m + if m > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400)
+}
+
+fn sync_google_tasks_with_http(
+    writer: &lm_store::Writer,
+    http: &HttpClient,
+    auth: &str,
+    account_id: i64,
+    now_utc: i64,
+) -> usize {
+    let Ok(lists_resp) = http.get_json(
+        &format!("{GTASKS_BASE}/users/@me/lists?maxResults=100"),
+        &[("Authorization", auth)],
+    ) else {
+        return 0;
+    };
+    if lists_resp.status == 401 || lists_resp.status == 403 || lists_resp.status >= 400 {
+        // Account may not have re-consented for Google Tasks scope yet; keep Cal/Contacts working.
+        return 0;
+    }
+    let Ok(lists_val) = serde_json::from_str::<Value>(&lists_resp.body) else {
+        return 0;
+    };
+    let Some(lists) = lists_val.get("items").and_then(Value::as_array) else {
+        return 0;
+    };
+    let mut total = 0usize;
+    for list in lists {
+        let Some(list_id) = list
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let list_title = list
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("My Tasks")
+            .to_string();
+        let list_url = format!("{GTASKS_BASE}/lists/{list_id}");
+        let list_uuid = format!("gtasklist:{account_id}:{list_id}");
+        let local_list_id: Option<i64> = writer
+            .write_blocking(move |conn| {
+                let existing: Option<i64> = conn
+                    .query_row(
+                        "SELECT id FROM calendars WHERE uuid = ?1 LIMIT 1",
+                        [&list_uuid],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten();
+                let cid = if let Some(id) = existing {
+                    let _ = conn.execute(
+                        "UPDATE calendars SET name = ?1, url = ?2 WHERE id = ?3",
+                        params![list_title, list_url, id],
+                    );
+                    id
+                } else {
+                    conn.execute(
+                        "INSERT INTO calendars (account_id, uuid, name, colour, url, kind, read_only, visible)
+                         VALUES (?1, ?2, ?3, '#4285F4', ?4, 'google_tasks', 0, 0)",
+                        params![account_id, list_uuid, list_title, list_url],
+                    )
+                    .map_err(lm_store::StoreError::Sql)?;
+                    conn.last_insert_rowid()
+                };
+                Ok(Some(cid))
+            })
+            .ok()
+            .flatten();
+        let Some(cal_id) = local_list_id else {
+            continue;
+        };
+
+        let Ok(tasks_resp) = http.get_json(
+            &format!(
+                "{GTASKS_BASE}/lists/{}/tasks?showCompleted=true&showHidden=true&maxResults=100",
+                percent_encode_path(list_id)
+            ),
+            &[("Authorization", auth)],
+        ) else {
+            continue;
+        };
+        if tasks_resp.status >= 400 {
+            continue;
+        }
+        let Ok(tasks_val) = serde_json::from_str::<Value>(&tasks_resp.body) else {
+            continue;
+        };
+        let Some(items) = tasks_val.get("items").and_then(Value::as_array).cloned() else {
+            continue;
+        };
+        let list_id_owned = list_id.to_string();
+        let synced = writer
+            .write_blocking(move |conn| {
+                let mut count = 0usize;
+                for item in items {
+                    let Some(tid) = item.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+                        continue;
+                    };
+                    if item.get("deleted").and_then(Value::as_bool).unwrap_or(false) {
+                        let uid = format!("gtask:{list_id_owned}:{tid}");
+                        let _ = conn.execute("DELETE FROM tasks WHERE uid = ?1", [uid]);
+                        continue;
+                    }
+                    let summary = item
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("(Untitled task)");
+                    let notes = item.get("notes").and_then(Value::as_str).unwrap_or("");
+                    let completed = item
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| s.eq_ignore_ascii_case("completed"));
+                    let status = if completed { "COMPLETED" } else { "NEEDS-ACTION" };
+                    let due_utc = parse_google_task_due(item.get("due").and_then(Value::as_str));
+                    let completed_utc = if completed { Some(now_utc) } else { None };
+                    let uid = format!("gtask:{list_id_owned}:{tid}");
+                    let remote_href = format!("{list_id_owned}/{tid}");
+                    let etag = item.get("etag").and_then(Value::as_str).unwrap_or("");
+                    let _ = conn.execute(
+                        "INSERT INTO tasks
+                           (calendar_id, uid, remote_href, etag, summary, description, status,
+                            priority, due_utc, completed_utc, is_all_day, rrule, created_at, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9, 1, NULL, ?10, ?10)
+                         ON CONFLICT(uid) DO UPDATE SET
+                           calendar_id = excluded.calendar_id,
+                           remote_href = excluded.remote_href,
+                           etag = excluded.etag,
+                           summary = excluded.summary,
+                           description = excluded.description,
+                           status = excluded.status,
+                           due_utc = excluded.due_utc,
+                           completed_utc = COALESCE(excluded.completed_utc, tasks.completed_utc),
+                           updated_at = excluded.updated_at",
+                        params![
+                            cal_id,
+                            uid,
+                            remote_href,
+                            etag,
+                            summary,
+                            notes,
+                            status,
+                            due_utc,
+                            completed_utc,
+                            now_utc,
+                        ],
+                    );
+                    count += 1;
+                }
+                Ok(count)
+            })
+            .unwrap_or(0);
+        total += synced;
+    }
+    total
+}
+
+pub fn push_google_task_blocking(
+    writer: &lm_store::Writer,
+    account_id: i64,
+    task_id: i64,
+    now_utc: i64,
+) -> Result<(), String> {
+    struct TaskPushMeta {
+        cal_url: String,
+        remote_href: Option<String>,
+        summary: String,
+        description: String,
+        status: String,
+        due_utc: Option<i64>,
+    }
+    let meta: Option<TaskPushMeta> = writer
+        .write_blocking(move |conn| {
+            let row = conn
+                .query_row(
+                    "SELECT COALESCE(c.url, ''), t.remote_href, t.summary, t.description, t.status, t.due_utc
+                       FROM tasks t
+                       JOIN calendars c ON c.id = t.calendar_id
+                      WHERE t.id = ?1 AND c.kind = 'google_tasks'",
+                    [task_id],
+                    |r| {
+                        Ok(TaskPushMeta {
+                            cal_url: r.get(0)?,
+                            remote_href: r.get(1)?,
+                            summary: r.get(2)?,
+                            description: r.get(3)?,
+                            status: r.get(4)?,
+                            due_utc: r.get(5)?,
+                        })
+                    },
+                )
+                .optional()
+                .ok()
+                .flatten();
+            Ok(row)
+        })
+        .map_err(|e| e.to_string())?;
+    let Some(TaskPushMeta {
+        cal_url,
+        remote_href,
+        summary,
+        description,
+        status,
+        due_utc,
+    }) = meta
+    else {
+        return Ok(());
+    };
+    let Some(list_id) = cal_url.rsplit('/').next().filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    let (_email, token) = crate::auto_reply::load_google_access_token(writer, account_id, now_utc)?;
+    let http = build_google_http()?;
+    let auth = format!("Bearer {token}");
+    let mut payload = json!({
+        "title": summary,
+        "notes": description,
+        "status": if status == "COMPLETED" { "completed" } else { "needsAction" },
+    });
+    if let Some(d) = due_utc {
+        if let Ok(ts) = jiff::Timestamp::from_second(d) {
+            payload["due"] = json!(ts.strftime("%Y-%m-%dT00:00:00.000Z").to_string());
+        }
+    }
+    let existing_tid = remote_href
+        .as_deref()
+        .and_then(|h| h.rsplit_once('/').map(|(_, tid)| tid.to_string()));
+    let resp = if let Some(tid) = existing_tid {
+        let url = format!(
+            "{GTASKS_BASE}/lists/{}/tasks/{}",
+            percent_encode_path(list_id),
+            percent_encode_path(&tid)
+        );
+        http.patch_json(
+            &url,
+            &[("Authorization", auth.as_str())],
+            &payload.to_string(),
+        )
+    } else {
+        let url = format!("{GTASKS_BASE}/lists/{}/tasks", percent_encode_path(list_id));
+        http.post_json(
+            &url,
+            &[("Authorization", auth.as_str())],
+            &payload.to_string(),
+        )
+    }
+    .map_err(|e| e.to_string())?;
+    check_google_write_status(resp.status, &resp.body)?;
+    if let Ok(val) = serde_json::from_str::<Value>(&resp.body) {
+        if let Some(new_tid) = val.get("id").and_then(Value::as_str) {
+            let new_href = format!("{list_id}/{new_tid}");
+            let new_etag = val
+                .get("etag")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let _ = writer.write_blocking(move |conn| {
+                let _ = conn.execute(
+                    "UPDATE tasks SET remote_href = ?1, etag = ?2 WHERE id = ?3",
+                    params![new_href, new_etag, task_id],
+                );
+                Ok(())
+            });
+        }
+    }
+    Ok(())
+}
+
+pub fn delete_google_task_blocking(
+    writer: &lm_store::Writer,
+    account_id: i64,
+    remote_href: &str,
+    now_utc: i64,
+) -> Result<(), String> {
+    let Some((list_id, tid)) = remote_href.rsplit_once('/') else {
+        return Ok(());
+    };
+    let (_email, token) = crate::auto_reply::load_google_access_token(writer, account_id, now_utc)?;
+    let http = build_google_http()?;
+    let auth = format!("Bearer {token}");
+    let url = format!(
+        "{GTASKS_BASE}/lists/{}/tasks/{}",
+        percent_encode_path(list_id),
+        percent_encode_path(tid)
+    );
+    let resp = http
+        .delete_json(&url, &[("Authorization", auth.as_str())])
+        .map_err(|e| e.to_string())?;
+    check_google_write_status(resp.status, &resp.body)
 }
 
 fn check_google_write_status(status: u16, body: &str) -> Result<(), String> {
@@ -1741,5 +2071,15 @@ mod tests {
             extract_google_photo_url(&p).as_deref(),
             Some("https://lh3.googleusercontent.com/a/real-avatar=s200")
         );
+    }
+
+    #[test]
+    fn parse_google_task_due_parses_rfc3339() {
+        assert_eq!(
+            parse_google_task_due(Some("1970-01-02T00:00:00.000Z")),
+            Some(86_400)
+        );
+        assert!(parse_google_task_due(Some("2026-12-25T00:00:00.000Z")).unwrap() > 1_700_000_000);
+        assert_eq!(parse_google_task_due(None), None);
     }
 }

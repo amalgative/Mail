@@ -1319,3 +1319,74 @@ export function setInboxCategoriesPref(on: boolean): void {
     // ignore
   }
 }
+
+const CAL_SHOW_TASKS_KEY = "lm-mail:cal-show-tasks:v1";
+
+export function getShowCalendarTasksPref(): boolean {
+  try {
+    const raw = localStorage.getItem(CAL_SHOW_TASKS_KEY);
+    return raw === null ? true : raw === "1";
+  } catch {
+    return true;
+  }
+}
+
+export function setShowCalendarTasksPref(on: boolean): void {
+  try {
+    localStorage.setItem(CAL_SHOW_TASKS_KEY, on ? "1" : "0");
+  } catch {
+    // ignore
+  }
+}
+
+const WORK_OFFLINE_KEY = "lm-mail:work-offline:v1";
+
+export function getWorkOfflinePref(): boolean {
+  try {
+    return localStorage.getItem(WORK_OFFLINE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function setWorkOfflinePref(on: boolean): void {
+  try {
+    localStorage.setItem(WORK_OFFLINE_KEY, on ? "1" : "0");
+    window.dispatchEvent(new Event("lm-offline-changed"));
+  } catch {
+    // ignore
+  }
+}
+
+export type ShortcutPreset = "default" | "gmail" | "custom";
+
+export interface ShortcutPrefs {
+  readonly preset: ShortcutPreset;
+  readonly overrides: Record<string, string>;
+}
+
+const SHORTCUTS_KEY = "lm-mail:shortcuts:v1";
+
+export function getShortcutPrefs(): ShortcutPrefs {
+  try {
+    const raw = localStorage.getItem(SHORTCUTS_KEY);
+    if (!raw) return { preset: "default", overrides: {} };
+    const parsed = JSON.parse(raw) as Partial<ShortcutPrefs>;
+    const preset: ShortcutPreset =
+      parsed.preset === "gmail" || parsed.preset === "custom" ? parsed.preset : "default";
+    const overrides =
+      parsed.overrides && typeof parsed.overrides === "object" ? parsed.overrides : {};
+    return { preset, overrides };
+  } catch {
+    return { preset: "default", overrides: {} };
+  }
+}
+
+export function setShortcutPrefs(next: ShortcutPrefs): void {
+  try {
+    localStorage.setItem(SHORTCUTS_KEY, JSON.stringify(next));
+    window.dispatchEvent(new Event("lm-shortcuts-changed"));
+  } catch {
+    // ignore
+  }
+}

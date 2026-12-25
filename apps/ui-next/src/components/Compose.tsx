@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Icon } from "./Icon";
 import { WindowControls, type WinAction } from "./WindowControls";
 import { buttonLayout, callHost, modifierDefault, windowCommand } from "../lib/host";
@@ -668,6 +668,9 @@ export function Compose() {
   const [customSendAt, setCustomSendAt] = useState(() => defaultLocalDatetime(3600 * 1000));
   const [emojiTab, setEmojiTab] = useState("smileys");
   const [emojiQuery, setEmojiQuery] = useState("");
+  const [slashQuery, setSlashQuery] = useState<string | null>(null);
+  const [slashIdx, setSlashIdx] = useState(0);
+  const mdAreaRef = useRef<HTMLTextAreaElement | null>(null);
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkUrl, setLinkUrl] = useState("");
   const [aiEnabled] = useState<boolean>(() => getAiEnabledPref());
@@ -698,6 +701,111 @@ export function Compose() {
     setSafetyWarnings([]);
     setDirtyTick((n) => n + 1);
   }, []);
+
+  const slashItems = useMemo(() => {
+    if (slashQuery === null) return [] as { id: string; label: string; hint: string; text: string }[];
+    const q = slashQuery.toLowerCase();
+    const now = new Date();
+    const builtins = [
+      {
+        id: "builtin-date",
+        label: "/date",
+        hint: "Insert today's date",
+        text: now.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" }),
+      },
+      {
+        id: "builtin-today",
+        label: "/today",
+        hint: "Insert ISO date (YYYY-MM-DD)",
+        text: `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`,
+      },
+      {
+        id: "builtin-time",
+        label: "/time",
+        hint: "Insert current time",
+        text: now.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }),
+      },
+    ];
+    const tplItems = getEmailTemplatesPref().map((tpl) => ({
+      id: `tpl-${tpl.id}`,
+      label: `/${tpl.name.toLowerCase().replace(/\s+/g, "-")}`,
+      hint: tpl.name,
+      text: tpl.body,
+    }));
+    const all = [...builtins, ...tplItems];
+    return q ? all.filter((it) => it.label.includes(q) || it.hint.toLowerCase().includes(q)) : all;
+  }, [slashQuery]);
+
+  const detectSlash = useCallback(() => {
+    if (markdownMode) {
+      const el = mdAreaRef.current;
+      if (!el) return setSlashQuery(null);
+      const before = el.value.slice(0, el.selectionStart ?? el.value.length);
+      const m = /(?:^|\s)\/([a-z0-9_-]{0,24})$/i.exec(before);
+      if (m) {
+        setSlashQuery(m[1] ?? "");
+        setSlashIdx(0);
+      } else {
+        setSlashQuery(null);
+      }
+      return;
+    }
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || !bodyRef.current?.contains(sel.anchorNode)) {
+      setSlashQuery(null);
+      return;
+    }
+    const node = sel.anchorNode;
+    if (!node || node.nodeType !== Node.TEXT_NODE) {
+      setSlashQuery(null);
+      return;
+    }
+    const before = (node.textContent ?? "").slice(0, sel.anchorOffset);
+    const m = /(?:^|\s)\/([a-z0-9_-]{0,24})$/i.exec(before);
+    if (m) {
+      setSlashQuery(m[1] ?? "");
+      setSlashIdx(0);
+    } else {
+      setSlashQuery(null);
+    }
+  }, [markdownMode]);
+
+  const applySlashItem = useCallback(
+    (item: { text: string }) => {
+      const tokenLen = (slashQuery ?? "").length + 1;
+      setSlashQuery(null);
+      if (markdownMode) {
+        const el = mdAreaRef.current;
+        if (!el) return;
+        const pos = el.selectionStart ?? el.value.length;
+        const start = Math.max(0, pos - tokenLen);
+        const next = el.value.slice(0, start) + item.text + el.value.slice(pos);
+        setMdText(next);
+        markDirty();
+        requestAnimationFrame(() => {
+          el.focus();
+          const nextPos = start + item.text.length;
+          el.setSelectionRange(nextPos, nextPos);
+        });
+        return;
+      }
+      const sel = window.getSelection();
+      if (!sel || sel.rangeCount === 0) return;
+      const node = sel.anchorNode;
+      if (node && node.nodeType === Node.TEXT_NODE) {
+        const pos = sel.anchorOffset;
+        const start = Math.max(0, pos - tokenLen);
+        const range = document.createRange();
+        range.setStart(node, start);
+        range.setEnd(node, pos);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        document.execCommand("insertText", false, item.text);
+        markDirty();
+      }
+    },
+    [slashQuery, markdownMode, markDirty],
+  );
 
   const account =
     accounts.find((a) => String(a.id) === selectedAccountId) ?? accounts[0];
@@ -3020,14 +3128,33 @@ export function Compose() {
         ) : (
           <textarea
             id="compose-body"
+            ref={mdAreaRef}
             className="compose-md-input"
             aria-label="Markdown message body"
-            placeholder="Write in Markdown… (**bold**, *italic*, `code`, [link](https://…))"
+            placeholder="Write in Markdown… (type / for snippets, **bold**, *italic*, `code`)"
             spellCheck={spellcheckOn}
             value={mdText}
             onChange={(e) => {
               setMdText(e.currentTarget.value);
               markDirty();
+              requestAnimationFrame(detectSlash);
+            }}
+            onKeyDown={(e) => {
+              if (slashQuery !== null && slashItems.length > 0) {
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setSlashIdx((i) => (i + 1) % slashItems.length);
+                } else if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setSlashIdx((i) => (i - 1 + slashItems.length) % slashItems.length);
+                } else if (e.key === "Enter" || e.key === "Tab") {
+                  e.preventDefault();
+                  applySlashItem(slashItems[slashIdx] ?? slashItems[0]!);
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  setSlashQuery(null);
+                }
+              }
             }}
           />
         )
@@ -3039,7 +3166,27 @@ export function Compose() {
              ...(composeDefaults.fontFamily ? { fontFamily: composeDefaults.fontFamily } : {}),
              fontSize: `${String(composeDefaults.fontSizePx)}px`,
            }}
-           onInput={markDirty}
+           onInput={() => {
+             markDirty();
+             detectSlash();
+           }}
+           onKeyDown={(e) => {
+             if (slashQuery !== null && slashItems.length > 0) {
+               if (e.key === "ArrowDown") {
+                 e.preventDefault();
+                 setSlashIdx((i) => (i + 1) % slashItems.length);
+               } else if (e.key === "ArrowUp") {
+                 e.preventDefault();
+                 setSlashIdx((i) => (i - 1 + slashItems.length) % slashItems.length);
+               } else if (e.key === "Enter" || e.key === "Tab") {
+                 e.preventDefault();
+                 applySlashItem(slashItems[slashIdx] ?? slashItems[0]!);
+               } else if (e.key === "Escape") {
+                 e.preventDefault();
+                 setSlashQuery(null);
+               }
+             }
+           }}
            onPaste={(e) => {
              const items = e.clipboardData?.items;
              const imageFiles: File[] = [];
@@ -3099,6 +3246,27 @@ export function Compose() {
                 ×
               </button>
             </span>
+          ))}
+        </div>
+      )}
+
+      {slashQuery !== null && slashItems.length > 0 && (
+        <div className="compose-slash-pop" role="listbox" aria-label="Insert snippet">
+          {slashItems.map((it, i) => (
+            <button
+              key={it.id}
+              type="button"
+              role="option"
+              aria-selected={i === slashIdx}
+              className={`compose-slash-item${i === slashIdx ? " active" : ""}`}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                applySlashItem(it);
+              }}
+            >
+              <strong>{it.label}</strong>
+              <span>{it.hint}</span>
+            </button>
           ))}
         </div>
       )}

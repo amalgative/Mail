@@ -8,6 +8,19 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
 #[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
 #[serde(rename_all = "camelCase")]
+pub struct TaskListDto {
+    pub id: i64,
+    pub name: String,
+    pub colour: String,
+    pub kind: String,
+    pub account_id: Option<i64>,
+    pub account_label: String,
+    pub read_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
+#[serde(rename_all = "camelCase")]
 pub struct TaskDto {
     pub id: i64,
     pub calendar_id: Option<i64>,
@@ -202,12 +215,192 @@ pub fn load_task(conn: &Connection, id: i64) -> Result<Option<TaskDto>, String> 
     .map_err(|e| e.to_string())
 }
 
+pub fn list_task_lists(conn: &Connection) -> Result<Vec<TaskListDto>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT c.id, c.name, c.colour, c.kind, c.account_id, c.read_only,
+                    a.email, ds.username, ds.name, c.url
+               FROM calendars c
+               LEFT JOIN accounts a ON a.id = c.account_id
+               LEFT JOIN dav_sources ds ON ds.id = c.source_id
+              WHERE c.kind IN ('local_tasks', 'google_tasks', 'ms_todo', 'caldav')
+              ORDER BY CASE c.kind
+                         WHEN 'local_tasks' THEN 0
+                         WHEN 'google_tasks' THEN 1
+                         WHEN 'ms_todo' THEN 2
+                         ELSE 3
+                       END, c.name ASC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| {
+            let kind: String = r.get(3)?;
+            let acct_email: Option<String> = r.get(6)?;
+            let dav_user: Option<String> = r.get(7)?;
+            let dav_name: Option<String> = r.get(8)?;
+            let url: Option<String> = r.get(9)?;
+            let account_label = if kind == "local_tasks" {
+                "On My Computer".to_string()
+            } else {
+                crate::calendar::resolve_account_label(
+                    &kind,
+                    acct_email.as_deref(),
+                    dav_user.as_deref(),
+                    dav_name.as_deref(),
+                    url.as_deref(),
+                )
+            };
+            Ok(TaskListDto {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                colour: r.get(2)?,
+                kind,
+                account_id: r.get(4)?,
+                account_label,
+                read_only: r.get::<_, i64>(5)? != 0,
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    Ok(rows)
+}
+
+pub fn create_task_list(
+    conn: &Connection,
+    name: &str,
+    colour: &str,
+) -> Result<TaskListDto, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("list name cannot be empty".into());
+    }
+    let col = {
+        let c = colour.trim();
+        if c.is_empty() {
+            "#3B82F6"
+        } else {
+            c
+        }
+    };
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let uuid = format!(
+        "tasklist-{}",
+        lm_blob::hash(format!("{trimmed}:{nanos}").as_bytes())
+            .get(..16)
+            .unwrap_or("list")
+    );
+    conn.execute(
+        "INSERT INTO calendars (uuid, name, colour, kind, read_only, visible)
+         VALUES (?1, ?2, ?3, 'local_tasks', 0, 0)",
+        params![uuid, trimmed, col],
+    )
+    .map_err(|e| e.to_string())?;
+    let id = conn.last_insert_rowid();
+    Ok(TaskListDto {
+        id,
+        name: trimmed.to_string(),
+        colour: col.to_string(),
+        kind: "local_tasks".to_string(),
+        account_id: None,
+        account_label: "On My Computer".to_string(),
+        read_only: false,
+    })
+}
+
+pub fn delete_task_list(conn: &Connection, list_id: i64) -> Result<(), String> {
+    let n = conn
+        .execute(
+            "DELETE FROM calendars WHERE id = ?1 AND kind = 'local_tasks'",
+            [list_id],
+        )
+        .map_err(|e| e.to_string())?;
+    if n == 0 {
+        return Err("only local task lists can be deleted".into());
+    }
+    Ok(())
+}
+
+pub fn clear_completed_tasks(conn: &Connection, calendar_id: Option<i64>) -> Result<usize, String> {
+    let n = if let Some(cid) = calendar_id {
+        conn.execute(
+            "DELETE FROM tasks WHERE status = 'COMPLETED' AND calendar_id = ?1",
+            [cid],
+        )
+    } else {
+        conn.execute("DELETE FROM tasks WHERE status = 'COMPLETED'", [])
+    }
+    .map_err(|e| e.to_string())?;
+    Ok(n)
+}
+
+fn next_recurring_due(due_utc: i64, rrule: &str) -> Option<i64> {
+    let upper = rrule.to_ascii_uppercase();
+    if upper.contains("FREQ=DAILY") {
+        Some(due_utc + 86_400)
+    } else if upper.contains("FREQ=WEEKLY") {
+        Some(due_utc + 7 * 86_400)
+    } else if upper.contains("FREQ=MONTHLY") {
+        Some(due_utc + 30 * 86_400)
+    } else if upper.contains("FREQ=YEARLY") {
+        Some(due_utc + 365 * 86_400)
+    } else {
+        None
+    }
+}
+
 pub fn toggle_task_complete(
     conn: &Connection,
     id: i64,
     completed: bool,
     now_utc: i64,
 ) -> Result<TaskDto, String> {
+    if completed {
+        if let Some(existing) = load_task(conn, id)? {
+            if let (Some(due), Some(rule)) = (
+                existing.due_utc,
+                existing.rrule.as_deref().filter(|s| !s.trim().is_empty()),
+            ) {
+                if let Some(next_due) = next_recurring_due(due, rule) {
+                    let nanos = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0);
+                    let hist_uid = format!(
+                        "task-done-{}@amalgative.local",
+                        lm_blob::hash(format!("{}:{nanos}", existing.uid).as_bytes())
+                            .get(..16)
+                            .unwrap_or("done")
+                    );
+                    let _ = conn.execute(
+                        "INSERT INTO tasks
+                           (calendar_id, uid, summary, description, status, priority, due_utc,
+                            completed_utc, is_all_day, rrule, created_at, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, 'COMPLETED', ?5, ?6, ?7, ?8, NULL, ?7, ?7)",
+                        params![
+                            existing.calendar_id,
+                            hist_uid,
+                            existing.summary,
+                            existing.description,
+                            existing.priority,
+                            due,
+                            now_utc,
+                            i64::from(existing.is_all_day),
+                        ],
+                    );
+                    conn.execute(
+                        "UPDATE tasks SET due_utc = ?1, status = 'NEEDS-ACTION', completed_utc = NULL, updated_at = ?2 WHERE id = ?3",
+                        params![next_due, now_utc, id],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    return load_task(conn, id)?.ok_or_else(|| "task not found".into());
+                }
+            }
+        }
+    }
     let status = if completed {
         "COMPLETED"
     } else {
@@ -393,5 +586,73 @@ mod tests {
 
         delete_task(conn, created.id).unwrap();
         assert!(list_tasks(conn, true).unwrap().is_empty());
+    }
+
+    #[test]
+    fn task_lists_crud_and_clear_completed_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = lm_store::Store::open(dir.path().join("store.db")).unwrap();
+        let conn = store.conn();
+        let list = create_task_list(conn, "Errands", "#10B981").unwrap();
+        assert_eq!(list.name, "Errands");
+        assert_eq!(list.kind, "local_tasks");
+        assert_eq!(list.account_label, "On My Computer");
+
+        let lists = list_task_lists(conn).unwrap();
+        assert!(lists.iter().any(|l| l.id == list.id));
+
+        let t = save_task(
+            conn,
+            &TaskInput {
+                id: None,
+                calendar_id: Some(list.id),
+                summary: "Buy milk".into(),
+                description: String::new(),
+                status: None,
+                priority: 5,
+                due_utc: None,
+                is_all_day: false,
+                rrule: None,
+            },
+            1000,
+        )
+        .unwrap();
+        toggle_task_complete(conn, t.id, true, 1100).unwrap();
+        assert_eq!(clear_completed_tasks(conn, Some(list.id)).unwrap(), 1);
+
+        delete_task_list(conn, list.id).unwrap();
+        assert!(!list_task_lists(conn)
+            .unwrap()
+            .iter()
+            .any(|l| l.id == list.id));
+    }
+
+    #[test]
+    fn completing_recurring_task_advances_due_date() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = lm_store::Store::open(dir.path().join("store.db")).unwrap();
+        let conn = store.conn();
+        let t = save_task(
+            conn,
+            &TaskInput {
+                id: None,
+                calendar_id: None,
+                summary: "Weekly standup prep".into(),
+                description: String::new(),
+                status: None,
+                priority: 1,
+                due_utc: Some(1_800_000_000),
+                is_all_day: true,
+                rrule: Some("FREQ=WEEKLY".into()),
+            },
+            1_799_999_000,
+        )
+        .unwrap();
+        let next = toggle_task_complete(conn, t.id, true, 1_800_000_500).unwrap();
+        assert_eq!(next.status, "NEEDS-ACTION");
+        assert_eq!(next.due_utc, Some(1_800_000_000 + 7 * 86_400));
+        let all = list_tasks(conn, true).unwrap();
+        assert_eq!(all.len(), 2);
+        assert!(all.iter().any(|x| x.status == "COMPLETED"));
     }
 }

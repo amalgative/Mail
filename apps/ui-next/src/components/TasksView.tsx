@@ -1,32 +1,52 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  clearCompletedTasks,
+  createTaskList,
   deleteTask,
+  deleteTaskList,
+  listTaskLists,
   listTasks,
   saveTask,
-  syncAllDavSources,
+  syncAllTaskSources,
   toggleTaskComplete,
   type TaskDto,
+  type TaskListDto,
 } from "../lib/store";
+import {
+  computeSnoozeDue,
+  getChecklistProgress,
+  parseTaskDescription,
+  serializeTaskDescription,
+  snoozePresetLabel,
+  type SnoozePreset,
+  type TaskChecklistItem,
+} from "../lib/taskChecklists";
+import { Icon } from "./Icon";
 
-type TaskFilter = "active" | "today" | "scheduled" | "completed" | "all";
+type SmartFilter = "today" | "scheduled" | "overdue" | "high" | "active" | "completed";
+type TasksScope =
+  | { readonly kind: "smart"; readonly filter: SmartFilter }
+  | { readonly kind: "list"; readonly listId: number };
+type TaskSort = "due" | "priority" | "title" | "updated";
 
 interface TasksViewProps {
+  readonly query?: string;
+  readonly newTaskTick?: number;
+  readonly onConsumedNewTask?: () => void;
+  readonly showRail?: boolean;
+  readonly refreshTick?: number;
   readonly onCountChange?: (activeCount: number) => void;
-  readonly onClose?: () => void;
   readonly onOpenMessage?: (messageId: number) => void;
 }
 
-const MSG_LINK_RE = /\[msg:(\d+)\]/;
+const LIST_COLOURS = ["#3B82F6", "#10B981", "#F59E0B", "#EF4444", "#8B5CF6", "#EC4899"] as const;
 
 function extractLinkedMessageId(desc: string): number | null {
-  const m = MSG_LINK_RE.exec(desc);
-  if (!m) return null;
-  const n = Number(m[1]);
-  return Number.isFinite(n) && n > 0 ? n : null;
+  return parseTaskDescription(desc).linkedMessageId;
 }
 
 function cleanTaskDescription(desc: string): string {
-  return desc.replace(/\n?\[msg:\d+\]/g, "").trim();
+  return parseTaskDescription(desc).notes;
 }
 
 function priorityLabel(p: number): string {
@@ -36,16 +56,97 @@ function priorityLabel(p: number): string {
   return "";
 }
 
+function repeatLabel(rrule: string | null): string {
+  if (!rrule) return "";
+  const u = rrule.toUpperCase();
+  if (u.includes("DAILY")) return "Daily";
+  if (u.includes("WEEKLY")) return "Weekly";
+  if (u.includes("MONTHLY")) return "Monthly";
+  if (u.includes("YEARLY")) return "Yearly";
+  return "Repeats";
+}
+
+function localTodayIso(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+    d.getDate(),
+  ).padStart(2, "0")}`;
+}
+
+function addDaysIso(days: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+    d.getDate(),
+  ).padStart(2, "0")}`;
+}
+
+function dueEpochToInputs(epochSecs: number | null, isAllDay: boolean): { date: string; time: string } {
+  if (!epochSecs) return { date: "", time: "" };
+  const d = new Date(epochSecs * 1000);
+  if (isAllDay) {
+    return { date: d.toISOString().slice(0, 10), time: "" };
+  }
+  const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+    d.getDate(),
+  ).padStart(2, "0")}`;
+  const time = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return { date, time };
+}
+
+function inputsToDue(date: string, time: string): { dueUtc: number | null; isAllDay: boolean } {
+  if (!date.trim()) return { dueUtc: null, isAllDay: false };
+  if (!time.trim()) {
+    return {
+      dueUtc: Math.floor(new Date(`${date}T00:00:00Z`).getTime() / 1000),
+      isAllDay: true,
+    };
+  }
+  const dt = new Date(`${date}T${time}:00`);
+  if (!Number.isFinite(dt.getTime())) {
+    return {
+      dueUtc: Math.floor(new Date(`${date}T00:00:00Z`).getTime() / 1000),
+      isAllDay: true,
+    };
+  }
+  return { dueUtc: Math.floor(dt.getTime() / 1000), isAllDay: false };
+}
+
+function isTaskOverdue(t: TaskDto, todayIso: string, nowSec: number): boolean {
+  if (t.status === "COMPLETED" || t.status === "CANCELLED" || t.dueUtc === null) return false;
+  if (t.isAllDay) {
+    return new Date(t.dueUtc * 1000).toISOString().slice(0, 10) < todayIso;
+  }
+  return t.dueUtc < nowSec;
+}
+
 function formatDue(
   epochSecs: number | null,
   isAllDay: boolean,
+  todayIso: string,
+  nowSec: number,
 ): { text: string; overdue: boolean } | null {
   if (!epochSecs) return null;
   const due = new Date(epochSecs * 1000);
-  const now = new Date();
-  const overdue = isAllDay
-    ? due.toISOString().slice(0, 10) < now.toISOString().slice(0, 10)
-    : due.getTime() < now.getTime();
+  const dueDay = isAllDay
+    ? due.toISOString().slice(0, 10)
+    : `${due.getFullYear()}-${String(due.getMonth() + 1).padStart(2, "0")}-${String(
+        due.getDate(),
+      ).padStart(2, "0")}`;
+  const overdue = isAllDay ? dueDay < todayIso : epochSecs < nowSec;
+  const tmrIso = addDaysIso(1);
+  if (dueDay === todayIso) {
+    const text = isAllDay
+      ? "Today"
+      : `Today, ${due.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`;
+    return { text, overdue };
+  }
+  if (dueDay === tmrIso) {
+    const text = isAllDay
+      ? "Tomorrow"
+      : `Tomorrow, ${due.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`;
+    return { text, overdue };
+  }
   const text = isAllDay
     ? due.toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" })
     : due.toLocaleString(undefined, {
@@ -57,24 +158,56 @@ function formatDue(
   return { text, overdue };
 }
 
-export function TasksView({ onCountChange, onClose, onOpenMessage }: TasksViewProps) {
+export function TasksView({
+  query = "",
+  newTaskTick = 0,
+  onConsumedNewTask,
+  showRail = true,
+  refreshTick = 0,
+  onCountChange,
+  onOpenMessage,
+}: TasksViewProps) {
   const [tasks, setTasks] = useState<TaskDto[]>([]);
-  const [filter, setFilter] = useState<TaskFilter>("active");
-  const [summary, setSummary] = useState("");
-  const [description, setDescription] = useState("");
-  const [dueDate, setDueDate] = useState("");
-  const [priority, setPriority] = useState<number>(0);
-  const [editingId, setEditingId] = useState<number | null>(null);
-  const [editingMsgLink, setEditingMsgLink] = useState<number | null>(null);
-  const [error, setError] = useState<string>("");
-  const [status, setStatus] = useState<string>("");
-  const [busy, setBusy] = useState(false);
+  const [lists, setLists] = useState<TaskListDto[]>([]);
+  const [scope, setScope] = useState<TasksScope>({ kind: "smart", filter: "active" });
+  const [sortBy, setSortBy] = useState<TaskSort>("due");
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [error, setError] = useState("");
+  const [status, setStatus] = useState("");
   const [syncing, setSyncing] = useState(false);
+
+  // Quick-add state
+  const quickInputRef = useRef<HTMLInputElement | null>(null);
+  const [newTitle, setNewTitle] = useState("");
+  const [newDate, setNewDate] = useState("");
+  const [newTime, setNewTime] = useState("");
+  const [newPriority, setNewPriority] = useState(0);
+  const [newRepeat, setNewRepeat] = useState("");
+  const [newListId, setNewListId] = useState<string>("");
+  const [adding, setAdding] = useState(false);
+
+  // New list inline form
+  const [addingList, setAddingList] = useState(false);
+  const [newListName, setNewListName] = useState("");
+  const [newListColour, setNewListColour] = useState<string>(LIST_COLOURS[0]);
+
+  // Inspector edit state
+  const [editTitle, setEditTitle] = useState("");
+  const [editDesc, setEditDesc] = useState("");
+  const [editChecklist, setEditChecklist] = useState<TaskChecklistItem[]>([]);
+  const [newSubtaskText, setNewSubtaskText] = useState("");
+  const [editDate, setEditDate] = useState("");
+  const [editTime, setEditTime] = useState("");
+  const [editPriority, setEditPriority] = useState(0);
+  const [editRepeat, setEditRepeat] = useState("");
+  const [editListId, setEditListId] = useState<string>("");
+  const [saving, setSaving] = useState(false);
 
   const reload = useCallback(async () => {
     try {
-      const rows = await listTasks(true);
+      const [rows, listRows] = await Promise.all([listTasks(true), listTaskLists()]);
       setTasks(rows);
+      setLists(listRows);
       onCountChange?.(
         rows.filter((t) => t.status !== "COMPLETED" && t.status !== "CANCELLED").length,
       );
@@ -85,91 +218,265 @@ export function TasksView({ onCountChange, onClose, onOpenMessage }: TasksViewPr
 
   useEffect(() => {
     void reload();
-  }, [reload]);
+  }, [reload, refreshTick]);
 
-  const handleSync = async () => {
-    setSyncing(true);
-    setError("");
-    setStatus("Syncing CalDAV tasks…");
-    try {
-      const r = await syncAllDavSources("caldav");
-      await reload();
-      if (r.errors.length > 0) {
-        setError(r.errors.join(" · "));
-      }
-      setStatus(
-        r.synced > 0
-          ? `Synced ${r.synced} CalDAV source${r.synced === 1 ? "" : "s"}.`
-          : "No enabled CalDAV sources.",
-      );
-    } catch (e) {
-      setError(String(e));
-      setStatus("");
-    } finally {
-      setSyncing(false);
+  // Focus quick-add when top-bar + button is clicked
+  const lastTickRef = useRef(0);
+  useEffect(() => {
+    if (newTaskTick > 0 && newTaskTick !== lastTickRef.current) {
+      lastTickRef.current = newTaskTick;
+      quickInputRef.current?.focus();
+      onConsumedNewTask?.();
     }
-  };
+  }, [newTaskTick, onConsumedNewTask]);
 
-  const filtered = useMemo(() => {
-    const todayIso = new Date().toISOString().slice(0, 10);
-    return tasks.filter((t) => {
+  // Default quick-add list when switching into a custom/synced list
+  useEffect(() => {
+    if (scope.kind === "list") {
+      setNewListId(String(scope.listId));
+    }
+  }, [scope]);
+
+  const selectedTask = useMemo(
+    () => tasks.find((t) => t.id === selectedId) ?? null,
+    [tasks, selectedId],
+  );
+
+  // Sync inspector fields when selected task changes
+  useEffect(() => {
+    if (!selectedTask) return;
+    const parsedDesc = parseTaskDescription(selectedTask.description);
+    setEditTitle(selectedTask.summary);
+    setEditDesc(parsedDesc.notes);
+    setEditChecklist(parsedDesc.items);
+    setNewSubtaskText("");
+    const parsed = dueEpochToInputs(selectedTask.dueUtc, selectedTask.isAllDay);
+    setEditDate(parsed.date);
+    setEditTime(parsed.time);
+    setEditPriority(selectedTask.priority);
+    setEditRepeat(selectedTask.rrule ?? "");
+    setEditListId(selectedTask.calendarId !== null ? String(selectedTask.calendarId) : "");
+  }, [selectedTask]);
+
+  const todayIso = localTodayIso();
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  const counts = useMemo(() => {
+    let today = 0;
+    let scheduled = 0;
+    let overdue = 0;
+    let high = 0;
+    let active = 0;
+    let completed = 0;
+    for (const t of tasks) {
       const done = t.status === "COMPLETED" || t.status === "CANCELLED";
-      if (filter === "active") return !done;
-      if (filter === "completed") return done;
-      if (filter === "scheduled") return !done && t.dueUtc !== null;
-      if (filter === "today") {
-        if (done || t.dueUtc === null) return false;
-        const dIso = new Date(t.dueUtc * 1000).toISOString().slice(0, 10);
-        return dIso <= todayIso;
+      if (done) {
+        completed += 1;
+        continue;
+      }
+      active += 1;
+      if (t.priority >= 1 && t.priority <= 4) high += 1;
+      if (t.dueUtc !== null) {
+        scheduled += 1;
+        const dIso = t.isAllDay
+          ? new Date(t.dueUtc * 1000).toISOString().slice(0, 10)
+          : dueEpochToInputs(t.dueUtc, false).date;
+        if (dIso <= todayIso) today += 1;
+        if (isTaskOverdue(t, todayIso, nowSec)) overdue += 1;
+      }
+    }
+    return { today, scheduled, overdue, high, active, completed };
+  }, [tasks, todayIso, nowSec]);
+
+  const listById = useMemo(() => {
+    const map = new Map<number, TaskListDto>();
+    for (const l of lists) map.set(l.id, l);
+    return map;
+  }, [lists]);
+
+  const listsByAccount = useMemo(() => {
+    const groups = new Map<string, TaskListDto[]>();
+    for (const l of lists) {
+      const arr = groups.get(l.accountLabel) ?? [];
+      arr.push(l);
+      groups.set(l.accountLabel, arr);
+    }
+    return [...groups.entries()];
+  }, [lists]);
+
+  const listActiveCounts = useMemo(() => {
+    const map = new Map<number, number>();
+    for (const t of tasks) {
+      if (t.status === "COMPLETED" || t.status === "CANCELLED" || t.calendarId === null) continue;
+      map.set(t.calendarId, (map.get(t.calendarId) ?? 0) + 1);
+    }
+    return map;
+  }, [tasks]);
+
+  const visibleTasks = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const list = tasks.filter((t) => {
+      const done = t.status === "COMPLETED" || t.status === "CANCELLED";
+      if (scope.kind === "smart") {
+        if (scope.filter === "active" && done) return false;
+        if (scope.filter === "completed" && !done) return false;
+        if (scope.filter === "scheduled" && (done || t.dueUtc === null)) return false;
+        if (scope.filter === "high" && (done || !(t.priority >= 1 && t.priority <= 4))) return false;
+        if (scope.filter === "overdue" && !isTaskOverdue(t, todayIso, nowSec)) return false;
+        if (scope.filter === "today") {
+          if (done || t.dueUtc === null) return false;
+          const dIso = t.isAllDay
+            ? new Date(t.dueUtc * 1000).toISOString().slice(0, 10)
+            : dueEpochToInputs(t.dueUtc, false).date;
+          if (dIso > todayIso) return false;
+        }
+      } else {
+        if (t.calendarId !== scope.listId) return false;
+      }
+      if (q) {
+        const hay = `${t.summary} ${cleanTaskDescription(t.description)}`.toLowerCase();
+        if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [tasks, filter]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
+    list.sort((a, b) => {
+      const aDone = a.status === "COMPLETED" ? 1 : 0;
+      const bDone = b.status === "COMPLETED" ? 1 : 0;
+      if (aDone !== bDone) return aDone - bDone;
+      if (sortBy === "title") return a.summary.localeCompare(b.summary);
+      if (sortBy === "updated") return b.updatedAt - a.updatedAt;
+      if (sortBy === "priority") {
+        const pa = a.priority === 0 ? 99 : a.priority;
+        const pb = b.priority === 0 ? 99 : b.priority;
+        if (pa !== pb) return pa - pb;
+      }
+      const da = a.dueUtc ?? Number.MAX_SAFE_INTEGER;
+      const db = b.dueUtc ?? Number.MAX_SAFE_INTEGER;
+      if (da !== db) return da - db;
+      return b.id - a.id;
+    });
+    return list;
+  }, [tasks, scope, query, sortBy, todayIso, nowSec]);
+
+  const handleQuickAdd = async (e: React.FormEvent) => {
     e.preventDefault();
-    const title = summary.trim();
+    const title = newTitle.trim();
     if (!title) return;
-    setBusy(true);
+    setAdding(true);
     setError("");
     try {
-      const dueUtc = dueDate
-        ? Math.floor(new Date(`${dueDate}T00:00:00Z`).getTime() / 1000)
-        : null;
-      const baseDesc = description.trim();
-      const finalDesc =
-        editingMsgLink !== null
-          ? baseDesc
-            ? `${baseDesc}\n[msg:${editingMsgLink}]`
-            : `[msg:${editingMsgLink}]`
-          : baseDesc;
-      await saveTask({
-        id: editingId,
+      const { dueUtc, isAllDay } = inputsToDue(newDate, newTime);
+      const created = await saveTask({
+        id: null,
+        calendarId: newListId ? Number(newListId) : null,
         summary: title,
-        description: finalDesc,
-        priority,
+        description: "",
+        priority: newPriority,
         dueUtc,
-        isAllDay: Boolean(dueDate),
+        isAllDay,
+        rrule: newRepeat || null,
       });
-      setSummary("");
-      setDescription("");
-      setDueDate("");
-      setPriority(0);
-      setEditingId(null);
-      setEditingMsgLink(null);
+      setNewTitle("");
+      setNewDate("");
+      setNewTime("");
+      setNewPriority(0);
+      setNewRepeat("");
+      setSelectedId(created.id);
       await reload();
     } catch (err) {
       setError(String(err));
     } finally {
-      setBusy(false);
+      setAdding(false);
+    }
+  };
+
+  const persistChecklist = async (nextItems: TaskChecklistItem[]) => {
+    if (!selectedTask) return;
+    setEditChecklist(nextItems);
+    setError("");
+    try {
+      const linked = extractLinkedMessageId(selectedTask.description);
+      const finalDesc = serializeTaskDescription(editDesc, nextItems, linked);
+      await saveTask({
+        id: selectedTask.id,
+        calendarId: selectedTask.calendarId,
+        summary: selectedTask.summary,
+        description: finalDesc,
+        status: selectedTask.status,
+        priority: selectedTask.priority,
+        dueUtc: selectedTask.dueUtc,
+        isAllDay: selectedTask.isAllDay,
+        rrule: selectedTask.rrule,
+      });
+      await reload();
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const handleQuickSnooze = async (preset: SnoozePreset) => {
+    if (!selectedTask) return;
+    setError("");
+    try {
+      const next = computeSnoozeDue(preset);
+      const parsed = dueEpochToInputs(next.dueUtc, next.isAllDay);
+      setEditDate(parsed.date);
+      setEditTime(parsed.time);
+      await saveTask({
+        id: selectedTask.id,
+        calendarId: editListId ? Number(editListId) : selectedTask.calendarId,
+        summary: editTitle.trim() || selectedTask.summary,
+        description: serializeTaskDescription(
+          editDesc,
+          editChecklist,
+          extractLinkedMessageId(selectedTask.description),
+        ),
+        status: selectedTask.status,
+        priority: editPriority,
+        dueUtc: next.dueUtc,
+        isAllDay: next.isAllDay,
+        rrule: editRepeat || null,
+      });
+      setStatus(`Rescheduled to ${snoozePresetLabel(preset)}.`);
+      await reload();
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const handleSaveDetail = async () => {
+    if (!selectedTask || !editTitle.trim()) return;
+    setSaving(true);
+    setError("");
+    try {
+      const { dueUtc, isAllDay } = inputsToDue(editDate, editTime);
+      const linked = extractLinkedMessageId(selectedTask.description);
+      const finalDesc = serializeTaskDescription(editDesc, editChecklist, linked);
+      await saveTask({
+        id: selectedTask.id,
+        calendarId: editListId ? Number(editListId) : null,
+        summary: editTitle.trim(),
+        description: finalDesc,
+        status: selectedTask.status,
+        priority: editPriority,
+        dueUtc,
+        isAllDay,
+        rrule: editRepeat || null,
+      });
+      setStatus("Task saved.");
+      await reload();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSaving(false);
     }
   };
 
   const handleToggle = async (task: TaskDto) => {
-    const nextDone = task.status !== "COMPLETED";
     setError("");
     try {
-      await toggleTaskComplete(task.id, nextDone);
+      await toggleTaskComplete(task.id, task.status !== "COMPLETED");
       await reload();
     } catch (err) {
       setError(String(err));
@@ -180,317 +487,684 @@ export function TasksView({ onCountChange, onClose, onOpenMessage }: TasksViewPr
     setError("");
     try {
       await deleteTask(id);
-      if (editingId === id) {
-        setEditingId(null);
-        setEditingMsgLink(null);
-        setSummary("");
-        setDescription("");
-        setDueDate("");
-        setPriority(0);
-      }
+      if (selectedId === id) setSelectedId(null);
       await reload();
     } catch (err) {
       setError(String(err));
     }
   };
 
-  const startEdit = (task: TaskDto) => {
-    setEditingId(task.id);
-    setEditingMsgLink(extractLinkedMessageId(task.description));
-    setSummary(task.summary);
-    setDescription(cleanTaskDescription(task.description));
-    setPriority(task.priority);
-    setDueDate(
-      task.dueUtc ? new Date(task.dueUtc * 1000).toISOString().slice(0, 10) : "",
-    );
+  const handleSync = async () => {
+    setSyncing(true);
+    setError("");
+    setStatus("Syncing tasks across CalDAV, Google & Microsoft…");
+    try {
+      const r = await syncAllTaskSources();
+      await reload();
+      if (r.errors.length > 0) setError(r.errors.join(" · "));
+      setStatus(
+        r.synced > 0
+          ? `Synced ${r.synced} task source${r.synced === 1 ? "" : "s"}.`
+          : "All local lists up to date (connect CalDAV, Google, or Microsoft to sync).",
+      );
+    } catch (e) {
+      setError(String(e));
+      setStatus("");
+    } finally {
+      setSyncing(false);
+    }
   };
 
-  const activeCount = tasks.filter(
-    (t) => t.status !== "COMPLETED" && t.status !== "CANCELLED",
-  ).length;
-  const completedCount = tasks.filter((t) => t.status === "COMPLETED").length;
+  const handleCreateList = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = newListName.trim();
+    if (!name) return;
+    setError("");
+    try {
+      const created = await createTaskList(name, newListColour);
+      setNewListName("");
+      setAddingList(false);
+      await reload();
+      setScope({ kind: "list", listId: created.id });
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const handleClearCompleted = async () => {
+    setError("");
+    try {
+      const calId = scope.kind === "list" ? scope.listId : null;
+      const n = await clearCompletedTasks(calId);
+      setStatus(`Cleared ${n} completed task${n === 1 ? "" : "s"}.`);
+      if (selectedTask?.status === "COMPLETED") setSelectedId(null);
+      await reload();
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const headingTitle =
+    scope.kind === "list"
+      ? listById.get(scope.listId)?.name ?? "List"
+      : (
+          {
+            today: "Today",
+            scheduled: "Scheduled",
+            overdue: "Overdue",
+            high: "High Priority",
+            active: "All Active",
+            completed: "Completed",
+          } as const
+        )[scope.filter];
+
+  const completedInScope = visibleTasks.filter((t) => t.status === "COMPLETED").length;
+
+  const smartCards: { filter: SmartFilter; label: string; count: number; tone: string }[] = [
+    { filter: "today", label: "Today", count: counts.today, tone: "today" },
+    { filter: "scheduled", label: "Scheduled", count: counts.scheduled, tone: "scheduled" },
+    { filter: "overdue", label: "Overdue", count: counts.overdue, tone: counts.overdue > 0 ? "overdue" : "" },
+    { filter: "high", label: "High Priority", count: counts.high, tone: "high" },
+    { filter: "active", label: "All Active", count: counts.active, tone: "" },
+    { filter: "completed", label: "Completed", count: counts.completed, tone: "" },
+  ];
+
+  const onListKeyDown = (e: React.KeyboardEvent) => {
+    if (visibleTasks.length === 0) return;
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    const idx = visibleTasks.findIndex((t) => t.id === selectedId);
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      const next = visibleTasks[Math.min(visibleTasks.length - 1, idx + 1)];
+      if (next) setSelectedId(next.id);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      const prev = visibleTasks[Math.max(0, idx <= 0 ? 0 : idx - 1)];
+      if (prev) setSelectedId(prev.id);
+    } else if (e.key === " " && selectedTask) {
+      e.preventDefault();
+      void handleToggle(selectedTask);
+    } else if (e.key === "Delete" && selectedTask) {
+      e.preventDefault();
+      void handleDelete(selectedTask.id);
+    }
+  };
 
   return (
-    <section
-      className="tasks-view"
-      aria-label="Tasks and reminders"
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        height: "100%",
-        padding: "16px 20px",
-        gap: 14,
-        overflow: "hidden",
-      }}
-    >
-      <header
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 12,
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <svg
-            width="18"
-            height="18"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <rect x="3" y="4" width="18" height="16" rx="3" />
-            <path d="M8 12l3 3 5-6" />
-          </svg>
-          <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Tasks &amp; Reminders</h2>
-          <span style={{ fontSize: 12, opacity: 0.7 }}>
-            {activeCount} active · {completedCount} done
-          </span>
-        </div>
-        <div style={{ display: "flex", gap: 8 }}>
-          <button
-            type="button"
-            disabled={syncing}
-            onClick={() => void handleSync()}
-            title="Sync CalDAV VTODO tasks"
-          >
-            {syncing ? "Syncing…" : "Sync"}
-          </button>
-          {onClose && (
-            <button type="button" onClick={onClose} title="Return to Mail">
-              Back to Mail
-            </button>
-          )}
-        </div>
-      </header>
+    <div className="tasks-wrap" aria-label="Tasks workspace">
+      {showRail && (
+        <aside className="tasks-rail" aria-label="Task lists and smart views">
+          <div className="tasks-smart-grid">
+            {smartCards.map((c) => {
+              const active = scope.kind === "smart" && scope.filter === c.filter;
+              return (
+                <button
+                  key={c.filter}
+                  type="button"
+                  className={`tasks-smart-card${active ? " active" : ""}${c.tone ? ` tone-${c.tone}` : ""}`}
+                  onClick={() => setScope({ kind: "smart", filter: c.filter })}
+                >
+                  <span className="tasks-smart-count">{c.count}</span>
+                  <span className="tasks-smart-label">{c.label}</span>
+                </button>
+              );
+            })}
+          </div>
 
-      <div
-        role="tablist"
-        aria-label="Task filters"
-        style={{ display: "flex", gap: 6, flexWrap: "wrap" }}
-      >
-        {(
-          [
-            ["active", "Active"],
-            ["today", "Today & Overdue"],
-            ["scheduled", "Scheduled"],
-            ["completed", "Completed"],
-            ["all", "All"],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            role="tab"
-            aria-selected={filter === id}
-            className={filter === id ? "chip active" : "chip"}
-            onClick={() => setFilter(id)}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+          <div className="tasks-lists-sec">
+            <div className="tasks-sec-hdr">
+              <span>My Lists</span>
+              <button
+                type="button"
+                className="tasks-icon-btn"
+                title="New Task List"
+                aria-label="New Task List"
+                onClick={() => setAddingList((v) => !v)}
+              >
+                +
+              </button>
+            </div>
 
-      <form
-        onSubmit={(e) => void handleSubmit(e)}
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          gap: 8,
-          padding: 12,
-          borderRadius: 8,
-          border: "1px solid var(--border)",
-          background: "var(--surface)",
-        }}
-      >
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <input
-            type="text"
-            value={summary}
-            onChange={(e) => setSummary(e.target.value)}
-            placeholder={editingId ? "Edit task title…" : "Add a task or reminder (VTODO)…"}
-            aria-label="Task title"
-            style={{ flex: "1 1 220px", minWidth: 160 }}
-          />
-          <input
-            type="date"
-            value={dueDate}
-            onChange={(e) => setDueDate(e.target.value)}
-            aria-label="Due date"
-            title="Due date"
-          />
-          <select
-            value={priority}
-            onChange={(e) => setPriority(Number(e.target.value))}
-            aria-label="Priority"
-            title="Priority"
-          >
-            <option value={0}>No priority</option>
-            <option value={1}>High priority</option>
-            <option value={5}>Medium priority</option>
-            <option value={9}>Low priority</option>
-          </select>
-          <button type="submit" className="primary" disabled={busy || !summary.trim()}>
-            {editingId ? "Save Task" : "Add Task"}
-          </button>
-          {editingId !== null && (
+            {addingList && (
+              <form className="tasks-newlist-form" onSubmit={(e) => void handleCreateList(e)}>
+                <input
+                  type="text"
+                  autoFocus
+                  placeholder="List name…"
+                  value={newListName}
+                  onChange={(e) => setNewListName(e.currentTarget.value)}
+                />
+                <div className="tasks-colour-row">
+                  {LIST_COLOURS.map((col) => (
+                    <button
+                      key={col}
+                      type="button"
+                      className={`tasks-colour-dot${newListColour === col ? " active" : ""}`}
+                      style={{ background: col }}
+                      aria-label={`Color ${col}`}
+                      onClick={() => setNewListColour(col)}
+                    />
+                  ))}
+                  <button type="submit" className="btn primary" disabled={!newListName.trim()}>
+                    Add
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {listsByAccount.length === 0 ? (
+              <div className="tasks-empty-rail">
+                Create a list above, or sync CalDAV, Google, or Microsoft to import remote lists.
+              </div>
+            ) : (
+              listsByAccount.map(([acctLabel, acctLists]) => (
+                <div key={acctLabel} className="tasks-acct-group">
+                  <div className="tasks-acct-label">{acctLabel}</div>
+                  {acctLists.map((l) => {
+                    const active = scope.kind === "list" && scope.listId === l.id;
+                    const cnt = listActiveCounts.get(l.id) ?? 0;
+                    return (
+                      <div key={l.id} className={`tasks-list-row${active ? " active" : ""}`}>
+                        <button
+                          type="button"
+                          className="tasks-list-btn"
+                          onClick={() => setScope({ kind: "list", listId: l.id })}
+                        >
+                          <span className="tasks-dot" style={{ background: l.colour }} aria-hidden="true" />
+                          <span className="tasks-list-name">{l.name}</span>
+                          {cnt > 0 && <span className="tasks-list-cnt">{cnt}</span>}
+                        </button>
+                        {l.kind === "local_tasks" && (
+                          <button
+                            type="button"
+                            className="tasks-list-del"
+                            title={`Delete list "${l.name}"`}
+                            aria-label={`Delete list ${l.name}`}
+                            onClick={() => {
+                              void deleteTaskList(l.id).then(async () => {
+                                if (scope.kind === "list" && scope.listId === l.id) {
+                                  setScope({ kind: "smart", filter: "active" });
+                                }
+                                await reload();
+                              });
+                            }}
+                          >
+                            ×
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="tasks-rail-foot">
             <button
               type="button"
-              onClick={() => {
-                setEditingId(null);
-                setEditingMsgLink(null);
-                setSummary("");
-                setDescription("");
-                setDueDate("");
-                setPriority(0);
-              }}
+              className="btn"
+              disabled={syncing}
+              onClick={() => void handleSync()}
+              title="Sync CalDAV, Google Tasks & Microsoft To Do"
             >
-              Cancel
+              {syncing ? "Syncing…" : "Sync"}
             </button>
+          </div>
+        </aside>
+      )}
+
+      <main className="tasks-main" tabIndex={0} onKeyDown={onListKeyDown}>
+        <header className="tasks-main-hdr">
+          <div className="tasks-main-title">
+            <h2>{headingTitle}</h2>
+            <span className="tasks-main-count">{visibleTasks.length}</span>
+          </div>
+          <div className="tasks-main-acts">
+            <select
+              className="tasks-select"
+              aria-label="Sort tasks"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.currentTarget.value as TaskSort)}
+            >
+              <option value="due">Sort: Due Date</option>
+              <option value="priority">Sort: Priority</option>
+              <option value="title">Sort: Title</option>
+              <option value="updated">Sort: Recently Updated</option>
+            </select>
+            {completedInScope > 0 && (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void handleClearCompleted()}
+              >
+                Clear Completed
+              </button>
+            )}
+          </div>
+        </header>
+
+        <form className="tasks-quickadd" onSubmit={(e) => void handleQuickAdd(e)}>
+          <div className="tasks-qa-top">
+            <input
+              ref={quickInputRef}
+              type="text"
+              className="tasks-qa-input"
+              placeholder="New reminder… (press Enter to add)"
+              aria-label="New task title"
+              value={newTitle}
+              onChange={(e) => setNewTitle(e.currentTarget.value)}
+            />
+            <button type="submit" className="btn primary" disabled={adding || !newTitle.trim()}>
+              {adding ? "Adding…" : "Add"}
+            </button>
+          </div>
+          <div className="tasks-qa-opts">
+            <button type="button" className="qf-pill" onClick={() => setNewDate(addDaysIso(0))}>
+              Today
+            </button>
+            <button type="button" className="qf-pill" onClick={() => setNewDate(addDaysIso(1))}>
+              Tomorrow
+            </button>
+            <button type="button" className="qf-pill" onClick={() => setNewDate(addDaysIso(7))}>
+              Next Week
+            </button>
+            <input
+              type="date"
+              className="tasks-input-sm"
+              aria-label="Due date"
+              value={newDate}
+              onChange={(e) => setNewDate(e.currentTarget.value)}
+            />
+            {newDate && (
+              <input
+                type="time"
+                className="tasks-input-sm"
+                aria-label="Due time"
+                value={newTime}
+                onChange={(e) => setNewTime(e.currentTarget.value)}
+              />
+            )}
+            <select
+              className="tasks-select"
+              aria-label="Priority"
+              value={newPriority}
+              onChange={(e) => setNewPriority(Number(e.currentTarget.value))}
+            >
+              <option value={0}>No priority</option>
+              <option value={1}>High</option>
+              <option value={5}>Medium</option>
+              <option value={9}>Low</option>
+            </select>
+            <select
+              className="tasks-select"
+              aria-label="Repeat"
+              value={newRepeat}
+              onChange={(e) => setNewRepeat(e.currentTarget.value)}
+            >
+              <option value="">No repeat</option>
+              <option value="FREQ=DAILY">Daily</option>
+              <option value="FREQ=WEEKLY">Weekly</option>
+              <option value="FREQ=MONTHLY">Monthly</option>
+            </select>
+            {lists.length > 0 && (
+              <select
+                className="tasks-select"
+                aria-label="Target list"
+                value={newListId}
+                onChange={(e) => setNewListId(e.currentTarget.value)}
+              >
+                <option value="">Local (Default)</option>
+                {lists.map((l) => (
+                  <option key={l.id} value={String(l.id)}>
+                    {l.name} ({l.accountLabel})
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+        </form>
+
+        {status && !error && (
+          <div className="tasks-status" role="status">
+            {status}
+          </div>
+        )}
+        {error && (
+          <div className="tasks-error" role="alert">
+            {error}
+          </div>
+        )}
+
+        <div className="tasks-list" role="listbox" aria-label="Tasks">
+          {visibleTasks.length === 0 ? (
+            <div className="empty">
+              <div className="empty-title">No tasks here</div>
+              <div className="empty-sub">
+                {query.trim()
+                  ? "No tasks match your search."
+                  : "Add a task above, or right-click any email → Add to Tasks."}
+              </div>
+            </div>
+          ) : (
+            visibleTasks.map((task) => {
+              const done = task.status === "COMPLETED";
+              const isSel = task.id === selectedId;
+              const due = formatDue(task.dueUtc, task.isAllDay, todayIso, nowSec);
+              const prio = priorityLabel(task.priority);
+              const rep = repeatLabel(task.rrule);
+              const linked = extractLinkedMessageId(task.description);
+              const cleanDesc = cleanTaskDescription(task.description);
+              const progress = getChecklistProgress(task.description);
+              const listInfo = task.calendarId !== null ? listById.get(task.calendarId) : undefined;
+              return (
+                <div
+                  key={task.id}
+                  role="option"
+                  aria-selected={isSel}
+                  className={`task-row${isSel ? " active" : ""}${done ? " is-done" : ""}`}
+                  onClick={() => setSelectedId(task.id)}
+                >
+                  <button
+                    type="button"
+                    className={`task-check${done ? " checked" : ""}${
+                      !done && task.priority >= 1 && task.priority <= 4 ? " high" : ""
+                    }`}
+                    aria-label={`Mark "${task.summary}" ${done ? "incomplete" : "complete"}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleToggle(task);
+                    }}
+                  >
+                    {done && (
+                      <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M2.5 6.2L5 8.7L9.5 3.5" />
+                      </svg>
+                    )}
+                  </button>
+                  <div className="task-row-body">
+                    <div className="task-row-title">{task.summary}</div>
+                    {cleanDesc && <div className="task-row-desc">{cleanDesc}</div>}
+                    <div className="task-row-meta">
+                      {due && (
+                        <span className={`task-pill${!done && due.overdue ? " is-overdue" : ""}`}>
+                          {due.text}
+                        </span>
+                      )}
+                      {prio && (
+                        <span className={`task-pill${prio === "High" ? " is-high" : ""}`}>
+                          {prio}
+                        </span>
+                      )}
+                      {rep && <span className="task-pill">{rep}</span>}
+                      {progress.total > 0 && (
+                        <span
+                          className={`task-pill${progress.done === progress.total ? " is-complete" : ""}`}
+                          title={`${progress.done} of ${progress.total} subtasks complete`}
+                        >
+                          <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <rect x="2" y="2.5" width="12" height="11" rx="2" />
+                            <path d="M5 8l2 2 4-4" />
+                          </svg>
+                          <span>{progress.done}/{progress.total}</span>
+                        </span>
+                      )}
+                      {listInfo && (
+                        <span className="task-pill">
+                          <span className="tasks-dot" style={{ background: listInfo.colour }} />
+                          {listInfo.name}
+                        </span>
+                      )}
+                      {linked !== null && onOpenMessage && (
+                        <button
+                          type="button"
+                          className="task-pill task-pill-btn"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenMessage(linked);
+                          }}
+                        >
+                          <Icon name="envelope" size={11} />
+                          <span>Open Email</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })
           )}
         </div>
-        <input
-          type="text"
-          value={description}
-          onChange={(e) => setDescription(e.target.value)}
-          placeholder="Optional notes…"
-          aria-label="Task notes"
-        />
-      </form>
+      </main>
 
-      {status && !error && (
-        <div role="status" style={{ fontSize: 12, opacity: 0.78 }}>
-          {status}
-        </div>
-      )}
-      {error && (
-        <div role="alert" style={{ color: "var(--danger, #e5534b)", fontSize: 12 }}>
-          {error}
-        </div>
-      )}
-
-      <div style={{ flex: 1, overflowY: "auto", display: "flex", flexDirection: "column", gap: 6 }}>
-        {filtered.length === 0 ? (
-          <div style={{ opacity: 0.65, fontSize: 13, padding: "24px 8px", textAlign: "center" }}>
-            No tasks in this view.
+      <aside className="tasks-inspector" aria-label="Task details">
+        {!selectedTask ? (
+          <div className="empty">
+            <div className="empty-title">No task selected</div>
+            <div className="empty-sub">Select a task to edit due date, time, repeat, notes, or list.</div>
           </div>
         ) : (
-          filtered.map((task) => {
-            const done = task.status === "COMPLETED";
-            const due = formatDue(task.dueUtc, task.isAllDay);
-            const prio = priorityLabel(task.priority);
-            const linkedMsgId = extractLinkedMessageId(task.description);
-            const cleanDesc = cleanTaskDescription(task.description);
-            return (
-              <div
-                key={task.id}
-                style={{
-                  display: "flex",
-                  alignItems: "flex-start",
-                  gap: 10,
-                  padding: "10px 12px",
-                  borderRadius: 8,
-                  border: "1px solid var(--border)",
-                  background: "var(--surface)",
-                  opacity: done ? 0.65 : 1,
+          <div className="tasks-insp-card">
+            <div className="tasks-insp-hdr">
+              <h3>Task Details</h3>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void handleToggle(selectedTask)}
+              >
+                {selectedTask.status === "COMPLETED" ? "Reopen" : "Complete"}
+              </button>
+            </div>
+
+            <label className="tasks-field">
+              <span>Title</span>
+              <input
+                type="text"
+                value={editTitle}
+                onChange={(e) => setEditTitle(e.currentTarget.value)}
+              />
+            </label>
+
+            <label className="tasks-field">
+              <span>Notes</span>
+              <textarea
+                rows={3}
+                placeholder="Add notes…"
+                value={editDesc}
+                onChange={(e) => setEditDesc(e.currentTarget.value)}
+              />
+            </label>
+
+            <div className="tasks-checklist-box" aria-label="Subtasks">
+              <div className="tasks-checklist-hdr">
+                <span>Subtasks</span>
+                {editChecklist.length > 0 && (
+                  <span className="tasks-checklist-count">
+                    {editChecklist.filter((i) => i.done).length}/{editChecklist.length}
+                  </span>
+                )}
+              </div>
+              {editChecklist.length > 0 && (
+                <ul className="tasks-checklist-list">
+                  {editChecklist.map((item, idx) => (
+                    <li key={`${item.id}-${idx}`} className={`tasks-checklist-item${item.done ? " is-done" : ""}`}>
+                      <input
+                        type="checkbox"
+                        checked={item.done}
+                        aria-label={`Mark subtask "${item.text}" ${item.done ? "incomplete" : "complete"}`}
+                        onChange={() => {
+                          const next = editChecklist.map((it, i) =>
+                            i === idx ? { ...it, done: !it.done } : it,
+                          );
+                          void persistChecklist(next);
+                        }}
+                      />
+                      <span className="tasks-checklist-text">{item.text}</span>
+                      <button
+                        type="button"
+                        className="tasks-checklist-del"
+                        aria-label={`Remove subtask "${item.text}"`}
+                        onClick={() => {
+                          const next = editChecklist.filter((_, i) => i !== idx);
+                          void persistChecklist(next);
+                        }}
+                      >
+                        ×
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <form
+                className="tasks-checklist-add"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const text = newSubtaskText.trim();
+                  if (!text) return;
+                  const next: TaskChecklistItem[] = [
+                    ...editChecklist,
+                    { id: `cl-${Date.now()}`, text, done: false },
+                  ];
+                  setNewSubtaskText("");
+                  void persistChecklist(next);
                 }}
               >
                 <input
-                  type="checkbox"
-                  checked={done}
-                  onChange={() => void handleToggle(task)}
-                  aria-label={`Mark "${task.summary}" ${done ? "incomplete" : "complete"}`}
-                  style={{ marginTop: 3 }}
+                  type="text"
+                  placeholder="+ Add subtask…"
+                  value={newSubtaskText}
+                  onChange={(e) => setNewSubtaskText(e.currentTarget.value)}
                 />
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div
-                    style={{
-                      fontWeight: 500,
-                      fontSize: 13.5,
-                      textDecoration: done ? "line-through" : "none",
-                      wordBreak: "break-word",
-                    }}
-                  >
-                    {task.summary}
-                  </div>
-                  {cleanDesc && (
-                    <div
-                      style={{
-                        fontSize: 12,
-                        opacity: 0.78,
-                        marginTop: 2,
-                        wordBreak: "break-word",
-                      }}
-                    >
-                      {cleanDesc}
-                    </div>
-                  )}
-                  <div
-                    style={{
-                      display: "flex",
-                      gap: 8,
-                      marginTop: 4,
-                      fontSize: 11.5,
-                      flexWrap: "wrap",
-                    }}
-                  >
-                    {due && (
-                      <span
-                        style={{
-                          padding: "1px 6px",
-                          borderRadius: 4,
-                          border: "1px solid var(--border)",
-                          color: !done && due.overdue ? "var(--danger, #e5534b)" : "inherit",
-                        }}
-                      >
-                        Due {due.text}
-                        {!done && due.overdue ? " (Overdue)" : ""}
-                      </span>
-                    )}
-                    {prio && (
-                      <span
-                        style={{
-                          padding: "1px 6px",
-                          borderRadius: 4,
-                          border: "1px solid var(--border)",
-                        }}
-                      >
-                        {prio}
-                      </span>
-                    )}
-                  </div>
-                </div>
-                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                  {linkedMsgId !== null && onOpenMessage && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenMessage(linkedMsgId)}
-                      title="Open linked email"
-                    >
-                      Open Email
-                    </button>
-                  )}
-                  <button type="button" onClick={() => startEdit(task)} title="Edit task">
-                    Edit
-                  </button>
+              </form>
+            </div>
+
+            <div className="tasks-field-row">
+              <label className="tasks-field">
+                <span>Due Date</span>
+                <input
+                  type="date"
+                  value={editDate}
+                  onChange={(e) => setEditDate(e.currentTarget.value)}
+                />
+              </label>
+              <label className="tasks-field">
+                <span>Time</span>
+                <input
+                  type="time"
+                  disabled={!editDate}
+                  value={editTime}
+                  onChange={(e) => setEditTime(e.currentTarget.value)}
+                />
+              </label>
+            </div>
+            {editDate && (
+              <button
+                type="button"
+                className="tasks-link-btn"
+                onClick={() => {
+                  setEditDate("");
+                  setEditTime("");
+                }}
+              >
+                Clear due date
+              </button>
+            )}
+            {selectedTask.status !== "COMPLETED" && (
+              <div className="tasks-snooze-row" aria-label="Quick reschedule">
+                <span className="tasks-snooze-lbl">Reschedule</span>
+                {(["1h", "tonight", "tomorrow", "next_week"] as const).map((preset) => (
                   <button
+                    key={preset}
                     type="button"
-                    onClick={() => void handleDelete(task.id)}
-                    title="Delete task"
+                    className="tasks-chip"
+                    onClick={() => void handleQuickSnooze(preset)}
                   >
-                    Delete
+                    {snoozePresetLabel(preset)}
                   </button>
-                </div>
+                ))}
               </div>
-            );
-          })
+            )}
+
+            <div className="tasks-field-row">
+              <label className="tasks-field">
+                <span>Priority</span>
+                <select
+                  value={editPriority}
+                  onChange={(e) => setEditPriority(Number(e.currentTarget.value))}
+                >
+                  <option value={0}>None</option>
+                  <option value={1}>High</option>
+                  <option value={5}>Medium</option>
+                  <option value={9}>Low</option>
+                </select>
+              </label>
+              <label className="tasks-field">
+                <span>Repeat</span>
+                <select
+                  value={editRepeat}
+                  onChange={(e) => setEditRepeat(e.currentTarget.value)}
+                >
+                  <option value="">Never</option>
+                  <option value="FREQ=DAILY">Daily</option>
+                  <option value="FREQ=WEEKLY">Weekly</option>
+                  <option value="FREQ=MONTHLY">Monthly</option>
+                  <option value="FREQ=YEARLY">Yearly</option>
+                </select>
+              </label>
+            </div>
+
+            <label className="tasks-field">
+              <span>List</span>
+              <select
+                value={editListId}
+                onChange={(e) => setEditListId(e.currentTarget.value)}
+              >
+                <option value="">Local (On My Computer)</option>
+                {lists.map((l) => (
+                  <option key={l.id} value={String(l.id)}>
+                    {l.name} ({l.accountLabel})
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {extractLinkedMessageId(selectedTask.description) !== null && onOpenMessage && (
+              <div className="tasks-linked-email">
+                <span>Linked to an email</span>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => onOpenMessage(extractLinkedMessageId(selectedTask.description)!)}
+                >
+                  <Icon name="envelope" size={13} />
+                  <span>Open Email</span>
+                </button>
+              </div>
+            )}
+
+            <div className="tasks-insp-foot">
+              <button
+                type="button"
+                className="btn danger"
+                onClick={() => void handleDelete(selectedTask.id)}
+              >
+                Delete
+              </button>
+              <button
+                type="button"
+                className="btn primary"
+                disabled={saving || !editTitle.trim()}
+                onClick={() => void handleSaveDetail()}
+              >
+                {saving ? "Saving…" : "Save Changes"}
+              </button>
+            </div>
+          </div>
         )}
-      </div>
-    </section>
+      </aside>
+    </div>
   );
 }
+
 export default TasksView;

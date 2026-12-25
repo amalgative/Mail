@@ -11,19 +11,29 @@ import {
   editEventOccurrence,
   exportCalendarIcs,
   importCalendarIcs,
+  listTasks,
   loadCalendars,
   loadOccurrences,
   openExternalUrl,
   parseNaturalEventText,
   pickLocalPath,
   saveCalendarEvent,
+  saveTask,
   sendEventInvites,
   setCalendarVisible,
   suggestRecipients,
   syncAllDavSources,
+  toggleTaskComplete,
   updateCalendar,
+  type TaskDto,
 } from "../lib/store";
-import { COMMON_TIMEZONES, getSecondaryTzPref, setSecondaryTzPref } from "../lib/prefs";
+import {
+  COMMON_TIMEZONES,
+  getSecondaryTzPref,
+  getShowCalendarTasksPref,
+  setSecondaryTzPref,
+  setShowCalendarTasksPref,
+} from "../lib/prefs";
 import type { RecipientSuggestion } from "../ipc/RecipientSuggestion";
 import { Icon } from "./Icon";
 
@@ -286,6 +296,8 @@ export function CalendarView({
   onConsumedFocusEvent,
   showRail = true,
   onOpenContacts,
+  onOpenTasks,
+  onTasksChanged,
   refreshTick,
 }: {
   readonly span: CalendarSpan;
@@ -303,6 +315,8 @@ export function CalendarView({
   readonly onConsumedFocusEvent?: () => void;
   readonly showRail?: boolean;
   readonly onOpenContacts?: () => void;
+  readonly onOpenTasks?: () => void;
+  readonly onTasksChanged?: () => void;
   readonly refreshTick?: number;
 }) {
   const setSpan = onSpanChange;
@@ -348,6 +362,8 @@ export function CalendarView({
       .map(([label, items]) => ({ label, items }));
   }, [calendars]);
   const [occurrences, setOccurrences] = useState<readonly EventOccurrence[]>([]);
+  const [calTasks, setCalTasks] = useState<readonly TaskDto[]>([]);
+  const [showCalTasks, setShowCalTasks] = useState<boolean>(() => getShowCalendarTasksPref());
   const [addingCal, setAddingCal] = useState(false);
   const [newCalName, setNewCalName] = useState("");
   const [newCalColour, setNewCalColour] = useState<string>(CAL_COLOURS[0]);
@@ -369,6 +385,7 @@ export function CalendarView({
   const [secondaryTz, setSecondaryTz] = useState<string>(() => getSecondaryTzPref());
   const [statusError, setStatusError] = useState<string | null>(null);
   const dragOccRef = useRef<EventOccurrence | null>(null);
+  const dragTaskRef = useRef<TaskDto | null>(null);
   const [dragOverKey, setDragOverKey] = useState<string | null>(null);
   const [upcomingOccs, setUpcomingOccs] = useState<readonly EventOccurrence[]>([]);
   const timeScrollRef = useRef<HTMLDivElement | null>(null);
@@ -398,15 +415,126 @@ export function CalendarView({
     const endSec = Math.floor(win.end.getTime() / 1000);
     const upStart = Math.floor(startOfDay(new Date()).getTime() / 1000);
     const upEnd = Math.floor(addDays(startOfDay(new Date()), 14).getTime() / 1000);
-    const [cals, occs, up] = await Promise.all([
+    const [cals, occs, up, taskRows] = await Promise.all([
       loadCalendars(),
       loadOccurrences(startSec, endSec),
       loadOccurrences(upStart, upEnd),
+      listTasks(true).catch(() => null),
     ]);
     if (cals) setCalendars(cals);
     if (occs) setOccurrences(occs);
     if (up) setUpcomingOccs(up);
+    if (taskRows) setCalTasks(taskRows);
   }, [win]);
+
+  const scheduledTasks = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return calTasks.filter((t) => {
+      if (t.dueUtc === null) return false;
+      if (q && !t.summary.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [calTasks, searchQuery]);
+
+  const scheduledActiveTaskCount = useMemo(
+    () =>
+      calTasks.filter(
+        (t) => t.dueUtc !== null && t.status !== "COMPLETED" && t.status !== "CANCELLED",
+      ).length,
+    [calTasks],
+  );
+
+  const tasksForDay = useCallback(
+    (d: Date): TaskDto[] => {
+      if (!showCalTasks) return [];
+      const dayIso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+        d.getDate(),
+      ).padStart(2, "0")}`;
+      return scheduledTasks.filter((t) => {
+        if (t.dueUtc === null) return false;
+        const dt = new Date(t.dueUtc * 1000);
+        const taskIso = t.isAllDay
+          ? dt.toISOString().slice(0, 10)
+          : `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(
+              dt.getDate(),
+            ).padStart(2, "0")}`;
+        return taskIso === dayIso;
+      });
+    },
+    [showCalTasks, scheduledTasks],
+  );
+
+  const rescheduleTask = useCallback(
+    async (task: TaskDto, targetDay: Date, targetHour: number | null) => {
+      setStatusError(null);
+      let dueUtc: number;
+      let isAllDay: boolean;
+      if (targetHour !== null) {
+        const dt = new Date(
+          targetDay.getFullYear(),
+          targetDay.getMonth(),
+          targetDay.getDate(),
+          targetHour,
+          0,
+          0,
+        );
+        dueUtc = Math.floor(dt.getTime() / 1000);
+        isAllDay = false;
+      } else if (task.isAllDay || task.dueUtc === null) {
+        const iso = `${targetDay.getFullYear()}-${String(targetDay.getMonth() + 1).padStart(
+          2,
+          "0",
+        )}-${String(targetDay.getDate()).padStart(2, "0")}`;
+        dueUtc = Math.floor(new Date(`${iso}T00:00:00Z`).getTime() / 1000);
+        isAllDay = true;
+      } else {
+        const orig = new Date(task.dueUtc * 1000);
+        const dt = new Date(
+          targetDay.getFullYear(),
+          targetDay.getMonth(),
+          targetDay.getDate(),
+          orig.getHours(),
+          orig.getMinutes(),
+          0,
+        );
+        dueUtc = Math.floor(dt.getTime() / 1000);
+        isAllDay = false;
+      }
+      try {
+        await saveTask({
+          id: task.id,
+          calendarId: task.calendarId,
+          summary: task.summary,
+          description: task.description,
+          status: task.status,
+          priority: task.priority,
+          dueUtc,
+          isAllDay,
+          rrule: task.rrule,
+        });
+        setCalNotice(`Moved task "${task.summary}".`);
+        await reload();
+        onTasksChanged?.();
+      } catch (e) {
+        setStatusError(String(e));
+      }
+    },
+    [reload, onTasksChanged],
+  );
+
+  const handleToggleCalTask = useCallback(
+    async (task: TaskDto) => {
+      setStatusError(null);
+      try {
+        await toggleTaskComplete(task.id, task.status !== "COMPLETED");
+        await reload();
+        onTasksChanged?.();
+      } catch (e) {
+        setStatusError(String(e));
+      }
+    },
+    [reload, onTasksChanged],
+  );
 
   useEffect(() => {
     if (span !== "day" && span !== "week") return;
@@ -1368,6 +1496,33 @@ export function CalendarView({
             );
           })}
         </div>
+        <div className="cal-tasks-toggle-row">
+          <label className="cal-tasks-toggle">
+            <input
+              type="checkbox"
+              checked={showCalTasks}
+              onChange={(e) => {
+                const next = e.currentTarget.checked;
+                setShowCalTasks(next);
+                setShowCalendarTasksPref(next);
+              }}
+            />
+            <span>Show Tasks</span>
+            {scheduledActiveTaskCount > 0 && (
+              <span className="cal-tasks-count">{scheduledActiveTaskCount}</span>
+            )}
+          </label>
+          {onOpenTasks && (
+            <button
+              type="button"
+              className="cal-tasks-open-btn"
+              title="Open Tasks workspace"
+              onClick={onOpenTasks}
+            >
+              Open
+            </button>
+          )}
+        </div>
         <div className="cal-sec-tz-row">
           <label className="cal-sec-tz-lbl" htmlFor="cal-sec-tz">
             2nd TZ
@@ -1575,6 +1730,7 @@ export function CalendarView({
                         const dayOccs = occsForDay(d).filter(
                           (o) => !o.isAllDay && Number(o.endUtc) - Number(o.startUtc) < 86_400,
                         );
+                        const dayTasks = tasksForDay(d);
                         const cellKey = `m-${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
                         return (
                           <div
@@ -1586,7 +1742,7 @@ export function CalendarView({
                             }${dragOverKey === cellKey ? " cal-drop-target" : ""}`}
                             onClick={() => openNewEvent(d)}
                             onDragOver={(e) => {
-                              if (!dragOccRef.current) return;
+                              if (!dragOccRef.current && !dragTaskRef.current) return;
                               e.preventDefault();
                               e.dataTransfer.dropEffect = "move";
                               if (dragOverKey !== cellKey) setDragOverKey(cellKey);
@@ -1596,12 +1752,15 @@ export function CalendarView({
                             }}
                             onDrop={(e) => {
                               const occ = dragOccRef.current;
+                              const task = dragTaskRef.current;
                               dragOccRef.current = null;
+                              dragTaskRef.current = null;
                               setDragOverKey(null);
-                              if (!occ) return;
+                              if (!occ && !task) return;
                               e.preventDefault();
                               e.stopPropagation();
-                              void rescheduleOccurrence(occ, d, null);
+                              if (occ) void rescheduleOccurrence(occ, d, null);
+                              else if (task) void rescheduleTask(task, d, null);
                             }}
                           >
                             <div className="cal-cell-num">{d.getDate()}</div>
@@ -1621,12 +1780,14 @@ export function CalendarView({
                                   style={{ borderLeftColor: o.calendarColour }}
                                   onDragStart={(e) => {
                                     if (o.readOnly || o.contactId !== null) return;
+                                    dragTaskRef.current = null;
                                     dragOccRef.current = o;
                                     e.dataTransfer.effectAllowed = "move";
                                     e.dataTransfer.setData("text/plain", String(o.eventId));
                                   }}
                                   onDragEnd={() => {
                                     dragOccRef.current = null;
+                                    dragTaskRef.current = null;
                                     setDragOverKey(null);
                                   }}
                                   onClick={(e) => {
@@ -1637,6 +1798,49 @@ export function CalendarView({
                                   {`${formatTimeShort(Number(o.startUtc))} ${o.summary}`}
                                 </div>
                               ))}
+                              {dayTasks.slice(0, 3).map((t) => {
+                                const done = t.status === "COMPLETED";
+                                return (
+                                  <div
+                                    key={`t-${t.id}`}
+                                    className={`cal-task-pill${done ? " is-done" : ""}`}
+                                    draggable
+                                    title={t.summary}
+                                    onDragStart={(e) => {
+                                      dragOccRef.current = null;
+                                      dragTaskRef.current = t;
+                                      e.dataTransfer.effectAllowed = "move";
+                                      e.dataTransfer.setData("text/plain", `task:${t.id}`);
+                                    }}
+                                    onDragEnd={() => {
+                                      dragOccRef.current = null;
+                                      dragTaskRef.current = null;
+                                      setDragOverKey(null);
+                                    }}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onOpenTasks?.();
+                                    }}
+                                  >
+                                    <button
+                                      type="button"
+                                      className={`cal-task-check${done ? " checked" : ""}`}
+                                      aria-label={`Mark task "${t.summary}" ${done ? "incomplete" : "complete"}`}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void handleToggleCalTask(t);
+                                      }}
+                                    >
+                                      {done && (
+                                        <svg width="8" height="8" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                                          <path d="M2.5 6.2L5 8.7L9.5 3.5" />
+                                        </svg>
+                                      )}
+                                    </button>
+                                    <span className="cal-task-pill-label">{t.summary}</span>
+                                  </div>
+                                );
+                              })}
                             </div>
                           </div>
                         );
@@ -1702,11 +1906,29 @@ export function CalendarView({
               <div className="cal-hour-gutter">All day</div>
               {(span === "day" ? [anchor] : weekDays).map((d, idx) => {
                 const allDayOccs = occsForDay(d).filter((o) => o.isAllDay);
+                const allDayTasks = tasksForDay(d).filter((t) => t.isAllDay);
                 return (
                   <div
                     key={idx}
                     className="cal-allday-cell"
                     onClick={() => openNewEvent(d, 9)}
+                    onDragOver={(e) => {
+                      if (!dragOccRef.current && !dragTaskRef.current) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = "move";
+                    }}
+                    onDrop={(e) => {
+                      const occ = dragOccRef.current;
+                      const task = dragTaskRef.current;
+                      dragOccRef.current = null;
+                      dragTaskRef.current = null;
+                      setDragOverKey(null);
+                      if (!occ && !task) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (occ) void rescheduleOccurrence(occ, d, null);
+                      else if (task) void rescheduleTask(task, d, null);
+                    }}
                   >
                     {allDayOccs.map((o) => (
                       <div
@@ -1721,6 +1943,48 @@ export function CalendarView({
                         {o.summary}
                       </div>
                     ))}
+                    {allDayTasks.map((t) => {
+                      const done = t.status === "COMPLETED";
+                      return (
+                        <div
+                          key={`adt-${t.id}`}
+                          className={`cal-task-pill${done ? " is-done" : ""}`}
+                          draggable
+                          onDragStart={(e) => {
+                            dragOccRef.current = null;
+                            dragTaskRef.current = t;
+                            e.dataTransfer.effectAllowed = "move";
+                            e.dataTransfer.setData("text/plain", `task:${t.id}`);
+                          }}
+                          onDragEnd={() => {
+                            dragOccRef.current = null;
+                            dragTaskRef.current = null;
+                            setDragOverKey(null);
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenTasks?.();
+                          }}
+                        >
+                          <button
+                            type="button"
+                            className={`cal-task-check${done ? " checked" : ""}`}
+                            aria-label={`Mark task "${t.summary}" ${done ? "incomplete" : "complete"}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleToggleCalTask(t);
+                            }}
+                          >
+                            {done && (
+                              <svg width="8" height="8" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M2.5 6.2L5 8.7L9.5 3.5" />
+                              </svg>
+                            )}
+                          </button>
+                          <span className="cal-task-pill-label">{t.summary}</span>
+                        </div>
+                      );
+                    })}
                   </div>
                 );
               })}
@@ -1796,7 +2060,7 @@ export function CalendarView({
                               });
                             }}
                             onDragOver={(e) => {
-                              if (!dragOccRef.current) return;
+                              if (!dragOccRef.current && !dragTaskRef.current) return;
                               e.preventDefault();
                               e.dataTransfer.dropEffect = "move";
                               if (dragOverKey !== slotKey) setDragOverKey(slotKey);
@@ -1806,12 +2070,15 @@ export function CalendarView({
                             }}
                             onDrop={(e) => {
                               const occ = dragOccRef.current;
+                              const task = dragTaskRef.current;
                               dragOccRef.current = null;
+                              dragTaskRef.current = null;
                               setDragOverKey(null);
-                              if (!occ) return;
+                              if (!occ && !task) return;
                               e.preventDefault();
                               e.stopPropagation();
-                              void rescheduleOccurrence(occ, d, hr);
+                              if (occ) void rescheduleOccurrence(occ, d, hr);
+                              else if (task) void rescheduleTask(task, d, hr);
                             }}
                           />
                         );
@@ -1836,6 +2103,55 @@ export function CalendarView({
                             </div>
                           );
                         })()}
+                      {tasksForDay(d)
+                        .filter((t) => !t.isAllDay && t.dueUtc !== null)
+                        .map((t) => {
+                          const dueDt = new Date(t.dueUtc! * 1000);
+                          const startMins = dueDt.getHours() * 60 + dueDt.getMinutes();
+                          const top = ((startMins - HOUR_START * 60) / 60) * HOUR_PX;
+                          const done = t.status === "COMPLETED";
+                          return (
+                            <div
+                              key={`tblock-${t.id}`}
+                              className={`cal-task-block${done ? " is-done" : ""}`}
+                              draggable
+                              style={{ top: `${String(top)}px`, height: "26px" }}
+                              onDragStart={(e) => {
+                                dragOccRef.current = null;
+                                dragTaskRef.current = t;
+                                e.dataTransfer.effectAllowed = "move";
+                                e.dataTransfer.setData("text/plain", `task:${t.id}`);
+                              }}
+                              onDragEnd={() => {
+                                dragOccRef.current = null;
+                                dragTaskRef.current = null;
+                                setDragOverKey(null);
+                              }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenTasks?.();
+                              }}
+                            >
+                              <button
+                                type="button"
+                                className={`cal-task-check${done ? " checked" : ""}`}
+                                aria-label={`Mark task "${t.summary}" ${done ? "incomplete" : "complete"}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleToggleCalTask(t);
+                                }}
+                              >
+                                {done && (
+                                  <svg width="8" height="8" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M2.5 6.2L5 8.7L9.5 3.5" />
+                                  </svg>
+                                )}
+                              </button>
+                              <span className="cal-task-block-time">{formatTimeShort(t.dueUtc!)}</span>
+                              <span className="cal-task-pill-label">{t.summary}</span>
+                            </div>
+                          );
+                        })}
                       {showNow && (
                         <div
                           className="cal-now-line"
@@ -1872,12 +2188,14 @@ export function CalendarView({
                             }}
                             onDragStart={(e) => {
                               if (!canEdit || isResizing) return;
+                              dragTaskRef.current = null;
                               dragOccRef.current = o;
                               e.dataTransfer.effectAllowed = "move";
                               e.dataTransfer.setData("text/plain", String(o.eventId));
                             }}
                             onDragEnd={() => {
                               dragOccRef.current = null;
+                              dragTaskRef.current = null;
                               setDragOverKey(null);
                             }}
                             onClick={(e) => {
@@ -1928,7 +2246,16 @@ export function CalendarView({
               const sorted = [...visibleOccurrences].sort(
                 (a, b) => Number(a.startUtc) - Number(b.startUtc),
               );
-              if (sorted.length === 0) {
+              const agendaTasks = showCalTasks
+                ? scheduledTasks.filter((t) => {
+                    if (t.dueUtc === null) return false;
+                    const dt = t.isAllDay
+                      ? new Date(`${new Date(t.dueUtc * 1000).toISOString().slice(0, 10)}T00:00:00`)
+                      : new Date(t.dueUtc * 1000);
+                    return dt >= win.start && dt < win.end;
+                  })
+                : [];
+              if (sorted.length === 0 && agendaTasks.length === 0) {
                 return (
                   <div className="empty">
                     <div className="empty-title">No events in this range</div>
@@ -1936,11 +2263,11 @@ export function CalendarView({
                   </div>
                 );
               }
-              const groups = new Map<string, { label: string; date: Date; items: EventOccurrence[] }>();
+              type AgendaGroup = { label: string; date: Date; items: EventOccurrence[]; tasks: TaskDto[] };
+              const groups = new Map<string, AgendaGroup>();
               const today = startOfDay(new Date());
               const tomorrow = addDays(today, 1);
-              for (const o of sorted) {
-                const d = startOfDay(effectiveStartDate(o));
+              const ensureGroup = (d: Date): AgendaGroup => {
                 const key = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
                 if (!groups.has(key)) {
                   const base = d.toLocaleDateString([], {
@@ -1954,36 +2281,80 @@ export function CalendarView({
                     : sameDay(d, tomorrow)
                       ? `Tomorrow — ${base}`
                       : base;
-                  groups.set(key, { label, date: d, items: [] });
+                  groups.set(key, { label, date: d, items: [], tasks: [] });
                 }
-                groups.get(key)!.items.push(o);
+                return groups.get(key)!;
+              };
+              for (const o of sorted) {
+                ensureGroup(startOfDay(effectiveStartDate(o))).items.push(o);
               }
-              return [...groups.entries()].map(([key, g]) => (
-                <section key={key} className="cal-agenda-day">
-                  <h4 className={`cal-agenda-head${sameDay(g.date, today) ? " is-today" : ""}`}>
-                    {g.label}
-                  </h4>
-                  {g.items.map((o) => (
-                    <button
-                      key={`ag-${o.eventId}:${o.startUtc}`}
-                      type="button"
-                      className="cal-agenda-row"
-                      onClick={() => openOccurrence(o)}
-                    >
-                      <span className="cal-dot" style={{ background: o.calendarColour }} />
-                      <span className="cal-agenda-time">
-                        {o.isAllDay
-                          ? "All day"
-                          : `${formatTimeShort(Number(o.startUtc))} – ${formatTimeShort(Number(o.endUtc))}`}
-                      </span>
-                      <span className="cal-agenda-body">
-                        <strong>{o.summary}</strong>
-                        {o.location && <span className="cal-agenda-loc">{o.location}</span>}
-                      </span>
-                    </button>
-                  ))}
-                </section>
-              ));
+              for (const t of agendaTasks) {
+                const dt = t.isAllDay
+                  ? new Date(`${new Date(t.dueUtc! * 1000).toISOString().slice(0, 10)}T00:00:00`)
+                  : new Date(t.dueUtc! * 1000);
+                ensureGroup(startOfDay(dt)).tasks.push(t);
+              }
+              return [...groups.entries()]
+                .sort((a, b) => a[1].date.getTime() - b[1].date.getTime())
+                .map(([key, g]) => (
+                  <section key={key} className="cal-agenda-day">
+                    <h4 className={`cal-agenda-head${sameDay(g.date, today) ? " is-today" : ""}`}>
+                      {g.label}
+                    </h4>
+                    {g.tasks.map((t) => {
+                      const done = t.status === "COMPLETED";
+                      return (
+                        <div
+                          key={`agt-${t.id}`}
+                          className={`cal-agenda-row cal-agenda-task${done ? " is-done" : ""}`}
+                          onClick={() => onOpenTasks?.()}
+                        >
+                          <button
+                            type="button"
+                            className={`cal-task-check${done ? " checked" : ""}`}
+                            aria-label={`Mark task "${t.summary}" ${done ? "incomplete" : "complete"}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleToggleCalTask(t);
+                            }}
+                          >
+                            {done && (
+                              <svg width="8" height="8" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M2.5 6.2L5 8.7L9.5 3.5" />
+                              </svg>
+                            )}
+                          </button>
+                          <span className="cal-agenda-time">
+                            {t.isAllDay || !t.dueUtc ? "All day" : formatTimeShort(t.dueUtc)}
+                          </span>
+                          <span className="cal-agenda-body">
+                            <strong>{t.summary}</strong>
+                            <span className="cal-agenda-task-badge">Task</span>
+                          </span>
+                        </div>
+                      );
+                    })}
+                    {g.items.map((o) => (
+                      <button
+                        key={`ag-${o.eventId}:${o.startUtc}`}
+                        type="button"
+                        className="cal-agenda-row"
+                        onClick={() => openOccurrence(o)}
+                      >
+                        <span className="cal-dot" style={{ background: o.calendarColour }} />
+                        <span className="cal-agenda-time">
+                          {o.isAllDay
+                            ? "All day"
+                            : `${formatTimeShort(Number(o.startUtc))} – ${formatTimeShort(Number(o.endUtc))}`}
+                        </span>
+                        <span className="cal-agenda-body">
+                          <strong>{o.summary}</strong>
+                          {o.location && <span className="cal-agenda-loc">{o.location}</span>}
+                        </span>
+                      </button>
+                    ))}
+                  </section>
+                ));
             })()}
           </div>
         )}

@@ -70,6 +70,7 @@ impl Kind {
                     scopes.push("https://www.googleapis.com/auth/gmail.settings.basic".into());
                     scopes.push("https://www.googleapis.com/auth/calendar".into());
                     scopes.push("https://www.googleapis.com/auth/contacts".into());
+                    scopes.push("https://www.googleapis.com/auth/tasks".into());
                 }
                 Provider {
                     authorize_url: "https://accounts.google.com/o/oauth2/v2/auth".into(),
@@ -107,6 +108,7 @@ impl Kind {
                     scopes.push("https://graph.microsoft.com/Mail.Send".into());
                     scopes.push("https://graph.microsoft.com/Calendars.ReadWrite".into());
                     scopes.push("https://graph.microsoft.com/Contacts.ReadWrite".into());
+                    scopes.push("https://graph.microsoft.com/Tasks.ReadWrite".into());
                 }
                 Provider {
                     authorize_url: format!(

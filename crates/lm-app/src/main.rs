@@ -5175,24 +5175,95 @@ async fn list_tasks(
 }
 
 #[tauri::command]
+async fn list_task_lists(
+    state: tauri::State<'_, StoreHandles>,
+) -> Result<Vec<tasks::TaskListDto>, String> {
+    let token = tokio_util::sync::CancellationToken::new();
+    state
+        .reader
+        .read(&token, |conn| Ok(tasks::list_task_lists(conn)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn create_task_list(
+    state: tauri::State<'_, StoreHandles>,
+    name: String,
+    colour: String,
+) -> Result<tasks::TaskListDto, String> {
+    state
+        .writer
+        .write(move |conn| Ok(tasks::create_task_list(conn, &name, &colour)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn delete_task_list(
+    state: tauri::State<'_, StoreHandles>,
+    list_id: i64,
+) -> Result<(), String> {
+    state
+        .writer
+        .write(move |conn| Ok(tasks::delete_task_list(conn, list_id)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn clear_completed_tasks(
+    state: tauri::State<'_, StoreHandles>,
+    calendar_id: Option<i64>,
+) -> Result<usize, String> {
+    state
+        .writer
+        .write(move |conn| Ok(tasks::clear_completed_tasks(conn, calendar_id)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn save_task(
     state: tauri::State<'_, StoreHandles>,
     input: tasks::TaskInput,
 ) -> Result<tasks::TaskDto, String> {
     let now = unix_now();
     let writer = state.writer.clone();
-    let dto = writer
-        .write(move |conn| Ok(tasks::save_task(conn, &input, now)))
+    let (dto, list_meta) = writer
+        .write(move |conn| {
+            let res = tasks::save_task(conn, &input, now);
+            let meta = res.as_ref().ok().and_then(|d| {
+                d.calendar_id.and_then(|cid| {
+                    conn.query_row(
+                        "SELECT kind, account_id FROM calendars WHERE id = ?1",
+                        [cid],
+                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?)),
+                    )
+                    .ok()
+                })
+            });
+            Ok(res.map(|d| (d, meta)))
+        })
         .await
         .map_err(|e| e.to_string())??;
-    if dto.calendar_id.is_some() {
+    if let Some((kind, acct_id)) = list_meta {
         let tid = dto.id;
         let w = writer.clone();
-        tokio::task::spawn_blocking(move || {
-            let _ = w.write_blocking(move |conn| {
-                let _ = dav_sync::push_task_writeback(conn, tid, now);
-                Ok(())
-            });
+        tokio::task::spawn_blocking(move || match (kind.as_str(), acct_id) {
+            ("google_tasks", Some(aid)) => {
+                let _ = google_sync::push_google_task_blocking(&w, aid, tid, now);
+            }
+            ("ms_todo", Some(aid)) => {
+                let _ = ms_graph::push_graph_task_blocking(&w, aid, tid, now);
+            }
+            ("caldav", _) => {
+                let _ = w.write_blocking(move |conn| {
+                    let _ = dav_sync::push_task_writeback(conn, tid, now);
+                    Ok(())
+                });
+            }
+            _ => {}
         });
     }
     Ok(dto)
@@ -5206,18 +5277,40 @@ async fn toggle_task_complete(
 ) -> Result<tasks::TaskDto, String> {
     let now = unix_now();
     let writer = state.writer.clone();
-    let dto = writer
-        .write(move |conn| Ok(tasks::toggle_task_complete(conn, task_id, completed, now)))
+    let (dto, list_meta) = writer
+        .write(move |conn| {
+            let res = tasks::toggle_task_complete(conn, task_id, completed, now);
+            let meta = res.as_ref().ok().and_then(|d| {
+                d.calendar_id.and_then(|cid| {
+                    conn.query_row(
+                        "SELECT kind, account_id FROM calendars WHERE id = ?1",
+                        [cid],
+                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?)),
+                    )
+                    .ok()
+                })
+            });
+            Ok(res.map(|d| (d, meta)))
+        })
         .await
         .map_err(|e| e.to_string())??;
-    if dto.calendar_id.is_some() {
+    if let Some((kind, acct_id)) = list_meta {
         let tid = dto.id;
         let w = writer.clone();
-        tokio::task::spawn_blocking(move || {
-            let _ = w.write_blocking(move |conn| {
-                let _ = dav_sync::push_task_writeback(conn, tid, now);
-                Ok(())
-            });
+        tokio::task::spawn_blocking(move || match (kind.as_str(), acct_id) {
+            ("google_tasks", Some(aid)) => {
+                let _ = google_sync::push_google_task_blocking(&w, aid, tid, now);
+            }
+            ("ms_todo", Some(aid)) => {
+                let _ = ms_graph::push_graph_task_blocking(&w, aid, tid, now);
+            }
+            ("caldav", _) => {
+                let _ = w.write_blocking(move |conn| {
+                    let _ = dav_sync::push_task_writeback(conn, tid, now);
+                    Ok(())
+                });
+            }
+            _ => {}
         });
     }
     Ok(dto)
@@ -5225,14 +5318,33 @@ async fn toggle_task_complete(
 
 #[tauri::command]
 async fn delete_task(state: tauri::State<'_, StoreHandles>, task_id: i64) -> Result<(), String> {
+    let now = unix_now();
     let writer = state.writer.clone();
+    struct DeleteTaskMeta {
+        cal_id: Option<i64>,
+        href: Option<String>,
+        etag: Option<String>,
+        kind: Option<String>,
+        acct_id: Option<i64>,
+    }
     let meta = writer
         .write(move |conn| {
-            let m: Option<(Option<i64>, Option<String>, Option<String>)> = conn
+            let m: Option<DeleteTaskMeta> = conn
                 .query_row(
-                    "SELECT calendar_id, remote_href, etag FROM tasks WHERE id = ?1",
+                    "SELECT t.calendar_id, t.remote_href, t.etag, c.kind, c.account_id
+                       FROM tasks t
+                       LEFT JOIN calendars c ON c.id = t.calendar_id
+                      WHERE t.id = ?1",
                     [task_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| {
+                        Ok(DeleteTaskMeta {
+                            cal_id: r.get(0)?,
+                            href: r.get(1)?,
+                            etag: r.get(2)?,
+                            kind: r.get(3)?,
+                            acct_id: r.get(4)?,
+                        })
+                    },
                 )
                 .ok();
             let res = tasks::delete_task(conn, task_id);
@@ -5240,13 +5352,30 @@ async fn delete_task(state: tauri::State<'_, StoreHandles>, task_id: i64) -> Res
         })
         .await
         .map_err(|e| e.to_string())??;
-    if let Some((Some(cal_id), Some(href), etag)) = meta {
+    if let Some(DeleteTaskMeta {
+        cal_id: Some(cal_id),
+        href: Some(href),
+        etag,
+        kind: Some(kind),
+        acct_id,
+    }) = meta
+    {
         let w = writer.clone();
-        tokio::task::spawn_blocking(move || {
-            let _ = w.write_blocking(move |conn| {
-                let _ = dav_sync::delete_task_writeback(conn, cal_id, Some(&href), etag.as_deref());
-                Ok(())
-            });
+        tokio::task::spawn_blocking(move || match (kind.as_str(), acct_id) {
+            ("google_tasks", Some(aid)) => {
+                let _ = google_sync::delete_google_task_blocking(&w, aid, &href, now);
+            }
+            ("ms_todo", Some(aid)) => {
+                let _ = ms_graph::delete_graph_task_blocking(&w, aid, &href, now);
+            }
+            ("caldav", _) => {
+                let _ = w.write_blocking(move |conn| {
+                    let _ =
+                        dav_sync::delete_task_writeback(conn, cal_id, Some(&href), etag.as_deref());
+                    Ok(())
+                });
+            }
+            _ => {}
         });
     }
     Ok(())
@@ -6721,6 +6850,118 @@ async fn export_message_eml(
         .reader
         .read(&token, move |conn| {
             Ok(body::export_eml_to_dir(conn, &blobs, message_id, &dest_dir))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn export_messages_eml(
+    state: tauri::State<'_, StoreHandles>,
+    message_ids: Vec<i64>,
+) -> Result<body::BatchExportResult, String> {
+    let token = tokio_util::sync::CancellationToken::new();
+    let blobs = state.blobs.clone();
+    let dest_dir = body::default_downloads_dir();
+    let now = unix_now();
+    state
+        .reader
+        .read(&token, move |conn| {
+            Ok(body::export_messages_eml_to_dir(
+                conn,
+                &blobs,
+                &message_ids,
+                &dest_dir,
+                now,
+            ))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn export_messages_mbox(
+    state: tauri::State<'_, StoreHandles>,
+    message_ids: Vec<i64>,
+) -> Result<body::BatchExportResult, String> {
+    let token = tokio_util::sync::CancellationToken::new();
+    let blobs = state.blobs.clone();
+    let dest_dir = body::default_downloads_dir();
+    let now = unix_now();
+    state
+        .reader
+        .read(&token, move |conn| {
+            Ok(body::export_messages_mbox_to_dir(
+                conn,
+                &blobs,
+                &message_ids,
+                &dest_dir,
+                now,
+            ))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn export_messages_print_html(
+    state: tauri::State<'_, StoreHandles>,
+    message_ids: Vec<i64>,
+) -> Result<body::BatchExportResult, String> {
+    let token = tokio_util::sync::CancellationToken::new();
+    let blobs = state.blobs.clone();
+    let dest_dir = body::default_downloads_dir();
+    let now = unix_now();
+    state
+        .reader
+        .read(&token, move |conn| {
+            Ok(body::export_messages_print_html_to_dir(
+                conn,
+                &blobs,
+                &message_ids,
+                &dest_dir,
+                now,
+            ))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn build_printable_messages_html(
+    state: tauri::State<'_, StoreHandles>,
+    message_ids: Vec<i64>,
+) -> Result<String, String> {
+    let token = tokio_util::sync::CancellationToken::new();
+    let blobs = state.blobs.clone();
+    state
+        .reader
+        .read(&token, move |conn| {
+            Ok(body::build_printable_html_document(
+                conn,
+                &blobs,
+                &message_ids,
+            ))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn preview_sender_cleanup(
+    state: tauri::State<'_, StoreHandles>,
+    sender_addr: String,
+    match_domain: bool,
+) -> Result<body::SenderCleanupPreviewDto, String> {
+    let token = tokio_util::sync::CancellationToken::new();
+    state
+        .reader
+        .read(&token, move |conn| {
+            Ok(body::preview_sender_cleanup(
+                conn,
+                &sender_addr,
+                match_domain,
+            ))
         })
         .await
         .map_err(|e| e.to_string())?
@@ -8458,6 +8699,10 @@ fn main() {
             clear_client_auto_reply_log,
             sync_google_account,
             list_tasks,
+            list_task_lists,
+            create_task_list,
+            delete_task_list,
+            clear_completed_tasks,
             save_task,
             toggle_task_complete,
             delete_task,
@@ -8480,6 +8725,11 @@ fn main() {
             sync_caldav_source,
             sync_carddav_source,
             export_message_eml,
+            export_messages_eml,
+            export_messages_mbox,
+            export_messages_print_html,
+            build_printable_messages_html,
+            preview_sender_cleanup,
             send_read_receipt,
             export_calendar_ics,
             run_rules_on_mailbox,

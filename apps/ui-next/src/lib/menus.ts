@@ -2,7 +2,7 @@ import type { HeaderAddressMode } from "./format";
 import type { LayoutMode, SortKey } from "./types";
 
 export type Theme = "light" | "dark" | "oled";
-export type AppMode = "mail" | "calendar" | "contacts";
+export type AppMode = "mail" | "calendar" | "contacts" | "tasks";
 
 export type MenuItem =
   | {
@@ -37,6 +37,7 @@ export interface MenuState {
   readonly grouped: boolean;
   readonly inboxCategories?: boolean;
   readonly tasksOpen?: boolean;
+  readonly workOffline?: boolean;
   readonly modifier: "ctrl" | "super";
 }
 
@@ -59,6 +60,7 @@ export interface MenuActions {
   readonly openTasks?: () => void;
   readonly setInboxCategories?: (on: boolean) => void;
   readonly syncAllDav?: () => void;
+  readonly toggleWorkOffline?: () => void;
   readonly openOnboarding: () => void;
   readonly openAbout: () => void;
   readonly checkForUpdates?: () => void;
@@ -145,6 +147,16 @@ export function buildMenus(s: MenuState, a: MenuActions): Menu[] {
         ...(a.openCommandPalette
           ? [{ kind: "item" as const, label: "Command Palette…", accel: "Ctrl+K", run: a.openCommandPalette }]
           : []),
+        ...(a.toggleWorkOffline
+          ? [
+              {
+                kind: "item" as const,
+                label: "Work Offline",
+                checked: Boolean(s.workOffline),
+                run: a.toggleWorkOffline,
+              },
+            ]
+          : []),
         { kind: "separator" },
         {
           kind: "item",
@@ -189,17 +201,13 @@ export function buildMenus(s: MenuState, a: MenuActions): Menu[] {
           checked: s.mode === "contacts",
           run: () => a.setMode("contacts"),
         },
-        ...(a.openTasks
-          ? [
-              {
-                kind: "item" as const,
-                label: "Tasks & Reminders",
-                accel: `${mod}+4`,
-                checked: s.mode === "mail" && Boolean(s.tasksOpen),
-                run: a.openTasks,
-              },
-            ]
-          : []),
+        {
+          kind: "item",
+          label: "Tasks",
+          accel: `${mod}+4`,
+          checked: s.mode === "tasks",
+          run: () => a.setMode("tasks"),
+        },
         ...(a.openAttachments
           ? [{ kind: "item" as const, label: "Attachments Browser", run: a.openAttachments }]
           : []),
