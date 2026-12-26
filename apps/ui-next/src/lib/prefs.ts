@@ -830,6 +830,9 @@ export interface AppPrefsSnapshot {
   snoozePresets?: SnoozePresetsPref;
   calendarEventTemplates?: CalendarEventTemplate[];
   messageNotes?: Record<string, string>;
+  workingHours?: WorkingHoursPref;
+  weekStartDay?: WeekStartDay;
+  hideWeekends?: boolean;
 }
 
 export function exportAppPrefsSnapshot(): AppPrefsSnapshot {
@@ -876,6 +879,9 @@ export function exportAppPrefsSnapshot(): AppPrefsSnapshot {
     snoozePresets: getSnoozePresetsPref(),
     calendarEventTemplates: getCalendarEventTemplatesPref(),
     messageNotes: getMessageNotesMap(),
+    workingHours: getWorkingHoursPref(),
+    weekStartDay: getWeekStartDayPref(),
+    hideWeekends: getHideWeekendsPref(),
   };
 }
 
@@ -1021,6 +1027,21 @@ export function importAppPrefsSnapshot(snap: Partial<AppPrefsSnapshot>): void {
       // ignore
     }
   }
+  if (snap.workingHours && typeof snap.workingHours === "object") {
+    const startHour = Math.max(0, Math.min(22, Number(snap.workingHours.startHour ?? 9)));
+    const endHour = Math.max(startHour + 1, Math.min(24, Number(snap.workingHours.endHour ?? 17)));
+    setWorkingHoursPref({
+      enabled: snap.workingHours.enabled !== false,
+      startHour: Number.isFinite(startHour) ? startHour : 9,
+      endHour: Number.isFinite(endHour) ? endHour : 17,
+    });
+  }
+  if (snap.weekStartDay === 0 || snap.weekStartDay === 1) {
+    setWeekStartDayPref(snap.weekStartDay);
+  }
+  if (typeof snap.hideWeekends === "boolean") {
+    setHideWeekendsPref(snap.hideWeekends);
+  }
   applyAppearancePrefs();
 }
 
@@ -1034,6 +1055,19 @@ export function applyAppearancePrefs(): void {
     document.documentElement.style.setProperty("--sidebar-width", `${sidebarW}px`);
     document.documentElement.style.setProperty("--list-width", `${listW}px`);
   }
+}
+
+export function resetAppearancePrefs(): void {
+  setAccentPref("#28CD41");
+  setBackdropPref("neutral");
+  setDensityPref("comfortable");
+  setReaderZoomPref(100);
+  setReaderTypographyPref({ fontFamily: "system", lineHeight: "normal", width: "full" });
+  setDateGroupsPref(true);
+  setShowAvatarsPref(true);
+  setSidebarWidthPref(220);
+  setListWidthPref(320);
+  applyAppearancePrefs();
 }
 
 const DATE_GROUPS_KEY = "lm-mail:date-groups:v1";
@@ -1061,6 +1095,8 @@ export interface ComposeDefaultsPref {
   readonly fontSizePx: number;
   readonly autoCc: string;
   readonly autoBcc: string;
+  readonly signaturePlacement?: "above" | "below";
+  readonly omitSignatureOnReply?: boolean;
 }
 
 const COMPOSE_DEFAULTS_KEY = "lm-mail:compose-defaults:v1";
@@ -1078,12 +1114,21 @@ export function getComposeDefaultsPref(): ComposeDefaultsPref {
             : 14,
         autoCc: typeof p.autoCc === "string" ? p.autoCc : "",
         autoBcc: typeof p.autoBcc === "string" ? p.autoBcc : "",
+        signaturePlacement: p.signaturePlacement === "below" ? "below" : "above",
+        omitSignatureOnReply: Boolean(p.omitSignatureOnReply),
       };
     }
   } catch {
     // ignore
   }
-  return { fontFamily: "", fontSizePx: 14, autoCc: "", autoBcc: "" };
+  return {
+    fontFamily: "",
+    fontSizePx: 14,
+    autoCc: "",
+    autoBcc: "",
+    signaturePlacement: "above",
+    omitSignatureOnReply: false,
+  };
 }
 
 export function setComposeDefaultsPref(next: ComposeDefaultsPref): void {
@@ -1605,6 +1650,80 @@ export function getCalendarEventTemplatesPref(): CalendarEventTemplate[] {
 export function setCalendarEventTemplatesPref(list: readonly CalendarEventTemplate[]): void {
   try {
     localStorage.setItem(CAL_TPL_KEY, JSON.stringify(list));
+  } catch {
+    // ignore
+  }
+}
+
+export interface WorkingHoursPref {
+  readonly enabled: boolean;
+  readonly startHour: number;
+  readonly endHour: number;
+}
+
+const WORK_HOURS_KEY = "lm-mail:cal-working-hours:v1";
+
+export function getWorkingHoursPref(): WorkingHoursPref {
+  try {
+    const raw = localStorage.getItem(WORK_HOURS_KEY);
+    if (!raw) return { enabled: true, startHour: 9, endHour: 17 };
+    const p = JSON.parse(raw) as Partial<WorkingHoursPref>;
+    const startHour = Math.max(0, Math.min(22, Number(p.startHour ?? 9)));
+    const endHour = Math.max(startHour + 1, Math.min(24, Number(p.endHour ?? 17)));
+    return {
+      enabled: p.enabled !== false,
+      startHour: Number.isFinite(startHour) ? startHour : 9,
+      endHour: Number.isFinite(endHour) ? endHour : 17,
+    };
+  } catch {
+    return { enabled: true, startHour: 9, endHour: 17 };
+  }
+}
+
+export function setWorkingHoursPref(next: WorkingHoursPref): void {
+  try {
+    localStorage.setItem(WORK_HOURS_KEY, JSON.stringify(next));
+    window.dispatchEvent(new Event("lm-working-hours-changed"));
+  } catch {
+    // ignore
+  }
+}
+
+export type WeekStartDay = 0 | 1;
+
+const WEEK_START_KEY = "lm-mail:cal-week-start:v1";
+
+export function getWeekStartDayPref(): WeekStartDay {
+  try {
+    return localStorage.getItem(WEEK_START_KEY) === "1" ? 1 : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function setWeekStartDayPref(day: WeekStartDay): void {
+  try {
+    localStorage.setItem(WEEK_START_KEY, String(day));
+    window.dispatchEvent(new Event("lm-week-start-changed"));
+  } catch {
+    // ignore
+  }
+}
+
+const HIDE_WEEKENDS_KEY = "lm-mail:cal-hide-weekends:v1";
+
+export function getHideWeekendsPref(): boolean {
+  try {
+    return localStorage.getItem(HIDE_WEEKENDS_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function setHideWeekendsPref(hide: boolean): void {
+  try {
+    localStorage.setItem(HIDE_WEEKENDS_KEY, hide ? "1" : "0");
+    window.dispatchEvent(new Event("lm-hide-weekends-changed"));
   } catch {
     // ignore
   }

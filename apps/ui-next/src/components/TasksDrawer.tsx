@@ -79,6 +79,10 @@ export function TasksDrawer({
   const [notice, setNotice] = useState("");
   const [upcomingOpen, setUpcomingOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  const [drawerFilter, setDrawerFilter] = useState<"all" | "today" | "overdue">("all");
+  const [drawerSearch, setDrawerSearch] = useState("");
+  const [newDue, setNewDue] = useState<"today" | "tomorrow" | "none">("today");
+  const [newHighPri, setNewHighPri] = useState(false);
 
   const reload = useCallback(async () => {
     try {
@@ -101,8 +105,16 @@ export function TasksDrawer({
     const ov: TaskDto[] = [];
     const td: TaskDto[] = [];
     const up: TaskDto[] = [];
+    const q = drawerSearch.trim().toLowerCase();
     for (const t of tasks) {
       if (t.status === "COMPLETED" || t.status === "CANCELLED") continue;
+      if (
+        q &&
+        !t.summary.toLowerCase().includes(q) &&
+        !(t.description ?? "").toLowerCase().includes(q)
+      ) {
+        continue;
+      }
       const dIso = taskDayIso(t);
       if (isOverdueTask(t, todayIso, nowSec)) {
         ov.push(t);
@@ -118,7 +130,7 @@ export function TasksDrawer({
     td.sort(byDue);
     up.sort(byDue);
     return { overdue: ov, today: td, upcoming: up };
-  }, [tasks, todayIso, nextWeekIso, nowSec]);
+  }, [tasks, todayIso, nextWeekIso, nowSec, drawerSearch]);
 
   const handleQuickAdd = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -126,18 +138,25 @@ export function TasksDrawer({
     if (!title || busy) return;
     setBusy(true);
     setError("");
+    const dueUtc =
+      newDue === "today"
+        ? todayDueUtc()
+        : newDue === "tomorrow"
+          ? computeSnoozeDue("tomorrow").dueUtc
+          : null;
     try {
       await saveTask({
         id: null,
         calendarId: null,
         summary: title,
         description: "",
-        priority: 0,
-        dueUtc: todayDueUtc(),
-        isAllDay: true,
+        priority: newHighPri ? 1 : 0,
+        dueUtc,
+        isAllDay: newDue !== "none",
         rrule: null,
       });
       setNewTitle("");
+      setNewHighPri(false);
       await reload();
       onTasksChanged?.();
     } catch (err) {
@@ -337,11 +356,75 @@ export function TasksDrawer({
       <form className="tasks-drawer-add" onSubmit={(e) => void handleQuickAdd(e)}>
         <input
           type="text"
-          placeholder="+ Add task for today…"
+          placeholder={
+            newDue === "today"
+              ? "+ Add task for today…"
+              : newDue === "tomorrow"
+                ? "+ Add task for tomorrow…"
+                : "+ Add undated task…"
+          }
           value={newTitle}
           onChange={(e) => setNewTitle(e.currentTarget.value)}
         />
+        <div className="tasks-drawer-add-opts" role="group" aria-label="Quick-add options">
+          {(
+            [
+              ["today", "Today"],
+              ["tomorrow", "Tomorrow"],
+              ["none", "No date"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              className={`qf-pill${newDue === id ? " active" : ""}`}
+              onClick={() => setNewDue(id)}
+            >
+              {label}
+            </button>
+          ))}
+          <button
+            type="button"
+            className={`qf-pill${newHighPri ? " active" : ""}`}
+            title="Mark as high priority"
+            aria-pressed={newHighPri}
+            onClick={() => setNewHighPri((v) => !v)}
+          >
+            !
+          </button>
+        </div>
       </form>
+
+      <div className="tasks-drawer-filters">
+        <div role="tablist" aria-label="Filter drawer tasks" style={{ display: "flex", gap: 4 }}>
+          {(
+            [
+              ["all", "All"],
+              ["today", "Today"],
+              ["overdue", "Overdue"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={drawerFilter === id}
+              className={`qf-pill${drawerFilter === id ? " active" : ""}`}
+              onClick={() => setDrawerFilter(id)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <input
+          type="search"
+          className="tasks-drawer-search"
+          aria-label="Search tasks"
+          placeholder="Search…"
+          value={drawerSearch}
+          onChange={(e) => setDrawerSearch(e.currentTarget.value)}
+        />
+      </div>
 
       {selectedMessage && (
         <button
@@ -366,27 +449,36 @@ export function TasksDrawer({
       )}
 
       <div className="tasks-drawer-scroll">
-        {overdue.length > 0 && (
+        {(drawerFilter === "all" || drawerFilter === "overdue") && (
+          drawerFilter === "overdue" && overdue.length === 0 ? (
+            <section className="tasks-drawer-sec">
+              <h4 className="tasks-drawer-sec-hdr">Overdue (0)</h4>
+              <div className="tasks-drawer-empty">No overdue tasks.</div>
+            </section>
+          ) : overdue.length > 0 ? (
+            <section className="tasks-drawer-sec">
+              <h4 className="tasks-drawer-sec-hdr is-overdue">
+                Overdue ({overdue.length})
+              </h4>
+              {overdue.map((t) => renderRow(t, true))}
+            </section>
+          ) : null
+        )}
+
+        {(drawerFilter === "all" || drawerFilter === "today") && (
           <section className="tasks-drawer-sec">
-            <h4 className="tasks-drawer-sec-hdr is-overdue">
-              Overdue ({overdue.length})
-            </h4>
-            {overdue.map((t) => renderRow(t, true))}
+            <h4 className="tasks-drawer-sec-hdr">Today ({today.length})</h4>
+            {today.length === 0 ? (
+              <div className="tasks-drawer-empty">
+                Nothing due today. Add a task above or drag an email here.
+              </div>
+            ) : (
+              today.map((t) => renderRow(t, false))
+            )}
           </section>
         )}
 
-        <section className="tasks-drawer-sec">
-          <h4 className="tasks-drawer-sec-hdr">Today ({today.length})</h4>
-          {today.length === 0 ? (
-            <div className="tasks-drawer-empty">
-              Nothing due today. Add a task above or drag an email here.
-            </div>
-          ) : (
-            today.map((t) => renderRow(t, false))
-          )}
-        </section>
-
-        {upcoming.length > 0 && (
+        {drawerFilter === "all" && upcoming.length > 0 && (
           <section className="tasks-drawer-sec">
             <button
               type="button"

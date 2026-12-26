@@ -11,6 +11,7 @@
   --bg-raised: #FFFFFF;
   --sidebar-blur: blur(30px) saturate(180%);
   --fill-selected: #28CD41;
+  --accent: var(--fill-selected);
   --fill-selected-inactive: #D4D4D6;
   --fill-hover: rgba(0, 0, 0, 0.045);
   --text-primary: #000000;

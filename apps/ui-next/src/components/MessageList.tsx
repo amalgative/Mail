@@ -66,6 +66,7 @@ interface Props {
   readonly onSetFlagColour?: (colourMask: number) => void;
   readonly quickFilter?: ListQuickFilter;
   readonly onQuickFilterChange?: (f: ListQuickFilter) => void;
+  readonly accountFilterOptions?: readonly { readonly id: number; readonly label: string }[];
   readonly showInboxCategories?: boolean;
   readonly inboxCategory?: InboxCategory;
   readonly onInboxCategoryChange?: (c: InboxCategory) => void;
@@ -74,6 +75,7 @@ interface Props {
   readonly emptyableLabel?: "Trash" | "Junk" | null;
   readonly onEmptyMailbox?: () => void;
   readonly onSaveSearch?: () => void;
+  readonly onFilterFromSender?: (senderAddr: string) => void;
   readonly onSearchServer?: () => void;
   readonly searchServerBusy?: boolean;
   readonly searchServerNote?: string;
@@ -163,6 +165,18 @@ export function MessageList(p: Props) {
   const searching = !isEmpty(p.query);
   const qf = p.quickFilter ?? "all";
   const icat = p.inboxCategory ?? "all";
+  const [sortReversed, setSortReversed] = useState(false);
+  const [unreadFirst, setUnreadFirst] = useState(false);
+  const [accountFilterId, setAccountFilterId] = useState<number | null>(null);
+  useEffect(() => {
+    if (!p.accountFilterOptions || p.accountFilterOptions.length <= 1) {
+      setAccountFilterId(null);
+      return;
+    }
+    if (accountFilterId !== null && !p.accountFilterOptions.some((o) => o.id === accountFilterId)) {
+      setAccountFilterId(null);
+    }
+  }, [p.accountFilterOptions, accountFilterId]);
 
   const allLoadedMessages: readonly Message[] = (() => {
     if (!p.window) return p.messages;
@@ -175,7 +189,12 @@ export function MessageList(p: Props) {
   })();
 
   const sourcePool =
-    p.window && ((p.showInboxCategories && icat !== "all") || qf !== "all")
+    p.window &&
+    ((p.showInboxCategories && icat !== "all") ||
+      qf !== "all" ||
+      sortReversed ||
+      unreadFirst ||
+      accountFilterId !== null)
       ? allLoadedMessages
       : p.messages;
 
@@ -204,6 +223,7 @@ export function MessageList(p: Props) {
     if (qf === "unread" && !m.unread) return false;
     if (qf === "flagged" && !m.flagged) return false;
     if (qf === "attachments" && !m.files?.length) return false;
+    if (accountFilterId !== null && m.accountId !== accountFilterId) return false;
     if (p.showInboxCategories && icat !== "all") {
       const addr = (m.from.addr ?? "").trim().toLowerCase();
       const isVip = Boolean(addr && p.contactLookup?.get(addr)?.isVip);
@@ -212,7 +232,13 @@ export function MessageList(p: Props) {
     return searching || qf !== "all" || icat !== "all" || m.parent === undefined || p.openThreads.has(m.parent);
   });
 
-  const sorted = [...visible].sort(SORTS[p.sort]);
+  const sorted = [...visible].sort((a, b) => {
+    if (unreadFirst && a.unread !== b.unread) {
+      return a.unread ? -1 : 1;
+    }
+    const base = SORTS[p.sort](a, b);
+    return sortReversed ? -base : base;
+  });
 
   // Display order is computed, not assumed: children are placed under their
   // parent here rather than requiring the fixture array to be hand-sorted,
@@ -242,6 +268,9 @@ export function MessageList(p: Props) {
     p.window !== undefined &&
     !searching &&
     qf === "all" &&
+    !sortReversed &&
+    !unreadFirst &&
+    accountFilterId === null &&
     (!p.showInboxCategories || icat === "all");
   const scroller = useRef<HTMLDivElement>(null);
   const [confirmEmpty, setConfirmEmpty] = useState(false);
@@ -384,11 +413,27 @@ export function MessageList(p: Props) {
             className={`lhead-o${p.sort === k ? " on" : ""}`}
             role="button"
             tabIndex={0}
-            onClick={() => p.onSort(k)}
+            title={p.sort === k ? "Click again to flip sort order" : `Sort by ${k}`}
+            onClick={() => {
+              if (p.sort === k) setSortReversed((r) => !r);
+              else {
+                setSortReversed(false);
+                p.onSort(k);
+              }
+            }}
           >
             {k[0]!.toUpperCase() + k.slice(1)}
+            {p.sort === k ? (sortReversed ? " ↑" : " ↓") : ""}
           </span>
         ))}
+        <span
+          className={`lhead-o${unreadFirst ? " on" : ""}`}
+          role="button"
+          tabIndex={0}
+          onClick={() => setUnreadFirst((v) => !v)}
+        >
+          Unread first
+        </span>
         <span
           className={`lhead-o${p.grouped ? " on" : ""}`}
           role="button"
@@ -443,6 +488,62 @@ export function MessageList(p: Props) {
               onClick={() => p.onQuickFilterChange!(id)}
             >
               {label}
+            </button>
+          ))}
+          <button
+            type="button"
+            className={`list-filter-pill list-sort-ctrl${sortReversed ? " active" : ""}`}
+            title={sortReversed ? "Oldest / ascending first (click to reverse)" : "Newest / descending first (click to reverse)"}
+            onClick={() => setSortReversed((v) => !v)}
+          >
+            {sortReversed ? "↑ Oldest" : "↓ Newest"}
+          </button>
+          <button
+            type="button"
+            className={`list-filter-pill${unreadFirst ? " active" : ""}`}
+            title="Pin unread messages to the top of the list"
+            onClick={() => setUnreadFirst((v) => !v)}
+          >
+            Unread 1st
+          </button>
+          {rows.some((m) => m.unread) && (
+            <button
+              type="button"
+              className="list-filter-pill"
+              title="Jump to next unread message"
+              onClick={() => {
+                const curIdx = rows.findIndex((m) => p.selection.has(m.id));
+                const after = rows.slice(curIdx + 1).find((m) => m.unread);
+                const target = after ?? rows.find((m) => m.unread);
+                if (target) p.onSelect(target.id, { range: false, toggle: false });
+              }}
+            >
+              Next Unread
+            </button>
+          )}
+        </div>
+      )}
+      {p.accountFilterOptions && p.accountFilterOptions.length > 1 && (
+        <div className="list-filter-bar" role="tablist" aria-label="Filter by account">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={accountFilterId === null}
+            className={`list-filter-pill${accountFilterId === null ? " active" : ""}`}
+            onClick={() => setAccountFilterId(null)}
+          >
+            All
+          </button>
+          {p.accountFilterOptions.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              role="tab"
+              aria-selected={accountFilterId === opt.id}
+              className={`list-filter-pill${accountFilterId === opt.id ? " active" : ""}`}
+              onClick={() => setAccountFilterId((cur) => (cur === opt.id ? null : opt.id))}
+            >
+              {opt.label}
             </button>
           ))}
         </div>
@@ -874,6 +975,39 @@ export function MessageList(p: Props) {
             <span>Delete</span>
             <span className="maccel" />
           </button>
+          {ctxMenu.senderAddr && (
+            <>
+              <div className="msep" />
+              {p.onFilterFromSender && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="mi ctx-item"
+                  onClick={() => {
+                    p.onFilterFromSender!(ctxMenu.senderAddr);
+                    setCtxMenu(null);
+                  }}
+                >
+                  <span className="mcheck" />
+                  <span>More from this sender</span>
+                  <span className="maccel" />
+                </button>
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                className="mi ctx-item"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(ctxMenu.senderAddr);
+                  setCtxMenu(null);
+                }}
+              >
+                <span className="mcheck" />
+                <span>Copy sender email</span>
+                <span className="maccel" />
+              </button>
+            </>
+          )}
           {p.showInboxCategories && p.onRecategorizeSender && ctxMenu.senderAddr && (
             <>
               <div className="msep" />

@@ -38,6 +38,7 @@ interface TasksViewProps {
   readonly refreshTick?: number;
   readonly onCountChange?: (activeCount: number) => void;
   readonly onOpenMessage?: (messageId: number) => void;
+  readonly onScheduleTask?: (task: TaskDto) => void;
 }
 
 const LIST_COLOURS = ["#3B82F6", "#10B981", "#F59E0B", "#EF4444", "#8B5CF6", "#EC4899"] as const;
@@ -167,6 +168,7 @@ export function TasksView({
   refreshTick = 0,
   onCountChange,
   onOpenMessage,
+  onScheduleTask,
 }: TasksViewProps) {
   const [tasks, setTasks] = useState<TaskDto[]>([]);
   const [lists, setLists] = useState<TaskListDto[]>([]);
@@ -177,6 +179,13 @@ export function TasksView({
   const [status, setStatus] = useState("");
   const [syncing, setSyncing] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [deletedTaskUndo, setDeletedTaskUndo] = useState<TaskDto | null>(null);
+  const undoTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current !== null) window.clearTimeout(undoTimerRef.current);
+    };
+  }, []);
 
   // Quick-add state
   const quickInputRef = useRef<HTMLInputElement | null>(null);
@@ -486,10 +495,45 @@ export function TasksView({
   };
 
   const handleDelete = async (id: number) => {
+    const deleted = tasks.find((t) => t.id === id) ?? null;
     setError("");
     try {
       await deleteTask(id);
       if (selectedId === id) setSelectedId(null);
+      if (deleted) {
+        setDeletedTaskUndo(deleted);
+        if (undoTimerRef.current !== null) window.clearTimeout(undoTimerRef.current);
+        undoTimerRef.current = window.setTimeout(() => setDeletedTaskUndo(null), 10_000);
+      }
+      await reload();
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const handleUndoDelete = async () => {
+    const d = deletedTaskUndo;
+    if (!d) return;
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    setDeletedTaskUndo(null);
+    setError("");
+    try {
+      const restored = await saveTask({
+        id: null,
+        calendarId: d.calendarId,
+        summary: d.summary,
+        description: d.description,
+        status: d.status,
+        priority: d.priority,
+        dueUtc: d.dueUtc,
+        isAllDay: d.isAllDay,
+        rrule: d.rrule,
+      });
+      setSelectedId(restored.id);
+      setStatus("Restored task.");
       await reload();
     } catch (err) {
       setError(String(err));
@@ -766,10 +810,39 @@ export function TasksView({
     { filter: "completed", label: "Completed", count: counts.completed, tone: "" },
   ];
 
+  const handleDuplicateTask = async () => {
+    if (!selectedTask) return;
+    setError("");
+    try {
+      const created = await saveTask({
+        id: null,
+        calendarId: selectedTask.calendarId,
+        summary: `${selectedTask.summary} (Copy)`,
+        description: selectedTask.description,
+        status: "NEEDS-ACTION",
+        priority: selectedTask.priority,
+        dueUtc: selectedTask.dueUtc,
+        isAllDay: selectedTask.isAllDay,
+        rrule: selectedTask.rrule,
+      });
+      setSelectedId(created.id);
+      setStatus("Duplicated task.");
+      await reload();
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
   const onListKeyDown = (e: React.KeyboardEvent) => {
-    if (visibleTasks.length === 0) return;
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    const k = e.key.toLowerCase();
+    if (k === "n") {
+      e.preventDefault();
+      quickInputRef.current?.focus();
+      return;
+    }
+    if (visibleTasks.length === 0) return;
     const idx = visibleTasks.findIndex((t) => t.id === selectedId);
     if (e.key === "ArrowDown") {
       e.preventDefault();
@@ -785,6 +858,41 @@ export function TasksView({
     } else if (e.key === "Delete" && selectedTask) {
       e.preventDefault();
       void handleDelete(selectedTask.id);
+    } else if (k === "t" && selectedTask) {
+      e.preventDefault();
+      const dueUtc = Math.floor(Date.parse(`${localTodayIso()}T00:00:00Z`) / 1000);
+      void saveTask({
+        id: selectedTask.id,
+        calendarId: selectedTask.calendarId,
+        summary: selectedTask.summary,
+        description: selectedTask.description,
+        status: selectedTask.status,
+        priority: selectedTask.priority,
+        dueUtc,
+        isAllDay: true,
+        rrule: selectedTask.rrule,
+      }).then(async () => {
+        setStatus("Set due Today.");
+        await reload();
+      });
+    } else if (k === "p" && selectedTask) {
+      e.preventDefault();
+      const cur = selectedTask.priority;
+      const next = cur === 0 ? 1 : cur <= 4 ? 5 : cur === 5 ? 9 : 0;
+      void saveTask({
+        id: selectedTask.id,
+        calendarId: selectedTask.calendarId,
+        summary: selectedTask.summary,
+        description: selectedTask.description,
+        status: selectedTask.status,
+        priority: next,
+        dueUtc: selectedTask.dueUtc,
+        isAllDay: selectedTask.isAllDay,
+        rrule: selectedTask.rrule,
+      }).then(async () => {
+        setStatus(`Priority set to ${priorityLabel(next) || "None"}.`);
+        await reload();
+      });
     }
   };
 
@@ -1095,6 +1203,31 @@ export function TasksView({
             )}
           </div>
         </form>
+
+        {deletedTaskUndo && (
+          <div className="tasks-undo-bar" role="status">
+            <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              Deleted “{deletedTaskUndo.summary}”
+            </span>
+            <button type="button" className="btn primary" onClick={() => void handleUndoDelete()}>
+              Undo
+            </button>
+            <button
+              type="button"
+              className="btn"
+              aria-label="Dismiss undo"
+              onClick={() => {
+                if (undoTimerRef.current !== null) {
+                  window.clearTimeout(undoTimerRef.current);
+                  undoTimerRef.current = null;
+                }
+                setDeletedTaskUndo(null);
+              }}
+            >
+              ×
+            </button>
+          </div>
+        )}
 
         {status && !error && (
           <div className="tasks-status" role="status">
@@ -1421,6 +1554,23 @@ export function TasksView({
               >
                 Delete
               </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void handleDuplicateTask()}
+              >
+                Duplicate
+              </button>
+              {onScheduleTask && (
+                <button
+                  type="button"
+                  className="btn"
+                  title="Time-block this task on Calendar"
+                  onClick={() => onScheduleTask(selectedTask)}
+                >
+                  Schedule
+                </button>
+              )}
               <button
                 type="button"
                 className="btn primary"

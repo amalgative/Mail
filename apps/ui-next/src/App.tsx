@@ -2343,6 +2343,41 @@ export function App() {
     [anchor, order, virtualWindow],
   );
 
+  const stepSelection = useCallback(
+    (forward: boolean) => {
+      if (virtualWindow && virtualWindow.total > 0) {
+        const curIdx = selectedId !== undefined ? virtualWindow.indexOfId(selectedId) : -1;
+        const nextIdx =
+          curIdx === -1
+            ? forward
+              ? 0
+              : virtualWindow.total - 1
+            : Math.max(0, Math.min(virtualWindow.total - 1, curIdx + (forward ? 1 : -1)));
+        virtualWindow.ensure(nextIdx, nextIdx + 1);
+        const hit = virtualWindow.at(nextIdx);
+        if (hit) {
+          pendingVirtualSelectRef.current = null;
+          select(hit.id, { range: false, toggle: false });
+        } else {
+          pendingVirtualSelectRef.current = nextIdx;
+        }
+      } else {
+        const curIdx = selectedId !== undefined ? order.indexOf(selectedId) : -1;
+        const nextIdx =
+          curIdx === -1
+            ? forward
+              ? 0
+              : order.length - 1
+            : Math.max(0, Math.min(order.length - 1, curIdx + (forward ? 1 : -1)));
+        const nextId = order[nextIdx];
+        if (nextId !== undefined) {
+          select(nextId, { range: false, toggle: false });
+        }
+      }
+    },
+    [virtualWindow, selectedId, order, select],
+  );
+
   // Commit deferred keyboard navigation once the target virtual page lands.
   useEffect(() => {
     const target = pendingVirtualSelectRef.current;
@@ -3462,35 +3497,7 @@ export function App() {
         ) {
           e.preventDefault();
           const forward = e.key === "ArrowDown" || e.key === "j";
-          if (virtualWindow && virtualWindow.total > 0) {
-            const curIdx = selectedId !== undefined ? virtualWindow.indexOfId(selectedId) : -1;
-            const nextIdx =
-              curIdx === -1
-                ? forward
-                  ? 0
-                  : virtualWindow.total - 1
-                : Math.max(0, Math.min(virtualWindow.total - 1, curIdx + (forward ? 1 : -1)));
-            virtualWindow.ensure(nextIdx, nextIdx + 1);
-            const hit = virtualWindow.at(nextIdx);
-            if (hit) {
-              pendingVirtualSelectRef.current = null;
-              select(hit.id, { range: false, toggle: false });
-            } else {
-              pendingVirtualSelectRef.current = nextIdx;
-            }
-          } else {
-            const curIdx = selectedId !== undefined ? order.indexOf(selectedId) : -1;
-            const nextIdx =
-              curIdx === -1
-                ? forward
-                  ? 0
-                  : order.length - 1
-                : Math.max(0, Math.min(order.length - 1, curIdx + (forward ? 1 : -1)));
-            const nextId = order[nextIdx];
-            if (nextId !== undefined) {
-              select(nextId, { range: false, toggle: false });
-            }
-          }
+          stepSelection(forward);
         } else if (
           mode === "mail" &&
           !typing &&
@@ -4482,6 +4489,27 @@ export function App() {
               setMode("mail");
               select(msgId, { range: false, toggle: false });
             }}
+            onScheduleTask={(task) => {
+              const now = Math.floor(Date.now() / 1000);
+              const baseStart =
+                task.dueUtc && !task.isAllDay
+                  ? task.dueUtc
+                  : task.dueUtc
+                    ? Math.floor(
+                        new Date(`${new Date(task.dueUtc * 1000).toISOString().slice(0, 10)}T09:00:00`).getTime() /
+                          1000,
+                      )
+                    : Math.ceil(now / 1800) * 1800;
+              setCalEventSeed({
+                summary: task.summary,
+                description: task.description,
+                attendees: [],
+                startUtc: baseStart,
+                endUtc: baseStart + 1800,
+              });
+              setCalAnchor(new Date(baseStart * 1000));
+              setMode("calendar");
+            }}
           />
           </Suspense>
         ) : (
@@ -4825,10 +4853,33 @@ export function App() {
           {...(searchUsedIndex !== undefined ? { searchUsedIndex } : {})}
           onSelect={select}
           onContextAction={onContextAction}
+          onFilterFromSender={onFilterFromSender}
           {...(source === "store" ? { onRowAction } : {})}
           {...(source === "store" ? { onSetFlagColour } : {})}
           quickFilter={quickFilter}
           onQuickFilterChange={setQuickFilter}
+          {...(source === "store" && unifiedView !== null && statuses && statuses.length > 1
+            ? {
+                accountFilterOptions: (() => {
+                  const domCounts = new Map<string, number>();
+                  for (const st of statuses) {
+                    const dom = st.displayName.includes("@")
+                      ? (st.displayName.split("@")[1] ?? st.displayName)
+                      : st.displayName;
+                    domCounts.set(dom, (domCounts.get(dom) ?? 0) + 1);
+                  }
+                  return statuses.map((st) => {
+                    const dom = st.displayName.includes("@")
+                      ? (st.displayName.split("@")[1] ?? st.displayName)
+                      : st.displayName;
+                    return {
+                      id: Number(st.id),
+                      label: (domCounts.get(dom) ?? 0) > 1 ? st.displayName : dom,
+                    };
+                  });
+                })(),
+              }
+            : {})}
           showInboxCategories={
             source === "store" &&
             inboxCatsEnabled &&
@@ -5052,6 +5103,49 @@ export function App() {
           {...(source === "store" ? { onCleanupSender } : {})}
           focusMode={focusMode}
           onToggleFocusMode={() => setFocusMode((v) => !v)}
+          onPrevMessage={() => stepSelection(false)}
+          onNextMessage={() => stepSelection(true)}
+          onSelectAll={() => {
+            const ids = virtualWindow && virtualWindow.total > 0
+              ? (() => {
+                  const out: number[] = [];
+                  for (let i = 0; i < virtualWindow.total; i++) {
+                    const row = virtualWindow.at(i);
+                    if (row) out.push(row.id);
+                  }
+                  return out.length > 0 ? out : order;
+                })()
+              : order;
+            if (ids.length > 0) setSelection(new Set(ids));
+          }}
+          onSelectUnread={() => {
+            const unreadIds: number[] = [];
+            if (virtualWindow && virtualWindow.total > 0) {
+              for (let i = 0; i < virtualWindow.total; i++) {
+                const row = virtualWindow.at(i);
+                if (row?.unread) unreadIds.push(row.id);
+              }
+            } else {
+              for (const m of messages) {
+                if (m.unread) unreadIds.push(m.id);
+              }
+            }
+            setSelection(new Set(unreadIds));
+          }}
+          onInvertSelection={() => {
+            const allIds = virtualWindow && virtualWindow.total > 0
+              ? (() => {
+                  const out: number[] = [];
+                  for (let i = 0; i < virtualWindow.total; i++) {
+                    const row = virtualWindow.at(i);
+                    if (row) out.push(row.id);
+                  }
+                  return out.length > 0 ? out : order;
+                })()
+              : order;
+            setSelection((prev) => new Set(allIds.filter((id) => !prev.has(id))));
+          }}
+          onClearSelection={() => setSelection(new Set())}
           {...(source === "store"
             ? {
                 onSetThreadRead: (ids: readonly number[], read: boolean) => {

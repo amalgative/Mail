@@ -9,6 +9,31 @@ export interface PaletteItem {
   readonly run: () => void;
 }
 
+const RECENT_CMDS_KEY = "lm-mail:recent-commands:v1";
+const MAX_RECENT_CMDS = 6;
+
+function loadRecentCmdIds(): string[] {
+  try {
+    const raw = localStorage.getItem(RECENT_CMDS_KEY);
+    const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+    return Array.isArray(parsed)
+      ? parsed.filter((x): x is string => typeof x === "string").slice(0, MAX_RECENT_CMDS)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function recordRecentCmdId(id: string): void {
+  try {
+    const prev = loadRecentCmdIds();
+    const next = [id, ...prev.filter((x) => x !== id)].slice(0, MAX_RECENT_CMDS);
+    localStorage.setItem(RECENT_CMDS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+}
+
 export function CommandPalette({
   items,
   onClose,
@@ -18,6 +43,7 @@ export function CommandPalette({
 }) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
+  const [recentIds] = useState<string[]>(() => loadRecentCmdIds());
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -26,14 +52,38 @@ export function CommandPalette({
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return items;
-    return items.filter(
-      (it) =>
-        it.label.toLowerCase().includes(q) ||
-        it.group.toLowerCase().includes(q) ||
-        (it.hint ?? "").toLowerCase().includes(q),
-    );
-  }, [items, query]);
+    if (!q) {
+      if (recentIds.length === 0) return items;
+      const byId = new Map(items.map((it) => [it.id, it]));
+      const recents: PaletteItem[] = [];
+      const seen = new Set<string>();
+      for (const id of recentIds) {
+        const found = byId.get(id);
+        if (found) {
+          recents.push({ ...found, group: `Recent · ${found.group}` });
+          seen.add(id);
+        }
+      }
+      return [...recents, ...items.filter((it) => !seen.has(it.id))];
+    }
+    const score = (it: PaletteItem): number => {
+      const lbl = it.label.toLowerCase();
+      const grp = it.group.toLowerCase();
+      const hint = (it.hint ?? "").toLowerCase();
+      if (lbl === q) return 0;
+      if (lbl.startsWith(q)) return 1;
+      if (lbl.includes(` ${q}`)) return 2;
+      if (lbl.includes(q)) return 3;
+      if (grp.startsWith(q) || hint.startsWith(q)) return 4;
+      if (grp.includes(q) || hint.includes(q)) return 5;
+      return -1;
+    };
+    return items
+      .map((it) => ({ it, s: score(it) }))
+      .filter((x) => x.s >= 0)
+      .sort((a, b) => a.s - b.s)
+      .map((x) => x.it);
+  }, [items, query, recentIds]);
 
   useEffect(() => {
     setActive(0);
@@ -41,6 +91,7 @@ export function CommandPalette({
 
   const runItem = (item: PaletteItem | undefined) => {
     if (!item) return;
+    recordRecentCmdId(item.id);
     onClose();
     item.run();
   };

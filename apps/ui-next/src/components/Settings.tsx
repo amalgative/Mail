@@ -30,12 +30,19 @@ import {
   getShowAvatarsPref,
   getSkippedUpdateVersionPref,
   getSnoozePresetsPref,
+  getWorkingHoursPref,
+  setWorkingHoursPref,
+  type WorkingHoursPref,
+  getWeekStartDayPref,
+  setWeekStartDayPref,
+  type WeekStartDay,
   getUndoHoldSecs,
   MARK_READ_DELAY_OPTIONS,
   MAX_UNDO_HOLD_SECS,
   saveEmailTemplatesPref,
   saveNamedSignatures,
   setAccentPref,
+  resetAppearancePrefs,
   setAutoCheckUpdatesPref,
   setAutoDownloadUpdatesPref,
   setComposeDefaultsPref,
@@ -348,6 +355,8 @@ export function Settings({
   const [flagLabels, setFlagLabelsState] = useState<Record<number, string>>(() => getFlagLabelsPref());
   const [quickChipsText, setQuickChipsText] = useState<string>(() => getQuickReplyChipsPref().join("\n"));
   const [snoozePref, setSnoozePrefState] = useState<SnoozePresetsPref>(() => getSnoozePresetsPref());
+  const [workHours, setWorkHoursState] = useState<WorkingHoursPref>(() => getWorkingHoursPref());
+  const [weekStartDay, setWeekStartDayState] = useState<WeekStartDay>(() => getWeekStartDayPref());
   const rulesImportRef = useRef<HTMLInputElement | null>(null);
   const startResize = (edge: "e" | "s" | "se", e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -456,6 +465,7 @@ export function Settings({
   );
   const [skippedVersion, setSkippedVersion] = useState<string>(() => getSkippedUpdateVersionPref());
   const [showAvatars, setShowAvatars] = useState<boolean>(() => getShowAvatarsPref());
+  const [confirmResetApp, setConfirmResetApp] = useState(false);
   const [showDateGroups, setShowDateGroups] = useState<boolean>(() => getDateGroupsPref());
   const [quietHours, setQuietHours] = useState<QuietHoursPref>(() => getQuietHoursPref());
   const [storageInfo, setStorageInfo] = useState<StorageBreakdownDto | null>(null);
@@ -475,6 +485,8 @@ export function Settings({
   const [editingTplId, setEditingTplId] = useState<string | null>(null);
   const [blockedFilter, setBlockedFilter] = useState("");
   const [blockedMsg, setBlockedMsg] = useState("");
+  const [ruleSearch, setRuleSearch] = useState("");
+  const [ruleStatusFilter, setRuleStatusFilter] = useState<"all" | "enabled" | "disabled">("all");
   const [davSources, setDavSources] = useState<readonly DavSourceDto[]>([]);
   const [davKind, setDavKind] = useState<"caldav" | "carddav">("caldav");
   const [davName, setDavName] = useState("");
@@ -813,7 +825,39 @@ export function Settings({
           {tab === "general" && (
             <div className="prefs-section-stack">
               <div className="prefs-card">
-                <h3 className="prefs-card-title" style={{ marginBottom: 10 }}>Appearance</h3>
+                <div className="ar-header-row" style={{ marginBottom: 10 }}>
+                  <h3 className="prefs-card-title" style={{ margin: 0 }}>Appearance</h3>
+                  {confirmResetApp ? (
+                    <div style={{ display: "inline-flex", gap: 6 }}>
+                      <button
+                        type="button"
+                        className="btn danger"
+                        onClick={() => {
+                          resetAppearancePrefs();
+                          setAccent("#28CD41");
+                          setBackdrop("neutral");
+                          setDensity("comfortable");
+                          setShowDateGroups(true);
+                          setShowAvatars(true);
+                          setConfirmResetApp(false);
+                        }}
+                      >
+                        Confirm Reset
+                      </button>
+                      <button type="button" className="btn" onClick={() => setConfirmResetApp(false)}>
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => setConfirmResetApp(true)}
+                    >
+                      Reset Appearance
+                    </button>
+                  )}
+                </div>
                 <div className="prefs-form">
               <label className="prefs-label" htmlFor="pref-theme">
                 Theme:
@@ -1534,6 +1578,73 @@ export function Settings({
                     />
                   </label>
                 </div>
+                <h3 className="prefs-card-title" style={{ margin: "14px 0 8px" }}>Calendar Working Hours</h3>
+                <div className="shortcut-grid">
+                  <label className="shortcut-edit-row">
+                    <span>Shade off-hours</span>
+                    <input
+                      type="checkbox"
+                      checked={workHours.enabled}
+                      onChange={(e) => {
+                        const next = { ...workHours, enabled: e.currentTarget.checked };
+                        setWorkHoursState(next);
+                        setWorkingHoursPref(next);
+                      }}
+                    />
+                  </label>
+                  <label className="shortcut-edit-row">
+                    <span>Start hour (0–22)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={22}
+                      className="shortcut-key-input"
+                      value={workHours.startHour}
+                      onChange={(e) => {
+                        const s = Math.max(0, Math.min(22, Number(e.currentTarget.value) || 0));
+                        const next = {
+                          ...workHours,
+                          startHour: s,
+                          endHour: Math.max(s + 1, workHours.endHour),
+                        };
+                        setWorkHoursState(next);
+                        setWorkingHoursPref(next);
+                      }}
+                    />
+                  </label>
+                  <label className="shortcut-edit-row">
+                    <span>End hour (1–24)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={24}
+                      className="shortcut-key-input"
+                      value={workHours.endHour}
+                      onChange={(e) => {
+                        const end = Math.max(workHours.startHour + 1, Math.min(24, Number(e.currentTarget.value) || 17));
+                        const next = { ...workHours, endHour: end };
+                        setWorkHoursState(next);
+                        setWorkingHoursPref(next);
+                      }}
+                    />
+                  </label>
+                  <label className="shortcut-edit-row">
+                    <span>Week starts on</span>
+                    <select
+                      className="tasks-select"
+                      aria-label="First day of week"
+                      value={weekStartDay}
+                      onChange={(e) => {
+                        const next: WeekStartDay = e.currentTarget.value === "1" ? 1 : 0;
+                        setWeekStartDayState(next);
+                        setWeekStartDayPref(next);
+                      }}
+                    >
+                      <option value={0}>Sunday</option>
+                      <option value={1}>Monday</option>
+                    </select>
+                  </label>
+                </div>
               </div>
             </div>
           )}
@@ -2139,6 +2250,45 @@ export function Settings({
                       }}
                     />
                   </div>
+
+                  <label className="prefs-label" htmlFor="pref-sig-place">Reply signature:</label>
+                  <div className="prefs-control">
+                    <select
+                      id="pref-sig-place"
+                      aria-label="Signature placement on replies"
+                      value={composeDef.signaturePlacement ?? "above"}
+                      onChange={(e) => {
+                        const next = {
+                          ...composeDef,
+                          signaturePlacement: (e.currentTarget.value === "below" ? "below" : "above") as "above" | "below",
+                        };
+                        setComposeDef(next);
+                        setComposeDefaultsPref(next);
+                      }}
+                    >
+                      <option value="above">Above quoted text</option>
+                      <option value="below">Below quoted text</option>
+                    </select>
+                  </div>
+
+                  <span className="prefs-label">Replies:</span>
+                  <div className="prefs-control">
+                    <label className="prefs-check">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(composeDef.omitSignatureOnReply)}
+                        onChange={(e) => {
+                          const next = {
+                            ...composeDef,
+                            omitSignatureOnReply: e.currentTarget.checked,
+                          };
+                          setComposeDef(next);
+                          setComposeDefaultsPref(next);
+                        }}
+                      />
+                      <span>Omit signature on replies and forwards</span>
+                    </label>
+                  </div>
                 </div>
               </div>
               <div className="prefs-card">
@@ -2717,82 +2867,154 @@ export function Settings({
                 </div>
               {rules.length === 0 ? (
                 <p className="prefs-note">No mail rules yet.</p>
-              ) : (
-                rules.map((r, idx) => (
-                  <div key={String(r.id)} className="prefs-list-row">
-                    <label style={{ display: "inline-flex", alignItems: "center", gap: 7, flex: "1 1 auto", minWidth: 0 }}>
+              ) : (() => {
+                const rq = ruleSearch.trim().toLowerCase();
+                const filteredRules = rules.filter((r) => {
+                  if (ruleStatusFilter === "enabled" && !r.enabled) return false;
+                  if (ruleStatusFilter === "disabled" && r.enabled) return false;
+                  if (!rq) return true;
+                  const hay = [
+                    r.name,
+                    ...r.conditions.map((c) => `${c.kind} ${"value" in c ? c.value : ""}`),
+                    ...r.actions.map((a) => a.kind),
+                  ]
+                    .join(" ")
+                    .toLowerCase();
+                  return hay.includes(rq);
+                });
+                return (
+                  <>
+                    <div className="rules-filter-row">
                       <input
-                        type="checkbox"
-                        checked={r.enabled}
-                        onChange={(e) => {
-                          const on = e.currentTarget.checked;
-                          void callHost("save_rule", {
-                            rule: { ...r, id: Number(r.id), enabled: on },
-                          }).then(() => {
-                            setRules((prev) =>
-                              prev.map((x) => (x.id === r.id ? { ...x, enabled: on } : x)),
-                            );
-                          });
-                        }}
+                        type="search"
+                        className="prefs-search-input"
+                        aria-label="Filter rules"
+                        placeholder="Filter rules by name, condition, or action…"
+                        value={ruleSearch}
+                        onChange={(e) => setRuleSearch(e.currentTarget.value)}
                       />
-                      <span style={{ opacity: r.enabled ? 1 : 0.55 }}>{r.name}</span>
-                    </label>
-                    <div style={{ display: "inline-flex", gap: 4 }}>
-                      <button
-                        type="button"
-                        className="btn"
-                        disabled={idx === 0}
-                        title="Move up"
-                        onClick={() => {
-                          const prev = rules[idx - 1]!;
-                          void Promise.all([
-                            callHost("save_rule", { rule: { ...r, id: Number(r.id), sortOrder: prev.sortOrder } }),
-                            callHost("save_rule", { rule: { ...prev, id: Number(prev.id), sortOrder: r.sortOrder } }),
-                          ]).then(async () => {
-                            const refreshed = await callHost<Rule[]>("list_rules");
-                            if (refreshed) setRules(refreshed);
-                          });
-                        }}
-                      >
-                        ↑
-                      </button>
-                      <button
-                        type="button"
-                        className="btn"
-                        disabled={idx === rules.length - 1}
-                        title="Move down"
-                        onClick={() => {
-                          const next = rules[idx + 1]!;
-                          void Promise.all([
-                            callHost("save_rule", { rule: { ...r, id: Number(r.id), sortOrder: next.sortOrder } }),
-                            callHost("save_rule", { rule: { ...next, id: Number(next.id), sortOrder: r.sortOrder } }),
-                          ]).then(async () => {
-                            const refreshed = await callHost<Rule[]>("list_rules");
-                            if (refreshed) setRules(refreshed);
-                          });
-                        }}
-                      >
-                        ↓
-                      </button>
-                      <button
-                        type="button"
-                        className="btn danger"
-                        onClick={() => {
-                          void callHost<boolean>("delete_rule", {
-                            ruleId: Number(r.id),
-                          }).then((ok) => {
-                            if (ok) {
-                              setRules((prev) => prev.filter((x) => x.id !== r.id));
-                            }
-                          });
-                        }}
-                      >
-                        Delete
-                      </button>
+                      {(
+                        [
+                          ["all", "All"],
+                          ["enabled", "Enabled"],
+                          ["disabled", "Disabled"],
+                        ] as const
+                      ).map(([id, label]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          className={`qf-pill${ruleStatusFilter === id ? " active" : ""}`}
+                          onClick={() => setRuleStatusFilter(id)}
+                        >
+                          {label}
+                        </button>
+                      ))}
                     </div>
-                  </div>
-                ))
-              )}
+                    {filteredRules.length === 0 ? (
+                      <p className="prefs-note">No rules match this filter.</p>
+                    ) : (
+                      filteredRules.map((r) => {
+                        const origIdx = rules.findIndex((x) => x.id === r.id);
+                        return (
+                          <div key={String(r.id)} className="prefs-list-row">
+                            <label style={{ display: "inline-flex", alignItems: "center", gap: 7, flex: "1 1 auto", minWidth: 0 }}>
+                              <input
+                                type="checkbox"
+                                checked={r.enabled}
+                                onChange={(e) => {
+                                  const on = e.currentTarget.checked;
+                                  void callHost("save_rule", {
+                                    rule: { ...r, id: Number(r.id), enabled: on },
+                                  }).then(() => {
+                                    setRules((prev) =>
+                                      prev.map((x) => (x.id === r.id ? { ...x, enabled: on } : x)),
+                                    );
+                                  });
+                                }}
+                              />
+                              <span style={{ opacity: r.enabled ? 1 : 0.55 }}>{r.name}</span>
+                            </label>
+                            <div style={{ display: "inline-flex", gap: 4 }}>
+                              <button
+                                type="button"
+                                className="btn"
+                                disabled={origIdx <= 0}
+                                title="Move up"
+                                onClick={() => {
+                                  const prev = rules[origIdx - 1]!;
+                                  void Promise.all([
+                                    callHost("save_rule", { rule: { ...r, id: Number(r.id), sortOrder: prev.sortOrder } }),
+                                    callHost("save_rule", { rule: { ...prev, id: Number(prev.id), sortOrder: r.sortOrder } }),
+                                  ]).then(async () => {
+                                    const refreshed = await callHost<Rule[]>("list_rules");
+                                    if (refreshed) setRules(refreshed);
+                                  });
+                                }}
+                              >
+                                ↑
+                              </button>
+                              <button
+                                type="button"
+                                className="btn"
+                                disabled={origIdx >= rules.length - 1}
+                                title="Move down"
+                                onClick={() => {
+                                  const next = rules[origIdx + 1]!;
+                                  void Promise.all([
+                                    callHost("save_rule", { rule: { ...r, id: Number(r.id), sortOrder: next.sortOrder } }),
+                                    callHost("save_rule", { rule: { ...next, id: Number(next.id), sortOrder: r.sortOrder } }),
+                                  ]).then(async () => {
+                                    const refreshed = await callHost<Rule[]>("list_rules");
+                                    if (refreshed) setRules(refreshed);
+                                  });
+                                }}
+                              >
+                                ↓
+                              </button>
+                              <button
+                                type="button"
+                                className="btn"
+                                title="Duplicate rule"
+                                onClick={() => {
+                                  void callHost("save_rule", {
+                                    rule: {
+                                      ...r,
+                                      id: null,
+                                      name: `${r.name} (Copy)`,
+                                      sortOrder: rules.length,
+                                    },
+                                  }).then(async () => {
+                                    const refreshed = await callHost<Rule[]>("list_rules");
+                                    if (refreshed) setRules(refreshed);
+                                    setRuleStatus(`Duplicated "${r.name}".`);
+                                  });
+                                }}
+                              >
+                                Duplicate
+                              </button>
+                              <button
+                                type="button"
+                                className="btn danger"
+                                onClick={() => {
+                                  void callHost<boolean>("delete_rule", {
+                                    ruleId: Number(r.id),
+                                  }).then((ok) => {
+                                    if (ok) {
+                                      setRules((prev) => prev.filter((x) => x.id !== r.id));
+                                    }
+                                  });
+                                }}
+                              >
+                                Delete
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </>
+                );
+              })()}
               </div>
 
               <div className="prefs-card">

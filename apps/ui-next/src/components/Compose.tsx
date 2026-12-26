@@ -12,6 +12,7 @@ import {
   getCryptoPrefs,
   getEmailTemplatesPref,
   getNamedSignatures,
+  getSnoozePresetsPref,
   getSpellcheckPref,
   getUndoHoldSecs,
   saveEmailTemplatesPref,
@@ -321,7 +322,7 @@ function RecipientField({
 
   return (
     <div className="cfield ac-anchor">
-      <label htmlFor={id}>{label}</label>
+      <label htmlFor={id}>{label}{recipients.length >= 2 ? ` (${recipients.length})` : ""}</label>
       <span className="ctokens">
         {recipients.map((r, i) => (
           <span
@@ -668,6 +669,17 @@ export function Compose() {
   const [perMessageHoldSecs, setPerMessageHoldSecs] = useState<number | null>(null);
   const [customSendAt, setCustomSendAt] = useState(() => defaultLocalDatetime(3600 * 1000));
   const [emojiTab, setEmojiTab] = useState("smileys");
+  const [recentEmojis, setRecentEmojis] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem("lm-mail:recent-emojis:v1");
+      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+      return Array.isArray(parsed)
+        ? parsed.filter((x): x is string => typeof x === "string").slice(0, 8)
+        : [];
+    } catch {
+      return [];
+    }
+  });
   const [emojiQuery, setEmojiQuery] = useState("");
   const [slashQuery, setSlashQuery] = useState<string | null>(null);
   const [slashIdx, setSlashIdx] = useState(0);
@@ -1066,6 +1078,24 @@ export function Compose() {
       }
     } catch {
       // ignore
+    }
+    const cDef = getComposeDefaultsPref();
+    if (!cDef.omitSignatureOnReply && !initialBody.includes("\n-- \n")) {
+      const savedSigs = getNamedSignatures(String(seed.accountId));
+      const defSig = savedSigs.find((s) => s.isDefault) ?? savedSigs[0];
+      let sigTxt = defSig?.text.trim() ?? "";
+      if (!sigTxt) {
+        const fetched = await callHost<string | null>("get_signature", {
+          accountId: Number(seed.accountId),
+        }).catch(() => null);
+        sigTxt = (fetched ?? "").trim();
+      }
+      if (sigTxt) {
+        initialBody =
+          cDef.signaturePlacement === "below"
+            ? `${initialBody.trimEnd()}\n\n-- \n${sigTxt}`
+            : `\n\n-- \n${sigTxt}\n\n${initialBody.trimStart()}`;
+      }
     }
     if (bodyRef.current) {
       bodyRef.current.innerText = initialBody;
@@ -1812,6 +1842,15 @@ export function Compose() {
     (emoji: string) => {
       restoreSelectionRange();
       document.execCommand("insertText", false, emoji);
+      setRecentEmojis((prev) => {
+        const next = [emoji, ...prev.filter((x) => x !== emoji)].slice(0, 8);
+        try {
+          localStorage.setItem("lm-mail:recent-emojis:v1", JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
       markDirty();
       setOpenPopover(null);
     },
@@ -1963,7 +2002,11 @@ export function Compose() {
             >
               <Icon name="clock" size={14} />
             </span>
-            {openPopover === "schedule" && (
+            {openPopover === "schedule" && (() => {
+              const sp = getSnoozePresetsPref();
+              const fmtHr = (h: number) =>
+                new Date(2000, 0, 1, h, 0).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+              return (
               <div className="schedule-popover" role="dialog" aria-label="Schedule send">
                 <div className="schedule-title">Send Later</div>
                 <button
@@ -1978,12 +2021,12 @@ export function Compose() {
                   className="schedule-opt"
                   onClick={() => {
                     const d = new Date();
-                    if (d.getHours() < 17) d.setHours(18, 0, 0, 0);
-                    else d.setTime(d.getTime() + 3 * 3600 * 1000);
+                    if (d.getHours() < sp.eveningHour - 1) d.setHours(sp.eveningHour, 0, 0, 0);
+                    else d.setTime(d.getTime() + sp.laterHours * 3600 * 1000);
                     void send(false, Math.floor(d.getTime() / 1000));
                   }}
                 >
-                  Later today
+                  Later today ({fmtHr(sp.eveningHour)})
                 </button>
                 <button
                   type="button"
@@ -1991,11 +2034,11 @@ export function Compose() {
                   onClick={() => {
                     const d = new Date();
                     d.setDate(d.getDate() + 1);
-                    d.setHours(9, 0, 0, 0);
+                    d.setHours(sp.morningHour, 0, 0, 0);
                     void send(false, Math.floor(d.getTime() / 1000));
                   }}
                 >
-                  Tomorrow morning (9:00 AM)
+                  Tomorrow morning ({fmtHr(sp.morningHour)})
                 </button>
                 <button
                   type="button"
@@ -2004,11 +2047,11 @@ export function Compose() {
                     const d = new Date();
                     const daysUntilMon = ((8 - d.getDay()) % 7) || 7;
                     d.setDate(d.getDate() + daysUntilMon);
-                    d.setHours(9, 0, 0, 0);
+                    d.setHours(sp.morningHour, 0, 0, 0);
                     void send(false, Math.floor(d.getTime() / 1000));
                   }}
                 >
-                  Monday morning (9:00 AM)
+                  Monday morning ({fmtHr(sp.morningHour)})
                 </button>
                 <div className="schedule-custom">
                   <input
@@ -2050,7 +2093,8 @@ export function Compose() {
                   </div>
                 </div>
               </div>
-            )}
+              );
+            })()}
           </span>
 
           {/* 3. Text formatting options toggle */}
@@ -2140,6 +2184,22 @@ export function Compose() {
                   value={emojiQuery}
                   onChange={(e) => setEmojiQuery(e.currentTarget.value)}
                 />
+                {!emojiQuery.trim() && recentEmojis.length > 0 && (
+                  <div className="emoji-recent-row" aria-label="Recent emojis">
+                    <span className="emoji-recent-lbl">Recent</span>
+                    {recentEmojis.map((em, i) => (
+                      <button
+                        key={`rec-${em}-${i}`}
+                        type="button"
+                        className="emoji-btn"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => insertEmoji(em)}
+                      >
+                        {em}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 {!emojiQuery.trim() && (
                   <div className="emoji-tabs" role="tablist">
                     {EMOJI_CATEGORIES.map((c) => (
@@ -2300,6 +2360,74 @@ export function Compose() {
                   }}
                 >
                   Insert Availability
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ width: "100%", justifyContent: "center", marginTop: 4 }}
+                  title="Remove quoted reply/forward history below your message"
+                  onClick={() => {
+                    setOpenPopover(null);
+                    let changed = false;
+                    if (markdownMode) {
+                      const m = /^On .+ wrote:\s*$|^-{3,}\s*Original Message|^>{1,}\s?/m.exec(mdText);
+                      if (m && m.index !== undefined) {
+                        const trimmed = mdText.slice(0, m.index).trimEnd();
+                        if (trimmed !== mdText) {
+                          setMdText(trimmed);
+                          changed = true;
+                        }
+                      }
+                    } else if (bodyRef.current) {
+                      const bqs = bodyRef.current.querySelectorAll("blockquote");
+                      if (bqs.length > 0) {
+                        bqs.forEach((bq) => bq.remove());
+                        changed = true;
+                      }
+                      const rawTxt = bodyRef.current.innerText;
+                      const trimmed = rawTxt
+                        .replace(/\nOn [^\n]+ wrote:\s*[\s\S]*$/i, "")
+                        .replace(/\n-{3,}\s*Original Message[\s\S]*$/i, "")
+                        .replace(/\n(?:>.*(?:\n|$))+$/, "")
+                        .trimEnd();
+                      if (trimmed !== rawTxt.trimEnd()) {
+                        bodyRef.current.innerText = trimmed;
+                        changed = true;
+                      }
+                    }
+                    if (changed) {
+                      markDirty();
+                      setStatus("Trimmed quoted reply text.");
+                    } else {
+                      setStatus("No quoted text found.");
+                    }
+                  }}
+                >
+                  Trim Quoted Reply
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ width: "100%", justifyContent: "center", marginTop: 4 }}
+                  disabled={recipients.length + cc.length + bcc.length === 0}
+                  onClick={() => {
+                    setOpenPopover(null);
+                    const seen = new Set<string>();
+                    const list: string[] = [];
+                    for (const r of [...recipients, ...cc, ...bcc]) {
+                      const k = r.value.toLowerCase();
+                      if (!seen.has(k)) {
+                        seen.add(k);
+                        list.push(r.value);
+                      }
+                    }
+                    void navigator.clipboard?.writeText(list.join(", ")).then(
+                      () => setStatus(`Copied ${list.length} recipient${list.length === 1 ? "" : "s"}.`),
+                      () => setStatus("Clipboard unavailable."),
+                    );
+                  }}
+                >
+                  Copy All Recipients
                 </button>
                 {graphEnabled && (
                   <label className="msgopt-item">
@@ -2817,28 +2945,55 @@ export function Compose() {
             markDirty();
           }}
           trailing={
-            <span
-              className="cc-toggle"
-              role="button"
-              tabIndex={0}
-              aria-expanded={showCc || showBcc}
-              onClick={() => {
-                const next = !(showCc || showBcc);
-                setShowCc(next);
-                setShowBcc(next);
-                setComposeUiPrefs({ showCc: next, showBcc: next });
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault();
+            <span className="compose-to-trailing">
+              {recipients.length >= 2 && (
+                <button
+                  type="button"
+                  className="cc-toggle"
+                  title="Move all To recipients into Bcc"
+                  onClick={() => {
+                    const seen = new Set(bcc.map((x) => x.value.toLowerCase()));
+                    const merged = [...bcc];
+                    for (const addr of recipients) {
+                      if (!seen.has(addr.value.toLowerCase())) {
+                        seen.add(addr.value.toLowerCase());
+                        merged.push(addr);
+                      }
+                    }
+                    setBcc(merged);
+                    setRecipients([]);
+                    setShowBcc(true);
+                    setComposeUiPrefs({ showBcc: true });
+                    setStatus("Moved To recipients to Bcc");
+                    markDirty();
+                  }}
+                >
+                  → Bcc
+                </button>
+              )}
+              <span
+                className="cc-toggle"
+                role="button"
+                tabIndex={0}
+                aria-expanded={showCc || showBcc}
+                onClick={() => {
                   const next = !(showCc || showBcc);
                   setShowCc(next);
                   setShowBcc(next);
                   setComposeUiPrefs({ showCc: next, showBcc: next });
-                }
-              }}
-            >
-              Cc/Bcc
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    const next = !(showCc || showBcc);
+                    setShowCc(next);
+                    setShowBcc(next);
+                    setComposeUiPrefs({ showCc: next, showBcc: next });
+                  }
+                }}
+              >
+                Cc/Bcc
+              </span>
             </span>
           }
         />
@@ -2856,6 +3011,26 @@ export function Compose() {
               setCc(next);
               markDirty();
             }}
+            {...(recipients.length > 0 && cc.length > 0
+              ? {
+                  trailing: (
+                    <button
+                      type="button"
+                      className="cc-toggle"
+                      title="Swap To and Cc recipients"
+                      onClick={() => {
+                        const prevTo = recipients;
+                        setRecipients(cc);
+                        setCc(prevTo);
+                        setStatus("Swapped To and Cc recipients");
+                        markDirty();
+                      }}
+                    >
+                      Swap To↔Cc
+                    </button>
+                  ),
+                }
+              : {})}
           />
         )}
         {showBcc && (
@@ -3356,7 +3531,7 @@ export function Compose() {
               <Icon name="paperclip" size={12} />
               <span>{a.filename}</span>
               <span className="cattach-size">{formatBytes(a.size)}</span>
-              {amCfg?.connected && (
+          {amCfg?.connected && (
                 <button
                   type="button"
                   className="cattach-offload"
@@ -3378,6 +3553,19 @@ export function Compose() {
               </span>
             </span>
           ))}
+          {attachments.length >= 2 && (
+            <button
+              type="button"
+              className="btn-draft"
+              onClick={() => {
+                setAttachments([]);
+                setStatus("Cleared all attachments");
+                markDirty();
+              }}
+            >
+              Clear All ({attachments.length})
+            </button>
+          )}
           {amCfg?.connected && (
             <button
               type="button"
@@ -3460,6 +3648,18 @@ export function Compose() {
         >
           {richText ? "Rich text" : "Plain text"}
         </span>
+        {(() => {
+          void dirtyTick;
+          const rawStats = markdownMode ? mdText : (bodyRef.current?.innerText ?? "");
+          const trimmedStats = rawStats.trim();
+          const words = trimmedStats ? trimmedStats.split(/\s+/).length : 0;
+          const chars = trimmedStats.length;
+          return (
+            <span className="compose-word-count" aria-live="off">
+              {words} {words === 1 ? "word" : "words"} · {chars} chars
+            </span>
+          );
+        })()}
         {namedSigs.length > 0 && (
           <select
             className="compose-sig-select"

@@ -5834,11 +5834,11 @@ button.acct-backoff-btn:hover {
   padding: 2px 8px;
   font-size: 0.68rem;
   font-weight: 600;
-  color: var(--accent);
+  color: var(--fill-selected);
 }
 .cal-join-btn {
   margin-right: auto;
-  color: var(--accent);
+  color: var(--fill-selected);
   font-weight: 600;
 }
 .contact-recent-msgs {
@@ -5899,9 +5899,9 @@ button.acct-backoff-btn:hover {
 
 .ob-provider-pill.active,
 .ob-auth-pill.active {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-ink);
+  background: var(--fill-selected);
+  border-color: var(--fill-selected);
+  color: #ffffff;
 }
 
 .ob-auth-toggle {
@@ -5925,9 +5925,9 @@ button.acct-backoff-btn:hover {
   gap: 6px;
   padding: 10px 12px;
   margin: 6px 0 10px;
-  border: 1px solid var(--hairline);
+  border: 1px solid var(--separator);
   border-radius: 6px;
-  background: var(--surface-panel);
+  background: var(--bg-raised);
 }
 
 .ob-check {
@@ -5935,7 +5935,7 @@ button.acct-backoff-btn:hover {
   align-items: center;
   gap: 6px;
   font-size: 12px;
-  color: var(--ink-2);
+  color: var(--text-secondary);
 }
 
 .amalgative-status-row {
@@ -5944,9 +5944,9 @@ button.acct-backoff-btn:hover {
   gap: 8px;
   padding: 8px 10px;
   margin-bottom: 10px;
-  border: 1px solid var(--hairline);
+  border: 1px solid var(--separator);
   border-radius: 6px;
-  background: var(--surface-panel);
+  background: var(--bg-raised);
   font-size: 12.5px;
 }
 
@@ -5967,16 +5967,16 @@ button.acct-backoff-btn:hover {
   align-items: center;
   gap: 10px;
   padding: 8px 14px;
-  border-bottom: 1px solid var(--hairline);
-  background: color-mix(in srgb, var(--accent) 12%, var(--surface-chrome));
+  border-bottom: 1px solid var(--separator);
+  background: color-mix(in srgb, var(--fill-selected) 12%, var(--bg-chrome));
   font-size: 12.5px;
 }
 
 .am-banner-badge {
   padding: 2px 7px;
   border-radius: 99px;
-  background: var(--accent);
-  color: var(--accent-ink);
+  background: var(--fill-selected);
+  color: #ffffff;
   font-size: 10.5px;
   font-weight: 600;
   text-transform: uppercase;
@@ -5993,8 +5993,8 @@ button.acct-backoff-btn:hover {
 
 .am-inline-panel {
   padding: 8px 14px;
-  border-bottom: 1px solid var(--hairline);
-  background: var(--surface-chrome);
+  border-bottom: 1px solid var(--separator);
+  background: var(--bg-chrome);
   font-size: 12px;
 }
 
@@ -6018,17 +6018,17 @@ button.acct-backoff-btn:hover {
   align-items: center;
   padding: 2px 7px;
   border-radius: 99px;
-  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--ink);
+  border: 1px solid color-mix(in srgb, var(--fill-selected) 45%, transparent);
+  background: color-mix(in srgb, var(--fill-selected) 14%, transparent);
+  color: var(--text-primary);
   font-size: 11px;
   font-weight: 500;
 }
 
 .cattach-offload {
-  border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent);
+  border: 1px solid color-mix(in srgb, var(--fill-selected) 50%, transparent);
   background: transparent;
-  color: var(--ink);
+  color: var(--text-primary);
   border-radius: 4px;
   padding: 1px 6px;
   font-size: 10.5px;
@@ -6036,12 +6036,12 @@ button.acct-backoff-btn:hover {
 }
 
 .cattach-offload:hover {
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  background: color-mix(in srgb, var(--fill-selected) 16%, transparent);
 }
 
 .cattach-note {
   font-size: 11px;
-  color: var(--ink-2);
+  color: var(--text-secondary);
 }
 
 .mentions-view {
@@ -6054,7 +6054,7 @@ button.acct-backoff-btn:hover {
   min-height: 0;
   padding: 16px 20px;
   overflow-y: auto;
-  background: var(--surface-content);
+  background: var(--bg-content);
 }
 
 .mentions-header {
@@ -6082,7 +6082,7 @@ button.acct-backoff-btn:hover {
   align-items: center;
   gap: 8px;
   padding: 48px 16px;
-  color: var(--ink-2);
+  color: var(--text-secondary);
   font-size: 13px;
 }
 
@@ -6097,13 +6097,13 @@ button.acct-backoff-btn:hover {
 
 .mention-card {
   padding: 12px 14px;
-  border: 1px solid var(--hairline);
+  border: 1px solid var(--separator);
   border-radius: 8px;
-  background: var(--surface-panel);
+  background: var(--bg-raised);
 }
 
 .mention-card.unread {
-  border-inline-start: 3px solid var(--accent);
+  border-inline-start: 3px solid var(--fill-selected);
 }
 
 .mention-top {
@@ -6117,16 +6117,16 @@ button.acct-backoff-btn:hover {
 .mention-kind {
   padding: 1px 6px;
   border-radius: 4px;
-  border: 1px solid var(--hairline);
+  border: 1px solid var(--separator);
   font-size: 10.5px;
   text-transform: capitalize;
-  color: var(--ink-2);
+  color: var(--text-secondary);
 }
 
 .mention-time {
   margin-inline-start: auto;
   font-size: 11px;
-  color: var(--ink-2);
+  color: var(--text-secondary);
 }
 
 .mention-excerpt {
@@ -6164,9 +6164,9 @@ button.acct-backoff-btn:hover {
 .vault-card {
   margin: 12px 0;
   padding: 12px;
-  border: 1px solid var(--hair);
+  border: 1px solid var(--separator);
   border-radius: 8px;
-  background: var(--bg-2);
+  background: var(--bg-raised);
 }
 
 .followup-due {
@@ -6187,10 +6187,10 @@ button.acct-backoff-btn:hover {
 .vault-unlock-banner input {
   height: 26px;
   padding: 0 8px;
-  border: 1px solid var(--hair);
+  border: 1px solid var(--separator);
   border-radius: 5px;
-  background: var(--bg-1);
-  color: var(--ink-1);
+  background: var(--bg-content);
+  color: var(--text-primary);
   font-size: 12px;
 }
 
@@ -6205,9 +6205,9 @@ button.acct-backoff-btn:hover {
   gap: 10px;
   padding: 7px 12px;
   border-radius: 8px;
-  background: var(--bg-2);
-  color: var(--ink-1);
-  border: 1px solid var(--hair);
+  background: var(--bg-raised);
+  color: var(--text-primary);
+  border: 1px solid var(--separator);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
   font-size: 12.5px;
 }
@@ -6215,23 +6215,23 @@ button.acct-backoff-btn:hover {
 .mail-undo-btn {
   padding: 3px 9px;
   border-radius: 5px;
-  border: 1px solid var(--accent);
+  border: 1px solid var(--fill-selected);
   background: transparent;
-  color: var(--accent);
+  color: var(--fill-selected);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
 }
 
 .mail-undo-btn:hover {
-  background: var(--accent);
+  background: var(--fill-selected);
   color: #fff;
 }
 
 .mail-undo-dismiss {
   border: none;
   background: transparent;
-  color: var(--ink-2);
+  color: var(--text-secondary);
   font-size: 15px;
   line-height: 1;
   cursor: pointer;
@@ -6241,7 +6241,7 @@ button.acct-backoff-btn:hover {
 .status-doctor-pill {
   border: none;
   background: transparent;
-  color: var(--ink-2);
+  color: var(--text-secondary);
   font: inherit;
   cursor: pointer;
   padding: 0 4px;
@@ -6251,7 +6251,7 @@ button.acct-backoff-btn:hover {
 }
 
 .status-doctor-pill:hover {
-  color: var(--ink-1);
+  color: var(--text-primary);
   text-decoration: underline;
 }
 
@@ -6293,9 +6293,9 @@ button.acct-backoff-btn:hover {
   align-items: center;
   gap: 10px;
   padding: 8px 10px;
-  border: 1px solid var(--hair);
+  border: 1px solid var(--separator);
   border-radius: 7px;
-  background: var(--bg-2);
+  background: var(--bg-raised);
 }
 
 .doctor-row-main {
@@ -6310,7 +6310,7 @@ button.acct-backoff-btn:hover {
 
 .doctor-row-detail {
   font-size: 12px;
-  color: var(--ink-2);
+  color: var(--text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -6318,7 +6318,7 @@ button.acct-backoff-btn:hover {
 
 .doctor-row-meta {
   font-size: 11px;
-  color: var(--ink-2);
+  color: var(--text-secondary);
   white-space: nowrap;
 }
 
@@ -6335,9 +6335,9 @@ button.acct-backoff-btn:hover {
   justify-content: space-between;
   gap: 8px;
   padding: 6px 10px;
-  border: 1px solid var(--hair);
+  border: 1px solid var(--separator);
   border-radius: 6px;
-  background: var(--bg-2);
+  background: var(--bg-raised);
   font-size: 12px;
 }
 
@@ -6346,23 +6346,23 @@ button.acct-backoff-btn:hover {
   flex-wrap: wrap;
   gap: 5px;
   padding: 6px 8px;
-  border-bottom: 1px solid var(--hair);
+  border-bottom: 1px solid var(--separator);
 }
 
 .search-chip {
   padding: 2px 8px;
   border-radius: 999px;
-  border: 1px solid var(--hair);
-  background: var(--bg-2);
-  color: var(--ink-2);
+  border: 1px solid var(--separator);
+  background: var(--bg-raised);
+  color: var(--text-secondary);
   font-size: 11px;
   cursor: pointer;
 }
 
 .search-chip.is-active,
 .search-chip:hover {
-  border-color: var(--accent);
-  color: var(--accent);
+  border-color: var(--fill-selected);
+  color: var(--fill-selected);
 }
 
 /* --- v0.2.23: Row Hover Actions, Sender Trust Badges & Quick Look Meta --- */
@@ -6940,14 +6940,14 @@ button.acct-backoff-btn:hover {
   font-weight: 700;
   line-height: 14px;
   text-align: center;
-  background: var(--accent);
+  background: var(--fill-selected);
   color: #fff;
   pointer-events: none;
   font-variant-numeric: tabular-nums;
 }
 
 .ml-hl {
-  background: color-mix(in srgb, var(--accent) 28%, transparent);
+  background: color-mix(in srgb, var(--fill-selected) 28%, transparent);
   color: inherit;
   border-radius: 2px;
   padding: 0 1px;
@@ -7001,8 +7001,8 @@ button.acct-backoff-btn:hover {
 }
 
 .tasks-smart-card.active {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--fill-selected);
+  border-color: var(--fill-selected);
   color: #fff;
 }
 
@@ -7018,7 +7018,7 @@ button.acct-backoff-btn:hover {
 }
 
 .tasks-smart-card.tone-today:not(.active) .tasks-smart-count {
-  color: var(--accent);
+  color: var(--fill-selected);
 }
 
 .tasks-smart-card.tone-high:not(.active) .tasks-smart-count {
@@ -7138,7 +7138,7 @@ button.acct-backoff-btn:hover {
 }
 
 .tasks-list-row.active {
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  background: color-mix(in srgb, var(--fill-selected) 18%, transparent);
 }
 
 .tasks-list-btn {
@@ -7295,7 +7295,7 @@ button.acct-backoff-btn:hover {
 }
 
 .tasks-qa-input:focus {
-  outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  outline: 2px solid color-mix(in srgb, var(--fill-selected) 45%, transparent);
   outline-offset: -1px;
 }
 
@@ -7345,8 +7345,8 @@ button.acct-backoff-btn:hover {
 }
 
 .task-row.active {
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  background: color-mix(in srgb, var(--fill-selected) 14%, transparent);
+  border-color: color-mix(in srgb, var(--fill-selected) 40%, transparent);
 }
 
 .task-row.is-done {
@@ -7375,8 +7375,8 @@ button.acct-backoff-btn:hover {
 }
 
 .task-check.checked {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--fill-selected);
+  border-color: var(--fill-selected);
 }
 
 .task-row-body {
@@ -7514,7 +7514,7 @@ button.acct-backoff-btn:hover {
   appearance: none;
   border: none;
   background: transparent;
-  color: var(--accent);
+  color: var(--fill-selected);
   font-size: 11.5px;
   cursor: pointer;
   align-self: flex-start;
@@ -7591,7 +7591,7 @@ button.acct-backoff-btn:hover {
   flex: 1 1 auto;
   min-width: 0;
   padding: 6px 10px;
-  border-radius: var(--radius-control);
+  border-radius: var(--radius-selection);
   border: 1px solid var(--separator);
   background: var(--bg-input, var(--bg-raised));
   color: var(--text-primary);
@@ -7626,7 +7626,7 @@ button.acct-backoff-btn:hover {
   gap: 12px;
   padding: 10px 12px;
   border: 1px solid var(--separator);
-  border-radius: var(--radius-control);
+  border-radius: var(--radius-selection);
   background: var(--bg-raised);
 }
 
@@ -7974,7 +7974,7 @@ button.acct-backoff-btn:hover {
   appearance: none;
   border: none;
   background: transparent;
-  color: var(--accent);
+  color: var(--fill-selected);
   font: inherit;
   font-size: 11px;
   cursor: pointer;
@@ -7988,8 +7988,8 @@ button.acct-backoff-btn:hover {
   padding: 1px 5px;
   margin-top: 2px;
   border-radius: 4px;
-  border: 1px dashed color-mix(in srgb, var(--accent) 50%, var(--separator));
-  background: color-mix(in srgb, var(--accent) 10%, var(--bg-raised));
+  border: 1px dashed color-mix(in srgb, var(--fill-selected) 50%, var(--separator));
+  background: color-mix(in srgb, var(--fill-selected) 10%, var(--bg-raised));
   color: var(--text-primary);
   font-size: 11px;
   line-height: 1.3;
@@ -8016,7 +8016,7 @@ button.acct-backoff-btn:hover {
   height: 12px;
   flex: 0 0 12px;
   border-radius: 3px;
-  border: 1.4px solid var(--accent);
+  border: 1.4px solid var(--fill-selected);
   background: transparent;
   color: #fff;
   display: inline-flex;
@@ -8027,7 +8027,7 @@ button.acct-backoff-btn:hover {
 }
 
 .cal-task-check.checked {
-  background: var(--accent);
+  background: var(--fill-selected);
 }
 
 .cal-task-block {
@@ -8040,8 +8040,8 @@ button.acct-backoff-btn:hover {
   gap: 5px;
   padding: 2px 6px;
   border-radius: 5px;
-  border: 1px dashed color-mix(in srgb, var(--accent) 60%, var(--separator));
-  background: color-mix(in srgb, var(--accent) 16%, var(--bg-raised));
+  border: 1px dashed color-mix(in srgb, var(--fill-selected) 60%, var(--separator));
+  background: color-mix(in srgb, var(--fill-selected) 16%, var(--bg-raised));
   color: var(--text-primary);
   font-size: 11px;
   cursor: grab;
@@ -8076,8 +8076,8 @@ button.acct-backoff-btn:hover {
   border-radius: 999px;
   font-size: 10px;
   font-weight: 600;
-  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--separator));
-  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--fill-selected) 45%, var(--separator));
+  color: var(--fill-selected);
 }
 
 /* ── Mail Today / Tasks Quick Drawer ─────────────────────────────────────── */
@@ -8094,9 +8094,9 @@ button.acct-backoff-btn:hover {
 }
 
 .tasks-drawer.is-drop-target {
-  outline: 2px dashed var(--accent);
+  outline: 2px dashed var(--fill-selected);
   outline-offset: -4px;
-  background: color-mix(in srgb, var(--accent) 8%, var(--bg-sidebar));
+  background: color-mix(in srgb, var(--fill-selected) 8%, var(--bg-sidebar));
 }
 
 .tasks-drawer-hdr {
@@ -8120,7 +8120,7 @@ button.acct-backoff-btn:hover {
   height: 18px;
   padding: 0 5px;
   border-radius: 999px;
-  background: var(--accent);
+  background: var(--fill-selected);
   color: #fff;
   font-size: 10.5px;
   font-weight: 700;
@@ -8170,8 +8170,8 @@ button.acct-backoff-btn:hover {
 
 .tasks-drawer-email-btn {
   appearance: none;
-  border: 1px dashed color-mix(in srgb, var(--accent) 55%, var(--separator));
-  background: color-mix(in srgb, var(--accent) 8%, var(--bg-raised));
+  border: 1px dashed color-mix(in srgb, var(--fill-selected) 55%, var(--separator));
+  background: color-mix(in srgb, var(--fill-selected) 8%, var(--bg-raised));
   color: var(--text-primary);
   border-radius: 7px;
   padding: 6px 9px;
@@ -8186,7 +8186,7 @@ button.acct-backoff-btn:hover {
 }
 
 .tasks-drawer-email-btn:hover {
-  background: color-mix(in srgb, var(--accent) 16%, var(--bg-raised));
+  background: color-mix(in srgb, var(--fill-selected) 16%, var(--bg-raised));
 }
 
 .tasks-drawer-notice {
@@ -8387,7 +8387,7 @@ button.acct-backoff-btn:hover {
 }
 
 .status.status-busy {
-  background: var(--accent);
+  background: var(--fill-selected);
 }
 
 .conn-activity-pop {
@@ -8605,8 +8605,8 @@ button.acct-backoff-btn:hover {
 }
 
 .outbox-row.is-selected {
-  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
-  background: color-mix(in srgb, var(--accent) 10%, var(--bg-raised));
+  border-color: color-mix(in srgb, var(--fill-selected) 55%, transparent);
+  background: color-mix(in srgb, var(--fill-selected) 10%, var(--bg-raised));
 }
 
 .contacts-list-shell {
@@ -8649,7 +8649,7 @@ button.acct-backoff-btn:hover {
 }
 
 .contacts-az-btn:hover {
-  color: var(--accent);
+  color: var(--fill-selected);
   font-weight: 700;
 }
 
@@ -8738,7 +8738,7 @@ button.acct-backoff-btn:hover {
 }
 
 .insights-kpi-val.is-accent {
-  color: var(--accent);
+  color: var(--fill-selected);
 }
 
 .insights-kpi-sub {
@@ -8811,7 +8811,7 @@ button.acct-backoff-btn:hover {
 .insights-bar-fill {
   height: 100%;
   border-radius: 999px;
-  background: var(--accent);
+  background: var(--fill-selected);
 }
 
 .insights-bar-fill.is-secondary {
@@ -8982,7 +8982,7 @@ button.acct-backoff-btn:hover {
   background: none;
   border: 0;
   padding: 0;
-  color: var(--accent);
+  color: var(--fill-selected);
   font-size: 11px;
   cursor: pointer;
 }
@@ -9075,4 +9075,290 @@ button.acct-backoff-btn:hover {
   border: 1px solid var(--separator);
   background: var(--bg-content);
   color: var(--text-primary);
+}
+.cal-off-hour {
+  background: color-mix(in srgb, var(--bg-chrome) 45%, transparent);
+}
+.sb-folder-filter {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px 4px;
+}
+.sb-folder-input {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  padding: 3px 6px;
+  border-radius: var(--radius-selection);
+  border: 1px solid var(--separator);
+  background: var(--bg-content);
+  color: var(--text-primary);
+}
+.sb-unread-pill {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  padding: 3px 6px;
+  border-radius: var(--radius-selection);
+  border: 1px solid var(--separator);
+  background: var(--bg-raised);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.sb-unread-pill.active {
+  background: var(--fill-selected);
+  border-color: var(--fill-selected);
+  color: #fff;
+}
+.list-sort-ctrl {
+  margin-inline-start: auto;
+}
+.compose-to-trailing {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.compose-word-count {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.tasks-drawer-add-opts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+}
+.tasks-drawer-filters {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px 8px;
+  border-bottom: 1px solid var(--separator);
+}
+.tasks-drawer-search {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  padding: 3px 6px;
+  border-radius: var(--radius-selection);
+  border: 1px solid var(--separator);
+  background: var(--bg-content);
+  color: var(--text-primary);
+}
+.contacts-sort-select {
+  margin-inline-start: auto;
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: var(--radius-selection);
+  border: 1px solid var(--separator);
+  background: var(--bg-raised);
+  color: var(--text-secondary);
+}
+.cal-mini-head-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.cal-mini-nav-btn,
+.cal-mini-title-btn {
+  background: none;
+  border: 0;
+  color: var(--text-primary);
+  cursor: pointer;
+  border-radius: var(--radius-selection);
+  padding: 1px 5px;
+  font: inherit;
+}
+.cal-mini-nav-btn:hover,
+.cal-mini-title-btn:hover {
+  background: var(--fill-hover);
+}
+.bulk-sel-tools {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.rp-att-jump-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: var(--radius-selection);
+  border: 1px solid var(--separator);
+  background: var(--bg-raised);
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.rp-att-jump-pill:hover {
+  background: var(--fill-hover);
+  color: var(--text-primary);
+}
+
+.cal-mini-day {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+}
+.cal-mini-num {
+  line-height: 1.1;
+}
+.cal-mini-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 4px;
+}
+.cal-mini-dot {
+  width: 3.5px;
+  height: 3.5px;
+  border-radius: 50%;
+}
+.rules-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.rules-filter-row .prefs-search-input {
+  flex: 1 1 180px;
+  min-width: 140px;
+}
+.contact-val-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.contact-copy-btn {
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border-radius: var(--radius-selection);
+  border: 1px solid var(--separator);
+  background: var(--bg-raised);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.contact-copy-btn:hover {
+  background: var(--fill-hover);
+  color: var(--text-primary);
+}
+.sb-unread-pill:focus-visible,
+.cal-mini-nav-btn:focus-visible,
+.cal-mini-title-btn:focus-visible,
+.rp-att-jump-pill:focus-visible,
+.contact-copy-btn:focus-visible,
+.search-recent-clear:focus-visible {
+  outline: 2px solid var(--fill-selected);
+  outline-offset: -1px;
+}
+.cal-agenda-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 0 10px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--separator);
+}
+.emoji-recent-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-wrap: wrap;
+  padding: 4px 2px 6px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--separator);
+}
+.emoji-recent-lbl {
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+  margin-inline-end: 4px;
+}
+.tasks-undo-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  margin: 0 12px 8px;
+  border-radius: var(--radius-selection);
+  background: var(--bg-raised);
+  border: 1px solid var(--separator);
+  font-size: 12px;
+  color: var(--text-primary);
+}
+.rp-links-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rp-link-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: var(--radius-selection);
+  border: 1px solid var(--separator);
+  background: var(--bg-raised);
+}
+.rp-link-row.is-mismatch {
+  border-color: #ef4444;
+}
+.rp-link-mismatch {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(239, 68, 68, 0.16);
+  color: #ef4444;
+  flex-shrink: 0;
+}
+.rp-link-href {
+  font-size: 11px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.contacts-bulk-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 4px 10px 6px;
+  border-bottom: 1px solid var(--separator);
+}
+.contacts-row-chk {
+  flex-shrink: 0;
+  margin: 0;
+}
+.cal-upcoming-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.cal-next-pill {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--separator);
+  background: var(--fill-selected);
+  color: #fff;
+  cursor: pointer;
+}
+.cal-next-pill:focus-visible {
+  outline: 2px solid var(--fill-selected);
+  outline-offset: 1px;
+}
+.cal-dur-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 2px 0 6px;
 }

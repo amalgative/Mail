@@ -47,17 +47,56 @@ export function SnoozedView({
   const [reschedId, setReschedId] = useState<number | null>(null);
   const [reschedVal, setReschedVal] = useState("");
   const [reschedErr, setReschedErr] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [bulkBusy, setBulkBusy] = useState(false);
   const presets = snoozePresets();
+  const tomorrowPreset = presets[2];
+  const nextWeekPreset = presets[3];
+  const visibleItems = query.trim()
+    ? items.filter((item) => {
+        const q = query.trim().toLowerCase();
+        return (
+          (item.subject || "").toLowerCase().includes(q) ||
+          (item.senderDisplay || "").toLowerCase().includes(q) ||
+          (item.senderAddr || "").toLowerCase().includes(q)
+        );
+      })
+    : items;
 
   return (
     <div className="outbox-pane" role="region" aria-label="Snoozed messages">
       <div className="outbox-head">
         <div>
-          <h2>Snoozed</h2>
+          <h2>Snoozed ({visibleItems.length}{query.trim() ? ` / ${items.length}` : ""})</h2>
           <p className="outbox-sub">
             Snoozed emails stay hidden from Inbox and resurface unread when their wake-up time arrives.
           </p>
         </div>
+        {items.length > 0 && (
+          <div className="subs-controls">
+            <input
+              type="search"
+              className="prefs-search-input"
+              aria-label="Filter snoozed messages"
+              placeholder="Filter sender or subject…"
+              value={query}
+              onChange={(e) => setQuery(e.currentTarget.value)}
+            />
+            <button
+              type="button"
+              className="btn"
+              disabled={bulkBusy || visibleItems.length === 0}
+              onClick={() => {
+                setBulkBusy(true);
+                void Promise.all(visibleItems.map((it) => onUnsnooze(Number(it.messageId)))).finally(
+                  () => setBulkBusy(false),
+                );
+              }}
+            >
+              Unsnooze All ({visibleItems.length})
+            </button>
+          </div>
+        )}
       </div>
 
       {items.length === 0 ? (
@@ -66,9 +105,13 @@ export function SnoozedView({
           <p>No snoozed messages</p>
           <span>Use the Snooze button in the reading pane to tuck an email away until later.</span>
         </div>
+      ) : visibleItems.length === 0 ? (
+        <div className="outbox-empty">
+          <p>No snoozed messages match “{query}”</p>
+        </div>
       ) : (
         <div className="outbox-list">
-          {items.map((item) => {
+          {visibleItems.map((item) => {
             const id = Number(item.messageId);
             const untilUtc = Number(item.untilUtc);
             const when = new Date(untilUtc * 1000).toLocaleString([], {
@@ -95,6 +138,26 @@ export function SnoozedView({
                   >
                     Unsnooze now
                   </button>
+                  {tomorrowPreset && (
+                    <button
+                      type="button"
+                      className="btn-draft"
+                      title={tomorrowPreset.label}
+                      onClick={() => void onReschedule(id, tomorrowPreset.unix)}
+                    >
+                      Tomorrow
+                    </button>
+                  )}
+                  {nextWeekPreset && (
+                    <button
+                      type="button"
+                      className="btn-draft"
+                      title={nextWeekPreset.label}
+                      onClick={() => void onReschedule(id, nextWeekPreset.unix)}
+                    >
+                      Next Week
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn-draft"

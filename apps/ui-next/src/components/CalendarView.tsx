@@ -34,6 +34,12 @@ import {
   getCalendarEventTemplatesPref,
   getSecondaryTzPref,
   getShowCalendarTasksPref,
+  getWorkingHoursPref,
+  type WorkingHoursPref,
+  getWeekStartDayPref,
+  type WeekStartDay,
+  getHideWeekendsPref,
+  setHideWeekendsPref,
   setCalendarEventTemplatesPref,
   setSecondaryTzPref,
   setShowCalendarTasksPref,
@@ -148,19 +154,26 @@ function addDays(d: Date, n: number): Date {
   return copy;
 }
 
-function computeWindow(anchor: Date, span: CalendarSpan): { start: Date; end: Date } {
+function dayOffset(dow: number, weekStart: WeekStartDay): number {
+  return (dow - weekStart + 7) % 7;
+}
+
+function computeWindow(
+  anchor: Date,
+  span: CalendarSpan,
+  weekStart: WeekStartDay = 0,
+): { start: Date; end: Date } {
   const base = startOfDay(anchor);
   if (span === "day") {
     return { start: base, end: addDays(base, 1) };
   }
   if (span === "week") {
-    const dow = base.getDay();
-    const start = addDays(base, -dow);
+    const start = addDays(base, -dayOffset(base.getDay(), weekStart));
     return { start, end: addDays(start, 7) };
   }
   if (span === "month") {
     const first = new Date(base.getFullYear(), base.getMonth(), 1);
-    const start = addDays(first, -first.getDay());
+    const start = addDays(first, -dayOffset(first.getDay(), weekStart));
     return { start, end: addDays(start, 42) };
   }
   if (span === "agenda") {
@@ -369,6 +382,28 @@ export function CalendarView({
   const [occurrences, setOccurrences] = useState<readonly EventOccurrence[]>([]);
   const [calTasks, setCalTasks] = useState<readonly TaskDto[]>([]);
   const [showCalTasks, setShowCalTasks] = useState<boolean>(() => getShowCalendarTasksPref());
+  const [agendaDays, setAgendaDays] = useState<7 | 30 | 90>(30);
+  const [nowTick, setNowTick] = useState(() => Math.floor(Date.now() / 1000));
+  useEffect(() => {
+    const id = window.setInterval(() => setNowTick(Math.floor(Date.now() / 1000)), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+  const [workHours, setWorkHours] = useState<WorkingHoursPref>(() => getWorkingHoursPref());
+  const [weekStart, setWeekStart] = useState<WeekStartDay>(() => getWeekStartDayPref());
+  const [hideWeekends, setHideWeekends] = useState<boolean>(() => getHideWeekendsPref());
+  useEffect(() => {
+    const sync = () => setWorkHours(getWorkingHoursPref());
+    const syncWs = () => setWeekStart(getWeekStartDayPref());
+    const syncHw = () => setHideWeekends(getHideWeekendsPref());
+    window.addEventListener("lm-working-hours-changed", sync);
+    window.addEventListener("lm-week-start-changed", syncWs);
+    window.addEventListener("lm-hide-weekends-changed", syncHw);
+    return () => {
+      window.removeEventListener("lm-working-hours-changed", sync);
+      window.removeEventListener("lm-week-start-changed", syncWs);
+      window.removeEventListener("lm-hide-weekends-changed", syncHw);
+    };
+  }, []);
   const [addingCal, setAddingCal] = useState(false);
   const [subscribingCal, setSubscribingCal] = useState(false);
   const [subCalUrl, setSubCalUrl] = useState("");
@@ -428,7 +463,7 @@ export function CalendarView({
   const dragCreateRef = useRef(dragCreate);
   dragCreateRef.current = dragCreate;
 
-  const win = useMemo(() => computeWindow(anchor, span), [anchor, span]);
+  const win = useMemo(() => computeWindow(anchor, span, weekStart), [anchor, span, weekStart]);
 
   const reload = useCallback(async () => {
     const startSec = Math.floor(win.start.getTime() / 1000);
@@ -1032,30 +1067,6 @@ export function CalendarView({
     setNlPreview(null);
   }, [nlPreview, eventDraft]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      const t = e.target as HTMLElement | null;
-      const tag = t?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || t?.isContentEditable) return;
-      if (eventDraft) return;
-      if (e.key === "g" || e.key === "G") {
-        e.preventDefault();
-        setGoDateValue(
-          `${anchor.getFullYear()}-${String(anchor.getMonth() + 1).padStart(2, "0")}-${String(
-            anchor.getDate(),
-          ).padStart(2, "0")}`,
-        );
-        setGoDateOpen(true);
-        requestAnimationFrame(() => goDateInputRef.current?.focus());
-      } else if (e.key === "Escape" && goDateOpen) {
-        setGoDateOpen(false);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [anchor, eventDraft, goDateOpen]);
-
   const exportVisibleRangeIcs = useCallback(() => {
     const fmtUtc = (unixSec: number): string => {
       const d = new Date(unixSec * 1000);
@@ -1191,6 +1202,69 @@ export function CalendarView({
   openNewEventRef.current = openNewEvent;
 
   useEffect(() => {
+    const stepPeriod = (dir: -1 | 1) => {
+      if (span === "day") {
+        setAnchor(addDays(anchor, dir));
+      } else if (span === "week") {
+        setAnchor(addDays(anchor, dir * 7));
+      } else if (span === "month" || span === "agenda") {
+        setAnchor(new Date(anchor.getFullYear(), anchor.getMonth() + dir, 1));
+      } else if (span === "year") {
+        setAnchor(new Date(anchor.getFullYear() + dir, anchor.getMonth(), 1));
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const t = e.target as HTMLElement | null;
+      const tag = t?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || t?.isContentEditable) return;
+      if (eventDraft) return;
+      const k = e.key.toLowerCase();
+      if (k === "g") {
+        e.preventDefault();
+        setGoDateValue(
+          `${anchor.getFullYear()}-${String(anchor.getMonth() + 1).padStart(2, "0")}-${String(
+            anchor.getDate(),
+          ).padStart(2, "0")}`,
+        );
+        setGoDateOpen(true);
+        requestAnimationFrame(() => goDateInputRef.current?.focus());
+      } else if (k === "t") {
+        e.preventDefault();
+        setAnchor(startOfDay(new Date()));
+      } else if (k === "d") {
+        e.preventDefault();
+        setSpan("day");
+      } else if (k === "w") {
+        e.preventDefault();
+        setSpan("week");
+      } else if (k === "m") {
+        e.preventDefault();
+        setSpan("month");
+      } else if (k === "y") {
+        e.preventDefault();
+        setSpan("year");
+      } else if (k === "a") {
+        e.preventDefault();
+        setSpan("agenda");
+      } else if (k === "n") {
+        e.preventDefault();
+        openNewEventRef.current();
+      } else if (e.key === "ArrowLeft" || k === "h") {
+        e.preventDefault();
+        stepPeriod(-1);
+      } else if (e.key === "ArrowRight" || k === "l") {
+        e.preventDefault();
+        stepPeriod(1);
+      } else if (e.key === "Escape" && goDateOpen) {
+        setGoDateOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [anchor, span, eventDraft, goDateOpen, setAnchor, setSpan]);
+
+  useEffect(() => {
     if (newEventTick > 0 && newEventTick !== lastNewEventTickRef.current) {
       lastNewEventTickRef.current = newEventTick;
       setNlText("");
@@ -1270,43 +1344,102 @@ export function CalendarView({
   );
 
   const weekDays = useMemo(() => {
-    const dow = anchor.getDay();
-    const start = addDays(startOfDay(anchor), -dow);
+    const start = addDays(startOfDay(anchor), -dayOffset(anchor.getDay(), weekStart));
     return Array.from({ length: 7 }, (_, i) => addDays(start, i));
-  }, [anchor]);
+  }, [anchor, weekStart]);
 
   const monthDays = useMemo(() => {
     const first = new Date(anchor.getFullYear(), anchor.getMonth(), 1);
-    const gridStart = addDays(first, -first.getDay());
+    const gridStart = addDays(first, -dayOffset(first.getDay(), weekStart));
     return Array.from({ length: 42 }, (_, i) => addDays(gridStart, i));
-  }, [anchor]);
+  }, [anchor, weekStart]);
+
+  const miniDayDots = useMemo(() => {
+    const map = new Map<string, string[]>();
+    const seen = new Set<string>();
+    const addOcc = (o: EventOccurrence) => {
+      const uniq = `${o.eventId}:${o.startUtc}`;
+      if (seen.has(uniq)) return;
+      seen.add(uniq);
+      const d = effectiveStartDate(o);
+      const key = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+      const list = map.get(key) ?? [];
+      if (list.length < 3 && !list.includes(o.calendarColour)) {
+        list.push(o.calendarColour);
+        map.set(key, list);
+      }
+    };
+    for (const o of visibleOccurrences) addOcc(o);
+    if (span === "day" || span === "week") {
+      for (const o of upcomingOccs) addOcc(o);
+    }
+    return map;
+  }, [visibleOccurrences, upcomingOccs, span]);
 
   return (
     <div className="cal-shell">
       {showRail && (
       <aside className="cal-rail">
         <div className="cal-mini">
-          <div className="cal-mini-head">
-            {anchor.toLocaleDateString([], { month: "short", year: "numeric" })}
+          <div className="cal-mini-head cal-mini-head-nav">
+            <button
+              type="button"
+              className="cal-mini-nav-btn"
+              aria-label="Previous month"
+              title="Previous month"
+              onClick={() => setAnchor(new Date(anchor.getFullYear(), anchor.getMonth() - 1, 1))}
+            >
+              ‹
+            </button>
+            <button
+              type="button"
+              className="cal-mini-title-btn"
+              title="Jump to Today"
+              onClick={() => setAnchor(startOfDay(new Date()))}
+            >
+              {anchor.toLocaleDateString([], { month: "short", year: "numeric" })}
+            </button>
+            <button
+              type="button"
+              className="cal-mini-nav-btn"
+              aria-label="Next month"
+              title="Next month"
+              onClick={() => setAnchor(new Date(anchor.getFullYear(), anchor.getMonth() + 1, 1))}
+            >
+              ›
+            </button>
           </div>
           <div className="cal-mini-grid">
-            {["S", "M", "T", "W", "T", "F", "S"].map((w, i) => (
+            {(weekStart === 1
+              ? ["M", "T", "W", "T", "F", "S", "S"]
+              : ["S", "M", "T", "W", "T", "F", "S"]
+            ).map((w, i) => (
               <span key={i} className="cal-mini-w">
                 {w}
               </span>
             ))}
-            {monthDays.map((d, i) => (
-              <button
-                key={i}
-                type="button"
-                className={`cal-mini-day${sameDay(d, anchor) ? " sel" : ""}${
-                  sameDay(d, new Date()) ? " today" : ""
-                }${d.getMonth() !== anchor.getMonth() ? " dim" : ""}`}
-                onClick={() => setAnchor(d)}
-              >
-                {d.getDate()}
-              </button>
-            ))}
+            {monthDays.map((d, i) => {
+              const dots = miniDayDots.get(`${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`);
+              return (
+                <button
+                  key={i}
+                  type="button"
+                  className={`cal-mini-day${sameDay(d, anchor) ? " sel" : ""}${
+                    sameDay(d, new Date()) ? " today" : ""
+                  }${d.getMonth() !== anchor.getMonth() ? " dim" : ""}`}
+                  onClick={() => setAnchor(d)}
+                >
+                  <span className="cal-mini-num">{d.getDate()}</span>
+                  {dots && dots.length > 0 && (
+                    <span className="cal-mini-dots" aria-hidden="true">
+                      {dots.map((col, idx) => (
+                        <span key={idx} className="cal-mini-dot" style={{ background: col }} />
+                      ))}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -1748,6 +1881,19 @@ export function CalendarView({
           >
             Go…
           </button>
+          <button
+            type="button"
+            className={`btn cal-print-btn${hideWeekends ? " primary" : ""}`}
+            aria-pressed={hideWeekends}
+            title="Hide Saturday and Sunday in Week & Month views"
+            onClick={() => {
+              const next = !hideWeekends;
+              setHideWeekends(next);
+              setHideWeekendsPref(next);
+            }}
+          >
+            Mon–Fri
+          </button>
         </div>
         {goDateOpen && (
           <form
@@ -1779,7 +1925,44 @@ export function CalendarView({
           </form>
         )}
         <div className="cal-upcoming-section">
-          <div className="s-label">Upcoming</div>
+          {(() => {
+            const list = upcomingOccs
+              .filter((o) => effectiveRangeSec(o)[1] >= nowTick)
+              .sort((a, b) => effectiveRangeSec(a)[0] - effectiveRangeSec(b)[0]);
+            const nextEv = list.find((o) => !o.isAllDay) ?? list[0] ?? null;
+            let countdown = "";
+            if (nextEv) {
+              const sSec = effectiveRangeSec(nextEv)[0];
+              if (sSec <= nowTick) countdown = "Now";
+              else {
+                const mins = Math.max(1, Math.round((sSec - nowTick) / 60));
+                countdown =
+                  mins < 60
+                    ? `In ${mins}m`
+                    : mins < 1440
+                      ? `In ${Math.floor(mins / 60)}h ${mins % 60}m`
+                      : `In ${Math.floor(mins / 1440)}d`;
+              }
+            }
+            return (
+              <div className="cal-upcoming-hdr">
+                <div className="s-label">Upcoming</div>
+                {nextEv && countdown && (
+                  <button
+                    type="button"
+                    className="cal-next-pill"
+                    title={nextEv.summary}
+                    onClick={() => {
+                      setAnchor(startOfDay(effectiveStartDate(nextEv)));
+                      openOccurrence(nextEv);
+                    }}
+                  >
+                    {countdown}
+                  </button>
+                )}
+              </div>
+            );
+          })()}
           <div className="cal-upcoming-scroll">
             {(() => {
               const nowSec = Math.floor(Date.now() / 1000);
@@ -1873,8 +2056,19 @@ export function CalendarView({
               setAnchor(new Date(anchor.getFullYear(), anchor.getMonth() + step, 1));
             }}
           >
-            <div className="cal-month-dow-row">
-              {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d) => (
+            {(() => {
+              const monthDowHeaders = hideWeekends
+                ? ["Mon", "Tue", "Wed", "Thu", "Fri"]
+                : weekStart === 1
+                  ? ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+                  : ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+              const monthColsStyle = {
+                gridTemplateColumns: `repeat(${monthDowHeaders.length}, minmax(0, 1fr))`,
+              };
+              return (
+                <>
+            <div className="cal-month-dow-row" style={monthColsStyle}>
+              {monthDowHeaders.map((d) => (
                 <div key={d} className="cal-dow">
                   {d}
                 </div>
@@ -1883,8 +2077,12 @@ export function CalendarView({
             <div className="cal-month-weeks">
               {Array.from({ length: 6 }, (_, wIdx) => {
                 const rowDays = monthDays.slice(wIdx * 7, wIdx * 7 + 7);
-                const wStartSec = Math.floor(startOfDay(rowDays[0]!).getTime() / 1000);
-                const wEndSec = Math.floor(addDays(startOfDay(rowDays[6]!), 1).getTime() / 1000);
+                const visibleRowDays = hideWeekends
+                  ? rowDays.filter((d) => d.getDay() !== 0 && d.getDay() !== 6)
+                  : rowDays;
+                const colCount = visibleRowDays.length;
+                const wStartSec = Math.floor(startOfDay(visibleRowDays[0]!).getTime() / 1000);
+                const wEndSec = Math.floor(addDays(startOfDay(visibleRowDays[colCount - 1]!), 1).getTime() / 1000);
                 const spanningRaw = visibleOccurrences
                   .filter((o) => {
                     const [s, e] = effectiveRangeSec(o);
@@ -1893,7 +2091,7 @@ export function CalendarView({
                   })
                   .sort((a, b) => effectiveRangeSec(a)[0] - effectiveRangeSec(b)[0]);
                 const laneEnds: number[] = [];
-                const daySpanLanes = [0, 0, 0, 0, 0, 0, 0];
+                const daySpanLanes = new Array<number>(colCount).fill(0);
                 const placedSpans: Array<{
                   o: (typeof spanningRaw)[number];
                   cStart: number;
@@ -1903,15 +2101,15 @@ export function CalendarView({
                 for (const o of spanningRaw) {
                   const [s, e] = effectiveRangeSec(o);
                   let cStart = 0;
-                  let cEnd = 6;
-                  for (let i = 0; i < 7; i++) {
-                    const ds = Math.floor(startOfDay(rowDays[i]!).getTime() / 1000);
-                    const de = Math.floor(addDays(startOfDay(rowDays[i]!), 1).getTime() / 1000);
+                  let cEnd = colCount - 1;
+                  for (let i = 0; i < colCount; i++) {
+                    const ds = Math.floor(startOfDay(visibleRowDays[i]!).getTime() / 1000);
+                    const de = Math.floor(addDays(startOfDay(visibleRowDays[i]!), 1).getTime() / 1000);
                     if (s >= ds && s < de) cStart = i;
                     if (e > ds && e <= de) cEnd = i;
                   }
                   if (s < wStartSec) cStart = 0;
-                  if (e > wEndSec) cEnd = 6;
+                  if (e > wEndSec) cEnd = colCount - 1;
                   let lane = laneEnds.findIndex((endCol) => endCol < cStart);
                   if (lane === -1) {
                     if (laneEnds.length >= 3) continue;
@@ -1928,7 +2126,7 @@ export function CalendarView({
                 return (
                   <div key={wIdx} className="cal-week-row">
                     {placedSpans.length > 0 && (
-                      <div className="cal-span-layer" aria-hidden="false">
+                      <div className="cal-span-layer" style={monthColsStyle} aria-hidden="false">
                         {placedSpans.map(({ o, cStart, cEnd, lane }) => (
                           <button
                             key={`sp-${wIdx}-${o.eventId}:${o.startUtc}`}
@@ -1950,8 +2148,8 @@ export function CalendarView({
                         ))}
                       </div>
                     )}
-                    <div className="cal-week-cells">
-                      {rowDays.map((d, idx) => {
+                    <div className="cal-week-cells" style={monthColsStyle}>
+                      {visibleRowDays.map((d, idx) => {
                         const dayOccs = occsForDay(d).filter(
                           (o) => !o.isAllDay && Number(o.endUtc) - Number(o.startUtc) < 86_400,
                         );
@@ -2075,12 +2273,21 @@ export function CalendarView({
                 );
               })}
             </div>
+                </>
+              );
+            })()}
           </div>
         )}
 
         {(span === "week" || span === "day") && (
           <div className="cal-hour-grid-wrap">
             {(() => {
+              const displayDays =
+                span === "day"
+                  ? [anchor]
+                  : hideWeekends
+                    ? weekDays.filter((d) => d.getDay() !== 0 && d.getDay() !== 6)
+                    : weekDays;
               const gutterCols = secondaryTz ? "52px 52px" : "58px";
               const secAbbr = secondaryTz
                 ? new Intl.DateTimeFormat("en-US", { timeZone: secondaryTz, timeZoneName: "short" })
@@ -2103,12 +2310,12 @@ export function CalendarView({
             <div
               className="cal-hour-cols-hdr"
               style={{
-                gridTemplateColumns: `${gutterCols} repeat(${span === "day" ? 1 : 7}, minmax(0, 1fr))`,
+                gridTemplateColumns: `${gutterCols} repeat(${displayDays.length}, minmax(0, 1fr))`,
               }}
             >
               {secondaryTz && <div className="cal-hour-corner cal-sec-tz-hdr">{secAbbr}</div>}
               <div className="cal-hour-corner">Time</div>
-              {(span === "day" ? [anchor] : weekDays).map((d, idx) => {
+              {displayDays.map((d, idx) => {
                 const isToday = sameDay(d, new Date());
                 return (
                   <div key={idx} className={`cal-day-hdr${isToday ? " today" : ""}`}>
@@ -2124,12 +2331,12 @@ export function CalendarView({
             <div
               className="cal-allday-row"
               style={{
-                gridTemplateColumns: `${gutterCols} repeat(${span === "day" ? 1 : 7}, minmax(0, 1fr))`,
+                gridTemplateColumns: `${gutterCols} repeat(${displayDays.length}, minmax(0, 1fr))`,
               }}
             >
               {secondaryTz && <div className="cal-hour-gutter cal-sec-tz-cell" />}
               <div className="cal-hour-gutter">All day</div>
-              {(span === "day" ? [anchor] : weekDays).map((d, idx) => {
+              {displayDays.map((d, idx) => {
                 const allDayOccs = occsForDay(d).filter((o) => o.isAllDay);
                 const allDayTasks = tasksForDay(d).filter((t) => t.isAllDay);
                 return (
@@ -2218,7 +2425,7 @@ export function CalendarView({
               <div
                 className="cal-hour-canvas"
                 style={{
-                  gridTemplateColumns: `${gutterCols} repeat(${span === "day" ? 1 : 7}, minmax(0, 1fr))`,
+                  gridTemplateColumns: `${gutterCols} repeat(${displayDays.length}, minmax(0, 1fr))`,
                   height: `${String(HOUR_COUNT * HOUR_PX)}px`,
                 }}
               >
@@ -2248,7 +2455,7 @@ export function CalendarView({
                     </div>
                   ))}
                 </div>
-                {(span === "day" ? [anchor] : weekDays).map((d, idx) => {
+                {displayDays.map((d, idx) => {
                   const now = new Date();
                   const isToday = sameDay(d, now);
                   const nowMins = now.getHours() * 60 + now.getMinutes();
@@ -2264,10 +2471,14 @@ export function CalendarView({
                       {Array.from({ length: HOUR_COUNT }, (_, i) => i + HOUR_START).map((hr) => {
                         const dayKey = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
                         const slotKey = `h-${dayKey}-${hr}`;
+                        const dow = d.getDay();
+                        const isOffHour =
+                          workHours.enabled &&
+                          (dow === 0 || dow === 6 || hr < workHours.startHour || hr >= workHours.endHour);
                         return (
                           <div
                             key={hr}
-                            className={`cal-hour-bg-slot${dragOverKey === slotKey ? " cal-drop-target" : ""}`}
+                            className={`cal-hour-bg-slot${isOffHour ? " cal-off-hour" : ""}${dragOverKey === slotKey ? " cal-drop-target" : ""}`}
                             style={{ height: `${String(HOUR_PX)}px` }}
                             onPointerDown={(e) => {
                               if (e.button !== 0 || dragOccRef.current) return;
@@ -2467,17 +2678,50 @@ export function CalendarView({
 
         {span === "agenda" && (
           <div className="cal-agenda-scroll">
+            <div className="cal-agenda-toolbar">
+              {(
+                [
+                  [7, "7 days"],
+                  [30, "30 days"],
+                  [90, "90 days"],
+                ] as const
+              ).map(([days, label]) => (
+                <button
+                  key={days}
+                  type="button"
+                  className={`qf-pill${agendaDays === days ? " active" : ""}`}
+                  onClick={() => setAgendaDays(days)}
+                >
+                  {label}
+                </button>
+              ))}
+              <button
+                type="button"
+                className="btn"
+                style={{ marginInlineStart: "auto" }}
+                onClick={() => setAnchor(startOfDay(new Date()))}
+              >
+                Today
+              </button>
+            </div>
             {(() => {
-              const sorted = [...visibleOccurrences].sort(
-                (a, b) => Number(a.startUtc) - Number(b.startUtc),
-              );
+              const rangeStart = startOfDay(anchor);
+              const rangeEnd = addDays(rangeStart, agendaDays);
+              const rangeStartSec = Math.floor(rangeStart.getTime() / 1000);
+              const rangeEndSec = Math.floor(rangeEnd.getTime() / 1000);
+              const sorted = [...visibleOccurrences]
+                .filter((o) => {
+                  const [s, e] = effectiveRangeSec(o);
+                  return e > rangeStartSec && s < rangeEndSec;
+                })
+                .sort((a, b) => Number(a.startUtc) - Number(b.startUtc));
               const agendaTasks = showCalTasks
                 ? scheduledTasks.filter((t) => {
                     if (t.dueUtc === null) return false;
                     const dt = t.isAllDay
                       ? new Date(`${new Date(t.dueUtc * 1000).toISOString().slice(0, 10)}T00:00:00`)
                       : new Date(t.dueUtc * 1000);
-                    return dt >= win.start && dt < win.end;
+                    return dt >= rangeStart && dt < rangeEnd;
                   })
                 : [];
               if (sorted.length === 0 && agendaTasks.length === 0) {
@@ -2589,7 +2833,7 @@ export function CalendarView({
             {Array.from({ length: 12 }, (_, m) => {
               const yr = anchor.getFullYear();
               const mDate = new Date(yr, m, 1);
-              const firstDow = mDate.getDay();
+              const firstDow = dayOffset(mDate.getDay(), weekStart);
               const daysInMonth = new Date(yr, m + 1, 0).getDate();
               const today = new Date();
               const count = visibleOccurrences.filter((o) => {
@@ -2610,7 +2854,10 @@ export function CalendarView({
                     {count > 0 && <span className="cal-year-count">{count}</span>}
                   </button>
                   <div className="cal-year-wdays" aria-hidden="true">
-                    {["S", "M", "T", "W", "T", "F", "S"].map((w, i) => (
+                    {(weekStart === 1
+                      ? ["M", "T", "W", "T", "F", "S", "S"]
+                      : ["S", "M", "T", "W", "T", "F", "S"]
+                    ).map((w, i) => (
                       <span key={i}>{w}</span>
                     ))}
                   </div>
@@ -2955,6 +3202,35 @@ export function CalendarView({
                 onChange={(e) => setEventDraft({ ...eventDraft, endLocal: e.target.value })}
               />
             </label>
+            {!eventDraft.readOnly && !eventDraft.isAllDay && (
+              <div className="cal-dur-row" role="group" aria-label="Quick event duration">
+                {(
+                  [
+                    [15, "15m"],
+                    [30, "30m"],
+                    [60, "1h"],
+                    [120, "2h"],
+                  ] as const
+                ).map(([mins, label]) => (
+                  <button
+                    key={mins}
+                    type="button"
+                    className="qf-pill"
+                    onClick={() => {
+                      const sSec = fromLocalInputValue(eventDraft.startLocal);
+                      if (Number.isFinite(sSec)) {
+                        setEventDraft({
+                          ...eventDraft,
+                          endLocal: toLocalInputValue(sSec + mins * 60),
+                        });
+                      }
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
             {!eventDraft.isAllDay && (() => {
               const startSec = fromLocalInputValue(eventDraft.startLocal);
               const endSec = Math.max(startSec + 900, fromLocalInputValue(eventDraft.endLocal));

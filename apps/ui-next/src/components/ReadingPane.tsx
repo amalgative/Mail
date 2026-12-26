@@ -134,6 +134,12 @@ interface Props {
   }) => Promise<void>;
   readonly focusMode?: boolean;
   readonly onToggleFocusMode?: () => void;
+  readonly onPrevMessage?: () => void;
+  readonly onNextMessage?: () => void;
+  readonly onSelectAll?: () => void;
+  readonly onSelectUnread?: () => void;
+  readonly onInvertSelection?: () => void;
+  readonly onClearSelection?: () => void;
   readonly onSetThreadRead?: (messageIds: readonly number[], read: boolean) => void;
 }
 
@@ -169,7 +175,7 @@ export function ReadingPane({
   onSaveAttachment, onSaveAllAttachments, onOpenAttachment, onDownloadAttachment, onQuickReply, onPopOutReply, onReply, onReplyAll, onForward, onExportEml, onViewSource,
   onPreviewAttachment, onForwardAsAttachment, onCreateEventFromMessage, onAddToTasks, darkTheme = true, darkMessages = false, onToggleDarkMessages, headerAddressMode, compactMsgButtons = false, onToggleCompactMsgButtons, showAccountBadge = false, findOpenTick = 0, onCreateRuleFromMessage, onFilterFromSender, onComposeToAddr, onAddContactFromSender, contactLookup, storeBacked,
   isMuted, onToggleMuteThread, mailTags, activeTagIds, onToggleTag, onBulkToggleTag, onCleanupSender,
-  focusMode = false, onToggleFocusMode, onSetThreadRead,
+  focusMode = false, onToggleFocusMode, onPrevMessage, onNextMessage, onSelectAll, onSelectUnread, onInvertSelection, onClearSelection, onSetThreadRead,
 }: Props) {
   const [zoom, setZoom] = useState<number>(() => getReaderZoomPref());
   const [readerTypo, setReaderTypo] = useState<ReaderTypographyPref>(() => getReaderTypographyPref());
@@ -178,6 +184,14 @@ export function ReadingPane({
   const [threadNote, setThreadNote] = useState("");
   const [exportNote, setExportNote] = useState<string>("");
   const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedMd, setCopiedMd] = useState(false);
+  const [copiedRecips, setCopiedRecips] = useState(false);
+  const [linksOpen, setLinksOpen] = useState(false);
+  const [linksBusy, setLinksBusy] = useState(false);
+  const [inspectedLinks, setInspectedLinks] = useState<
+    readonly { text: string; href: string; host: string; mismatch: boolean }[]
+  >([]);
+  const attachmentsRef = useRef<HTMLDivElement | null>(null);
   const [copiedAddr, setCopiedAddr] = useState<string | null>(null);
   const [snoozeOpen, setSnoozeOpen] = useState(false);
   const [snoozeCustom, setSnoozeCustom] = useState("");
@@ -489,6 +503,30 @@ export function ReadingPane({
       <div className="reading">
         <div className="bulk">
           <div className="bulk-count">{selection.size} messages selected</div>
+          {(onSelectAll || onSelectUnread || onInvertSelection || onClearSelection) && (
+            <div className="bulk-sel-tools" role="group" aria-label="Selection controls">
+              {onSelectAll && (
+                <button type="button" className="btn" onClick={onSelectAll}>
+                  Select All
+                </button>
+              )}
+              {onSelectUnread && (
+                <button type="button" className="btn" onClick={onSelectUnread}>
+                  Select Unread
+                </button>
+              )}
+              {onInvertSelection && (
+                <button type="button" className="btn" onClick={onInvertSelection}>
+                  Invert
+                </button>
+              )}
+              {onClearSelection && (
+                <button type="button" className="btn" onClick={onClearSelection}>
+                  Clear
+                </button>
+              )}
+            </div>
+          )}
           <div className="bulk-actions">
             {isJunkMailbox && onMarkNotJunk && (
               <div
@@ -1096,6 +1134,19 @@ export function ReadingPane({
               : body.accountEmail}
           </span>
         )}
+        {body?.attachments && body.attachments.length > 0 && (
+          <button
+            type="button"
+            className="rp-att-jump-pill"
+            title="Jump to attachments"
+            onClick={() =>
+              attachmentsRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" })
+            }
+          >
+            <Icon name="paperclip" size={11} />
+            <span>{body.attachments.length}</span>
+          </button>
+        )}
         <div className="date">{headerDate}</div>
         <span
           className={`chev hdr-chev${open ? " open" : ""}`}
@@ -1398,6 +1449,142 @@ export function ReadingPane({
                 >
                   {copiedLink ? "Link Copied" : "Copy Deep Link"}
                 </button>
+                <button
+                  type="button"
+                  className="rp-snooze-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    const lines = [
+                      `# ${m.subject || "(No subject)"}`,
+                      "",
+                      `- **From:** ${headerFrom.name ? `${headerFrom.name} <${headerFrom.addr}>` : headerFrom.addr}`,
+                      `- **Date:** ${headerDate}`,
+                      ...(resolvedTo.length > 0
+                        ? [`- **To:** ${resolvedTo.map((p) => p.addr || p.name).join(", ")}`]
+                        : []),
+                      "",
+                    ];
+                    const finishCopy = (bodyTxt: string) => {
+                      const md = `${lines.join("\n")}\n${bodyTxt}\n`;
+                      void navigator.clipboard?.writeText(md).then(
+                        () => {
+                          setCopiedMd(true);
+                          setExportNote("Copied message as Markdown.");
+                          window.setTimeout(() => setCopiedMd(false), 1800);
+                        },
+                        () => setExportNote("Clipboard unavailable."),
+                      );
+                    };
+                    if (storeBacked && body) {
+                      void buildPrintableMessagesHtml([Number(body.messageId)])
+                        .then((html) => {
+                          const doc = new DOMParser().parseFromString(html, "text/html");
+                          const txt = (doc.body?.textContent ?? "")
+                            .replace(/\n{3,}/g, "\n\n")
+                            .trim();
+                          finishCopy(txt);
+                        })
+                        .catch((e) => setExportNote(String(e)));
+                    } else {
+                      finishCopy((m.body || m.preview || "").trim());
+                    }
+                  }}
+                >
+                  {copiedMd ? "Markdown Copied" : "Copy as Markdown"}
+                </button>
+                <button
+                  type="button"
+                  className="rp-snooze-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    const seen = new Set<string>();
+                    const out: string[] = [];
+                    for (const pt of [headerFrom, ...resolvedTo, ...resolvedCc]) {
+                      const addr = (pt.addr || "").trim();
+                      const name = (pt.name || "").trim();
+                      const key = (addr || name).toLowerCase();
+                      if (!key || seen.has(key)) continue;
+                      seen.add(key);
+                      out.push(name && addr && name.toLowerCase() !== addr.toLowerCase() ? `${name} <${addr}>` : addr || name);
+                    }
+                    void navigator.clipboard?.writeText(out.join(", ")).then(
+                      () => {
+                        setCopiedRecips(true);
+                        setExportNote(`Copied ${out.length} recipient${out.length === 1 ? "" : "s"}.`);
+                        window.setTimeout(() => setCopiedRecips(false), 1800);
+                      },
+                      () => setExportNote("Clipboard unavailable."),
+                    );
+                  }}
+                >
+                  {copiedRecips ? "Recipients Copied" : "Copy All Recipients"}
+                </button>
+                <button
+                  type="button"
+                  className="rp-snooze-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    setLinksOpen(true);
+                    setLinksBusy(true);
+                    setInspectedLinks([]);
+                    const parseLinksFromHtml = (html: string) => {
+                      const doc = new DOMParser().parseFromString(html, "text/html");
+                      const seen = new Set<string>();
+                      const out: { text: string; href: string; host: string; mismatch: boolean }[] = [];
+                      for (const a of Array.from(doc.querySelectorAll("a[href]"))) {
+                        const href = (a.getAttribute("href") ?? "").trim();
+                        if (!/^(https?:|mailto:)/i.test(href) || seen.has(href)) continue;
+                        seen.add(href);
+                        let host = "";
+                        try {
+                          host = new URL(href).hostname.toLowerCase();
+                        } catch {
+                          host = "";
+                        }
+                        const text = (a.textContent ?? "").trim() || href;
+                        let mismatch = false;
+                        if (host && /^https?:/i.test(href)) {
+                          const m = /(?:https?:\/\/)?([a-z0-9-]+(?:\.[a-z0-9-]+)+)/i.exec(text);
+                          if (m && m[1]) {
+                            const textHost = m[1].toLowerCase().replace(/^www\./, "");
+                            const realHost = host.replace(/^www\./, "");
+                            if (textHost !== realHost) mismatch = true;
+                          }
+                        }
+                        out.push({ text, href, host, mismatch });
+                      }
+                      setInspectedLinks(out);
+                      setLinksBusy(false);
+                    };
+                    if (storeBacked && body) {
+                      void buildPrintableMessagesHtml([Number(body.messageId)])
+                        .then(parseLinksFromHtml)
+                        .catch(() => setLinksBusy(false));
+                    } else {
+                      const raw = m.body || m.preview || "";
+                      const matches = raw.match(/https?:\/\/[^\s"'<>]+/gi) ?? [];
+                      const seen = new Set<string>();
+                      const out = matches
+                        .filter((u) => (seen.has(u) ? false : (seen.add(u), true)))
+                        .map((href) => {
+                          let host = "";
+                          try {
+                            host = new URL(href).hostname.toLowerCase();
+                          } catch {
+                            host = "";
+                          }
+                          return { text: href, href, host, mismatch: false };
+                        });
+                      setInspectedLinks(out);
+                      setLinksBusy(false);
+                    }
+                  }}
+                >
+                  Inspect Links…
+                </button>
                 {onExportEml && body && (
                   <button
                     type="button"
@@ -1618,6 +1805,32 @@ export function ReadingPane({
             >
               <Icon name="search" size={12} /> <span className="rp-act-lbl">Find</span>
             </button>
+          )}
+          {(onPrevMessage || onNextMessage) && (
+            <span className="rp-act-group" aria-label="Message navigation">
+              <button
+                type="button"
+                className="rp-act-btn"
+                aria-label="Previous message"
+                title="Previous message (K)"
+                data-tip="Previous message"
+                disabled={!onPrevMessage}
+                onClick={() => onPrevMessage?.()}
+              >
+                ‹
+              </button>
+              <button
+                type="button"
+                className="rp-act-btn"
+                aria-label="Next message"
+                title="Next message (J)"
+                data-tip="Next message"
+                disabled={!onNextMessage}
+                onClick={() => onNextMessage?.()}
+              >
+                ›
+              </button>
+            </span>
           )}
           <span className="rp-act-group rp-zoom-inline" aria-label="Message zoom">
             <button
@@ -2402,7 +2615,7 @@ export function ReadingPane({
       )}
 
       {body?.attachments && body.attachments.length > 0 ? (
-        <div className="chips">
+        <div className="chips" ref={attachmentsRef}>
           {body.attachments.filter((a) => a.downloaded).length >= 2 && onSaveAllAttachments && (
             <button
               type="button"
@@ -2695,6 +2908,63 @@ export function ReadingPane({
         );
       })()}
 
+      {linksOpen && (
+        <div
+          className="sheet-scrim"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Inspect Links"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setLinksOpen(false);
+          }}
+        >
+          <div className="sheet">
+            <div className="sheet-head">
+              <h2>Inspect Links ({inspectedLinks.length})</h2>
+              <button
+                type="button"
+                className="sheet-close"
+                aria-label="Close Inspect Links"
+                onClick={() => setLinksOpen(false)}
+              >
+                Done
+              </button>
+            </div>
+            <div style={{ padding: 14, maxHeight: "65vh", overflowY: "auto" }}>
+              {linksBusy ? (
+                <p className="prefs-note">Scanning links…</p>
+              ) : inspectedLinks.length === 0 ? (
+                <p className="prefs-note">No links found in this message.</p>
+              ) : (
+                <div className="rp-links-list">
+                  {inspectedLinks.map((lk) => (
+                    <div key={lk.href} className={`rp-link-row${lk.mismatch ? " is-mismatch" : ""}`}>
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ fontSize: 12, fontWeight: 600, display: "flex", gap: 6, alignItems: "center" }}>
+                          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            {lk.text}
+                          </span>
+                          {lk.mismatch && <span className="rp-link-mismatch">Mismatch</span>}
+                        </div>
+                        <div className="rp-link-href" title={lk.href}>
+                          {lk.href}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => void navigator.clipboard?.writeText(lk.href)}
+                      >
+                        Copy
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
       {cleanupOpen && onCleanupSender && (
         <div
           className="sheet-scrim"

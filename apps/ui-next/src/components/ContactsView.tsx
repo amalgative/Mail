@@ -103,6 +103,20 @@ export function ContactsView({
 }) {
   const [contacts, setContacts] = useState<readonly ContactInfo[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [sortBy, setSortBy] = useState<"name" | "last" | "org" | "vip">("name");
+  const [bulkMode, setBulkMode] = useState(false);
+  const [checkedIds, setCheckedIds] = useState<ReadonlySet<number>>(new Set());
+  const [copiedField, setCopiedField] = useState<string | null>(null);
+  const copyText = (key: string, text: string, label: string) => {
+    void navigator.clipboard?.writeText(text).then(
+      () => {
+        setCopiedField(key);
+        setStatusInfo(`Copied ${label}.`);
+        window.setTimeout(() => setCopiedField((cur) => (cur === key ? null : cur)), 1600);
+      },
+      () => setStatusError("Clipboard unavailable."),
+    );
+  };
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<Draft>(emptyDraft);
   const [graphEnabled, setGraphEnabled] = useState(false);
@@ -345,7 +359,7 @@ export function ContactsView({
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return contacts.filter((c) => {
+    const rows = contacts.filter((c) => {
       const cid = Number(c.id);
       if (activeScope.kind === "vip" && !c.isVip) return false;
       if (activeScope.kind === "account") {
@@ -375,7 +389,27 @@ export function ContactsView({
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [contacts, query, activeScope, groups]);
+    const lastOf = (c: ContactInfo) =>
+      (c.familyName || c.displayName.trim().split(/\s+/).slice(-1)[0] || c.displayName).toLowerCase();
+    return [...rows].sort((a, b) => {
+      if (sortBy === "last") {
+        return lastOf(a).localeCompare(lastOf(b)) || a.displayName.localeCompare(b.displayName);
+      }
+      if (sortBy === "org") {
+        return (
+          (a.organization || "zzz").localeCompare(b.organization || "zzz") ||
+          a.displayName.localeCompare(b.displayName)
+        );
+      }
+      if (sortBy === "vip") {
+        return (
+          (a.isVip === b.isVip ? 0 : a.isVip ? -1 : 1) ||
+          a.displayName.localeCompare(b.displayName)
+        );
+      }
+      return a.displayName.localeCompare(b.displayName);
+    });
+  }, [contacts, query, activeScope, groups, sortBy]);
 
   const jumpToLetter = useCallback(
     (letter: string) => {
@@ -1034,6 +1068,30 @@ export function ContactsView({
           <span className="contacts-list-hdr-title">
             {activeScopeLabel} ({filtered.length})
           </span>
+          <select
+            className="contacts-sort-select"
+            aria-label="Sort contacts"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.currentTarget.value as "name" | "last" | "org" | "vip")}
+          >
+            <option value="name">Name</option>
+            <option value="last">Last Name</option>
+            <option value="org">Org</option>
+            <option value="vip">VIP First</option>
+          </select>
+          <button
+            type="button"
+            className="contacts-grp-act"
+            title="Select multiple contacts"
+            onClick={() => {
+              setBulkMode((v) => {
+                if (v) setCheckedIds(new Set());
+                return !v;
+              });
+            }}
+          >
+            {bulkMode ? "Done" : "Select"}
+          </button>
           {activeScope.kind !== "all" && (
             <button
               type="button"
@@ -1045,6 +1103,97 @@ export function ContactsView({
             </button>
           )}
         </div>
+        {bulkMode && (
+          <div className="contacts-bulk-bar">
+            <button
+              type="button"
+              className="contacts-grp-act"
+              onClick={() => {
+                if (checkedIds.size === filtered.length && filtered.length > 0) {
+                  setCheckedIds(new Set());
+                } else {
+                  setCheckedIds(new Set(filtered.map((c) => Number(c.id))));
+                }
+              }}
+            >
+              {checkedIds.size === filtered.length && filtered.length > 0 ? "Clear" : "Select All"}
+            </button>
+            {checkedIds.size > 0 && (
+              <>
+                <button
+                  type="button"
+                  className="contacts-grp-act"
+                  onClick={() => {
+                    const targets = contacts.filter((c) => checkedIds.has(Number(c.id)));
+                    void Promise.all(
+                      targets.map((c) =>
+                        saveContactEntry({
+                          id: Number(c.id),
+                          displayName: c.displayName,
+                          givenName: c.givenName ?? null,
+                          familyName: c.familyName ?? null,
+                          organization: c.organization ?? null,
+                          title: c.title ?? null,
+                          birthday: c.birthday ?? null,
+                          isVip: true,
+                          emails: c.emails,
+                          phones: c.phones,
+                        }),
+                      ),
+                    ).then(async () => {
+                      await reload();
+                      setStatusInfo(`Marked ${targets.length} contact(s) VIP.`);
+                    });
+                  }}
+                >
+                  VIP
+                </button>
+                {groups.length > 0 && (
+                  <select
+                    className="contacts-sort-select"
+                    aria-label="Add selected contacts to group"
+                    defaultValue=""
+                    onChange={(e) => {
+                      const gid = e.currentTarget.value;
+                      e.currentTarget.value = "";
+                      if (!gid) return;
+                      updateGroups(
+                        groups.map((g) => {
+                          if (g.id !== gid) return g;
+                          const merged = new Set([...g.contactIds, ...checkedIds]);
+                          return { ...g, contactIds: [...merged] };
+                        }),
+                      );
+                      setStatusInfo(`Added ${checkedIds.size} contact(s) to group.`);
+                    }}
+                  >
+                    <option value="">+ Group…</option>
+                    {groups.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <button
+                  type="button"
+                  className="contacts-grp-act"
+                  onClick={() => {
+                    const ids = [...checkedIds];
+                    void Promise.all(ids.map((cid) => deleteContactEntry(cid))).then(async () => {
+                      if (selectedId !== null && checkedIds.has(selectedId)) setSelectedId(null);
+                      setCheckedIds(new Set());
+                      await reload();
+                      setStatusInfo(`Deleted ${ids.length} contact(s).`);
+                    });
+                  }}
+                >
+                  Delete ({checkedIds.size})
+                </button>
+              </>
+            )}
+          </div>
+        )}
         {duplicateClusters.length > 0 && (
           <div className="contacts-dup-banner" role="status">
             <span>
@@ -1115,11 +1264,37 @@ export function ContactsView({
                   aria-selected={active}
                   className={`contacts-row${active ? " active" : ""}`}
                   onClick={() => {
+                    if (bulkMode) {
+                      setCheckedIds((prev) => {
+                        const next = new Set(prev);
+                        if (next.has(id)) next.delete(id);
+                        else next.add(id);
+                        return next;
+                      });
+                      return;
+                    }
                     setSelectedId(id);
                     setEditing(false);
                     setStatusError(null);
                   }}
                 >
+                  {bulkMode && (
+                    <input
+                      type="checkbox"
+                      className="contacts-row-chk"
+                      checked={checkedIds.has(id)}
+                      aria-label={`Select ${c.displayName}`}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={() => {
+                        setCheckedIds((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(id)) next.delete(id);
+                          else next.add(id);
+                          return next;
+                        });
+                      }}
+                    />
+                  )}
                   <span
                     className="contact-avatar-sm"
                     style={
@@ -1423,6 +1598,23 @@ export function ContactsView({
                     Remove Photo
                   </button>
                 )}
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    const lines: string[] = [selected.displayName];
+                    const role = [selected.title, selected.organization].filter(Boolean).join(" · ");
+                    if (role) lines.push(role);
+                    for (const em of selected.emails) lines.push(`Email: ${em}`);
+                    for (const ph of selected.phones) lines.push(`Phone: ${ph}`);
+                    if (selected.birthday) lines.push(`Birthday: ${selected.birthday}`);
+                    for (const adr of selected.addresses ?? []) lines.push(`Address: ${adr.replace(/\s*\n\s*/g, ", ")}`);
+                    if (selected.notes?.trim()) lines.push(`Notes: ${selected.notes.trim()}`);
+                    copyText("card", lines.join("\n"), "contact card");
+                  }}
+                >
+                  {copiedField === "card" ? "Copied" : "Copy Card"}
+                </button>
                 <button type="button" className="btn" onClick={() => startEdit(selected)}>
                   Edit
                 </button>
@@ -1439,26 +1631,49 @@ export function ContactsView({
 
             <dl className="contact-fields">
               <dt>Email</dt>
-              <dd style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 2 }}>
+              <dd style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 3 }}>
                 {selected.emails.length > 0 ? (
                   selected.emails.map((em) => (
-                    <button
-                      key={em}
-                      type="button"
-                      className="linklike contact-email-link"
-                      onClick={() => onComposeTo(em)}
-                    >
-                      {em}
-                    </button>
+                    <div key={em} className="contact-val-row">
+                      <button
+                        type="button"
+                        className="linklike contact-email-link"
+                        onClick={() => onComposeTo(em)}
+                      >
+                        {em}
+                      </button>
+                      <button
+                        type="button"
+                        className="contact-copy-btn"
+                        aria-label={`Copy ${em}`}
+                        title="Copy email"
+                        onClick={() => copyText(`em:${em}`, em, em)}
+                      >
+                        {copiedField === `em:${em}` ? "✓" : "Copy"}
+                      </button>
+                    </div>
                   ))
                 ) : (
                   <span className="contact-muted">None</span>
                 )}
               </dd>
               <dt>Phone</dt>
-              <dd style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+              <dd style={{ display: "flex", flexDirection: "column", gap: 3 }}>
                 {selected.phones.length > 0 ? (
-                  selected.phones.map((ph) => <span key={ph}>{ph}</span>)
+                  selected.phones.map((ph) => (
+                    <div key={ph} className="contact-val-row">
+                      <span>{ph}</span>
+                      <button
+                        type="button"
+                        className="contact-copy-btn"
+                        aria-label={`Copy ${ph}`}
+                        title="Copy phone"
+                        onClick={() => copyText(`ph:${ph}`, ph, ph)}
+                      >
+                        {copiedField === `ph:${ph}` ? "✓" : "Copy"}
+                      </button>
+                    </div>
+                  ))
                 ) : (
                   <span className="contact-muted">None</span>
                 )}
@@ -1482,7 +1697,18 @@ export function ContactsView({
                   <dt>Address</dt>
                   <dd style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                     {selected.addresses.map((adr, i) => (
-                      <span key={i} style={{ whiteSpace: "pre-line" }}>{adr}</span>
+                      <div key={i} className="contact-val-row">
+                        <span style={{ whiteSpace: "pre-line" }}>{adr}</span>
+                        <button
+                          type="button"
+                          className="contact-copy-btn"
+                          aria-label="Copy address"
+                          title="Copy address"
+                          onClick={() => copyText(`adr:${i}`, adr, "address")}
+                        >
+                          {copiedField === `adr:${i}` ? "✓" : "Copy"}
+                        </button>
+                      </div>
                     ))}
                   </dd>
                 </>

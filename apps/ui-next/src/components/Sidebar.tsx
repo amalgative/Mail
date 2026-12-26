@@ -401,6 +401,8 @@ export function Sidebar(p: Props) {
   const [newSmartQuery, setNewSmartQuery] = useState("");
   const [newSmartErr, setNewSmartErr] = useState<string | null>(null);
   const [addingFolderAcct, setAddingFolderAcct] = useState<number | null>(null);
+  const [folderQuery, setFolderQuery] = useState("");
+  const [unreadFoldersOnly, setUnreadFoldersOnly] = useState(false);
   const [addingSubfolderParent, setAddingSubfolderParent] = useState<{
     accountId: number;
     parentId: number;
@@ -1155,6 +1157,55 @@ export function Sidebar(p: Props) {
       }
     }
 
+    const fq = folderQuery.trim().toLowerCase();
+    const filteringFolders = fq.length > 0 || unreadFoldersOnly;
+    const accountKeys = [...byAccount.keys()].map((account) => {
+      const st = p.statuses?.find((a) => a.displayName === account);
+      return st ? `acct:${st.id}` : `acct:${account}`;
+    });
+    const allAccountsCollapsed =
+      accountKeys.length > 0 && accountKeys.every((k) => p.collapsed.has(k));
+    if (byAccount.size > 0) {
+      out.push(
+        <div key="sb-folder-filter" className="sb-folder-filter">
+          <input
+            type="search"
+            className="sb-folder-input"
+            aria-label="Filter folders"
+            placeholder="Filter folders…"
+            value={folderQuery}
+            onChange={(e) => setFolderQuery(e.currentTarget.value)}
+          />
+          <button
+            type="button"
+            className={`sb-unread-pill${unreadFoldersOnly ? " active" : ""}`}
+            title="Show only folders with unread messages"
+            aria-pressed={unreadFoldersOnly}
+            onClick={() => setUnreadFoldersOnly((v) => !v)}
+          >
+            Unread
+          </button>
+          {accountKeys.length > 1 && (
+            <button
+              type="button"
+              className="sb-unread-pill"
+              title={allAccountsCollapsed ? "Expand all accounts" : "Collapse all accounts"}
+              aria-label={allAccountsCollapsed ? "Expand all accounts" : "Collapse all accounts"}
+              onClick={() => {
+                for (const k of accountKeys) {
+                  if (allAccountsCollapsed ? p.collapsed.has(k) : !p.collapsed.has(k)) {
+                    p.onToggleSection(k);
+                  }
+                }
+              }}
+            >
+              {allAccountsCollapsed ? "▸+" : "▾−"}
+            </button>
+          )}
+        </div>,
+      );
+    }
+
     for (const [account, list] of byAccount) {
       // ⚠⚠ 03 §223's dot, on the STORE-BACKED path. It has existed in the
       // fixture below — and in `components.css` — since the shell was built,
@@ -1201,8 +1252,25 @@ export function Sidebar(p: Props) {
       const failDetail = pr?.phase.kind === "failed" ? pr.phase.detail : undefined;
       const acctId = st ? Number(st.id) : null;
       const acctCollapseKey = st ? `acct:${st.id}` : `acct:${account}`;
-      const isCollapsed = p.collapsed.has(acctCollapseKey);
+      const isCollapsed = !filteringFolders && p.collapsed.has(acctCollapseKey);
       const acctUnread = list.reduce((sum, b) => sum + b.unread, 0);
+      const nodeMatchesFilter = (node: FolderNode): boolean => {
+        const selfUnreadOk = !unreadFoldersOnly || (node.box !== null && node.box.unread > 0);
+        const selfNameOk =
+          !fq ||
+          node.name.toLowerCase().includes(fq) ||
+          node.fullLabel.toLowerCase().includes(fq);
+        if (selfUnreadOk && selfNameOk && node.box !== null) return true;
+        return node.children.some((c) => nodeMatchesFilter(c));
+      };
+      const acctMatches =
+        !filteringFolders ||
+        list.some(
+          (b) =>
+            (!unreadFoldersOnly || b.unread > 0) &&
+            (!fq || b.name.toLowerCase().includes(fq)),
+        );
+      if (!acctMatches) continue;
       out.push(
         <AccountSection
           key={`sec-${account}`}
@@ -1344,9 +1412,10 @@ export function Sidebar(p: Props) {
         );
       }
       const renderFolderNode = (node: FolderNode) => {
+        if (filteringFolders && !nodeMatchesFilter(node)) return;
         const hasKids = node.children.length > 0;
         const collapseKey = `folder:${node.key}`;
-        const folderCollapsed = hasKids && p.collapsed.has(collapseKey);
+        const folderCollapsed = !filteringFolders && hasKids && p.collapsed.has(collapseKey);
         const indentPx = node.depth > 0 ? 8 + Math.min(node.depth, 6) * 14 : undefined;
         const rowStyle = indentPx !== undefined ? { paddingInlineStart: `${indentPx}px` } : undefined;
 

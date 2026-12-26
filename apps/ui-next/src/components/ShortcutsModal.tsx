@@ -70,6 +70,10 @@ export function ShortcutsModal({
       { group: "Compose", keys: `${mod}+V`, desc: "Paste screenshot or file attachment" },
       { group: "Compose", keys: "Esc", desc: "Close open popover" },
 
+      { group: "Calendar", keys: "T / G", desc: "Jump to Today / Go to Date" },
+      { group: "Calendar", keys: "D / W / M / Y / A", desc: "Switch Day / Week / Month / Year / Agenda" },
+      { group: "Calendar", keys: "← / → or H / L", desc: "Previous / next period" },
+      { group: "Calendar", keys: "N", desc: "New calendar event" },
       { group: "Calendar", keys: "Enter", desc: "Save event (in New/Edit Event popup)" },
       { group: "Calendar", keys: "Esc", desc: "Close New/Edit Event popup" },
 
