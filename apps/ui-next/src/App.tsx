@@ -4928,6 +4928,22 @@ export function App() {
           onArchive={onArchiveSelected}
           onDelete={onDeleteSelected}
           onMarkRead={onMarkSelectedRead}
+          {...(source === "store"
+            ? {
+                onBulkMarkRead: (read: boolean) => {
+                  if (selection.size === 0) return;
+                  const ids = [...selection];
+                  setActionError(null);
+                  void setMessagesFlags(ids, activeMailboxId, { seen: read }).then(async (res) => {
+                    if (!res.ok) {
+                      if (res.error) setActionError(res.error);
+                      return;
+                    }
+                    await refreshAfterAction();
+                  });
+                },
+              }
+            : {})}
           onToggleFlag={onToggleFlagSelected}
           {...(source === "store" && unifiedView === null && openSmart === undefined && activeMailboxId !== null && boxes
             ? (() => {
@@ -5020,6 +5036,19 @@ export function App() {
             : {})}
           mailTags={mailTags}
           onToggleTag={onToggleTag}
+          onBulkToggleTag={(tagId: string) => {
+            if (selection.size === 0) return;
+            const ids = [...selection];
+            let latest = getMessageTagsMap();
+            const allHave = ids.every((id) => (latest[String(id)] ?? []).includes(tagId));
+            for (const id of ids) {
+              const has = (latest[String(id)] ?? []).includes(tagId);
+              if (allHave ? has : !has) {
+                latest = toggleMessageTag(id, tagId);
+              }
+            }
+            setMsgTagsMap(latest);
+          }}
           {...(source === "store" ? { onCleanupSender } : {})}
           focusMode={focusMode}
           onToggleFocusMode={() => setFocusMode((v) => !v)}
@@ -5850,7 +5879,14 @@ export function App() {
       )}
       {shortcutsOpen && (
         <Suspense fallback={null}>
-        <ShortcutsModal modifier={modifier} onClose={() => setShortcutsOpen(false)} />
+        <ShortcutsModal
+          modifier={modifier}
+          onClose={() => setShortcutsOpen(false)}
+          onOpenSettings={() => {
+            setSettingsInitialTab("general");
+            setSettingsOpen(true);
+          }}
+        />
         </Suspense>
       )}
       {doctorOpen && (

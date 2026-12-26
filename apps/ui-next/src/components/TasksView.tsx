@@ -22,6 +22,7 @@ import {
   type TaskChecklistItem,
 } from "../lib/taskChecklists";
 import { Icon } from "./Icon";
+import { printHtmlDocument } from "../lib/printMessages";
 
 type SmartFilter = "today" | "scheduled" | "overdue" | "high" | "active" | "completed";
 type TasksScope =
@@ -175,6 +176,7 @@ export function TasksView({
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const [syncing, setSyncing] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
 
   // Quick-add state
   const quickInputRef = useRef<HTMLInputElement | null>(null);
@@ -544,6 +546,78 @@ export function TasksView({
     }
   };
 
+  const handleRescheduleOverdue = async (daysFromToday: number) => {
+    const overdueList = visibleTasks.filter((t) => isTaskOverdue(t, todayIso, nowSec));
+    if (overdueList.length === 0) return;
+    setError("");
+    const targetIso = addDaysIso(daysFromToday);
+    const dueUtc = Math.floor(Date.parse(`${targetIso}T00:00:00Z`) / 1000);
+    try {
+      for (const t of overdueList) {
+        await saveTask({
+          id: t.id,
+          calendarId: t.calendarId,
+          summary: t.summary,
+          description: t.description,
+          status: t.status,
+          priority: t.priority,
+          dueUtc,
+          isAllDay: true,
+          rrule: t.rrule,
+        });
+      }
+      setStatus(
+        `Moved ${overdueList.length} overdue task${overdueList.length === 1 ? "" : "s"} to ${daysFromToday === 0 ? "Today" : "Tomorrow"}.`,
+      );
+      await reload();
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const handleCompleteAllInList = async () => {
+    const openTasks = visibleTasks.filter(
+      (t) => t.status !== "COMPLETED" && t.status !== "CANCELLED",
+    );
+    if (openTasks.length === 0) return;
+    setError("");
+    try {
+      for (const t of openTasks) {
+        await toggleTaskComplete(t.id, true);
+      }
+      setStatus(`Completed ${openTasks.length} task${openTasks.length === 1 ? "" : "s"}.`);
+      await reload();
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const handleMoveAllInList = async (destListId: number) => {
+    if (visibleTasks.length === 0) return;
+    setError("");
+    try {
+      for (const t of visibleTasks) {
+        if (t.calendarId === destListId) continue;
+        await saveTask({
+          id: t.id,
+          calendarId: destListId,
+          summary: t.summary,
+          description: t.description,
+          status: t.status,
+          priority: t.priority,
+          dueUtc: t.dueUtc,
+          isAllDay: t.isAllDay,
+          rrule: t.rrule,
+        });
+      }
+      const destName = listById.get(destListId)?.name ?? "list";
+      setStatus(`Moved tasks to ${destName}.`);
+      await reload();
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
   const headingTitle =
     scope.kind === "list"
       ? listById.get(scope.listId)?.name ?? "List"
@@ -559,6 +633,129 @@ export function TasksView({
         )[scope.filter];
 
   const completedInScope = visibleTasks.filter((t) => t.status === "COMPLETED").length;
+
+  const downloadBlob = (content: string, mime: string, filename: string) => {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleExportIcs = () => {
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const fmtUtc = (unixSec: number) => {
+      const d = new Date(unixSec * 1000);
+      return `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}T${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}Z`;
+    };
+    const fmtDate = (unixSec: number) => {
+      const d = new Date(unixSec * 1000);
+      return `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}`;
+    };
+    const esc = (s: string) =>
+      s.replace(/\\/g, "\\\\").replace(/\r?\n/g, "\\n").replace(/,/g, "\\,").replace(/;/g, "\\;");
+    const stamp = fmtUtc(Math.floor(Date.now() / 1000));
+    const lines = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "PRODID:-//Amalgative Mail//Tasks//EN",
+    ];
+    for (const t of visibleTasks) {
+      lines.push("BEGIN:VTODO");
+      lines.push(`UID:lm-task-${t.id}@amalgative.local`);
+      lines.push(`DTSTAMP:${stamp}`);
+      lines.push(`SUMMARY:${esc(t.summary)}`);
+      const parsed = parseTaskDescription(t.description);
+      const descParts: string[] = [];
+      if (parsed.notes.trim()) descParts.push(parsed.notes.trim());
+      for (const sub of parsed.items) {
+        descParts.push(`${sub.done ? "[x]" : "[ ]"} ${sub.text}`);
+      }
+      if (descParts.length > 0) lines.push(`DESCRIPTION:${esc(descParts.join("\n"))}`);
+      lines.push(`STATUS:${t.status === "COMPLETED" ? "COMPLETED" : "NEEDS-ACTION"}`);
+      if (t.priority > 0) lines.push(`PRIORITY:${t.priority}`);
+      if (t.dueUtc !== null) {
+        lines.push(t.isAllDay ? `DUE;VALUE=DATE:${fmtDate(t.dueUtc)}` : `DUE:${fmtUtc(t.dueUtc)}`);
+      }
+      if (t.rrule?.trim()) lines.push(`RRULE:${t.rrule.trim().replace(/^RRULE:/i, "")}`);
+      lines.push("END:VTODO");
+    }
+    lines.push("END:VCALENDAR");
+    const slug = headingTitle.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "tasks";
+    downloadBlob(lines.join("\r\n") + "\r\n", "text/calendar;charset=utf-8", `${slug}.ics`);
+    setStatus(`Exported ${visibleTasks.length} task${visibleTasks.length === 1 ? "" : "s"} to ${slug}.ics.`);
+    setExportOpen(false);
+  };
+
+  const handleExportMarkdown = () => {
+    const out: string[] = [`# ${headingTitle}`, ""];
+    for (const t of visibleTasks) {
+      const done = t.status === "COMPLETED";
+      const meta: string[] = [];
+      const pl = priorityLabel(t.priority);
+      if (pl) meta.push(pl);
+      if (t.dueUtc !== null) {
+        const d = dueEpochToInputs(t.dueUtc, t.isAllDay);
+        meta.push(d.time ? `due ${d.date} ${d.time}` : `due ${d.date}`);
+      }
+      const rl = repeatLabel(t.rrule);
+      if (rl) meta.push(rl);
+      out.push(`- [${done ? "x" : " "}] ${t.summary}${meta.length > 0 ? ` (${meta.join(" · ")})` : ""}`);
+      const parsed = parseTaskDescription(t.description);
+      for (const sub of parsed.items) {
+        out.push(`  - [${sub.done ? "x" : " "}] ${sub.text}`);
+      }
+      if (parsed.notes.trim()) {
+        for (const ln of parsed.notes.trim().split(/\r?\n/)) {
+          out.push(`  > ${ln}`);
+        }
+      }
+    }
+    const slug = headingTitle.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "tasks";
+    downloadBlob(out.join("\n") + "\n", "text/markdown;charset=utf-8", `${slug}.md`);
+    setStatus(`Exported ${visibleTasks.length} task${visibleTasks.length === 1 ? "" : "s"} to ${slug}.md.`);
+    setExportOpen(false);
+  };
+
+  const handlePrintTasks = () => {
+    const escHtml = (s: string) =>
+      s
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    const rows = visibleTasks
+      .map((t) => {
+        const done = t.status === "COMPLETED";
+        const meta: string[] = [];
+        const pl = priorityLabel(t.priority);
+        if (pl) meta.push(pl);
+        if (t.dueUtc !== null) {
+          const d = dueEpochToInputs(t.dueUtc, t.isAllDay);
+          meta.push(d.time ? `Due ${d.date} ${d.time}` : `Due ${d.date}`);
+        }
+        const parsed = parseTaskDescription(t.description);
+        const subs = parsed.items
+          .map(
+            (s) =>
+              `<li style="margin:2px 0;color:${s.done ? "#6b7280" : "#111827"};${s.done ? "text-decoration:line-through;" : ""}">${s.done ? "&#9745;" : "&#9744;"} ${escHtml(s.text)}</li>`,
+          )
+          .join("");
+        return `<div style="padding:8px 0;border-bottom:1px solid #e5e7eb;">
+          <div style="font-size:14px;font-weight:600;${done ? "text-decoration:line-through;color:#6b7280;" : ""}">${done ? "&#9745;" : "&#9744;"} ${escHtml(t.summary)}${meta.length ? ` <span style="font-weight:400;font-size:12px;color:#6b7280;">(${escHtml(meta.join(" · "))})</span>` : ""}</div>
+          ${parsed.notes.trim() ? `<div style="font-size:12px;color:#374151;margin:3px 0 0 20px;white-space:pre-wrap;">${escHtml(parsed.notes.trim())}</div>` : ""}
+          ${subs ? `<ul style="list-style:none;padding:0;margin:4px 0 0 20px;font-size:12px;">${subs}</ul>` : ""}
+        </div>`;
+      })
+      .join("");
+    const html = `<!doctype html><html><head><meta charset="utf-8"><title>${escHtml(headingTitle)}</title></head><body style="font-family:system-ui,-apple-system,sans-serif;max-width:760px;margin:24px auto;padding:0 16px;color:#111827;"><h1 style="font-size:20px;margin:0 0 4px;">${escHtml(headingTitle)}</h1><div style="font-size:12px;color:#6b7280;margin-bottom:16px;">${visibleTasks.length} task${visibleTasks.length === 1 ? "" : "s"} · Printed ${escHtml(new Date().toLocaleDateString())}</div>${rows || `<p style="color:#6b7280;">No tasks in this view.</p>`}</body></html>`;
+    printHtmlDocument(html);
+    setExportOpen(false);
+  };
 
   const smartCards: { filter: SmartFilter; label: string; count: number; tone: string }[] = [
     { filter: "today", label: "Today", count: counts.today, tone: "today" },
@@ -733,6 +930,79 @@ export function TasksView({
               <option value="title">Sort: Title</option>
               <option value="updated">Sort: Recently Updated</option>
             </select>
+            <div className="rp-pop-anchor">
+              <button
+                type="button"
+                className="btn"
+                aria-expanded={exportOpen}
+                onClick={() => setExportOpen((v) => !v)}
+                disabled={visibleTasks.length === 0}
+              >
+                Export ▾
+              </button>
+              {exportOpen && (
+                <div className="rp-snooze-pop" role="menu" aria-label="Export or print tasks">
+                  <button type="button" className="rp-snooze-item" onClick={handleExportIcs}>
+                    Export .ics (VTODO)
+                  </button>
+                  <button type="button" className="rp-snooze-item" onClick={handleExportMarkdown}>
+                    Export Markdown (.md)
+                  </button>
+                  <button type="button" className="rp-snooze-item" onClick={handlePrintTasks}>
+                    Print Task Sheet…
+                  </button>
+                </div>
+              )}
+            </div>
+            {scope.kind === "smart" && scope.filter === "overdue" && visibleTasks.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void handleRescheduleOverdue(0)}
+                >
+                  Move → Today
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void handleRescheduleOverdue(1)}
+                >
+                  Move → Tomorrow
+                </button>
+              </>
+            )}
+            {scope.kind === "list" &&
+              visibleTasks.some((t) => t.status !== "COMPLETED" && t.status !== "CANCELLED") && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void handleCompleteAllInList()}
+                >
+                  Complete All
+                </button>
+              )}
+            {scope.kind === "list" && visibleTasks.length > 0 && lists.length > 1 && (
+              <select
+                className="tasks-select"
+                aria-label="Move all tasks to list"
+                defaultValue=""
+                onChange={(e) => {
+                  const v = e.currentTarget.value;
+                  e.currentTarget.value = "";
+                  if (v) void handleMoveAllInList(Number(v));
+                }}
+              >
+                <option value="">Move All to…</option>
+                {lists
+                  .filter((l) => l.id !== scope.listId)
+                  .map((l) => (
+                    <option key={l.id} value={l.id}>
+                      {l.name}
+                    </option>
+                  ))}
+              </select>
+            )}
             {completedInScope > 0 && (
               <button
                 type="button"

@@ -3141,3 +3141,36 @@ export async function sendJmapMail(input: JmapSendRequest): Promise<JmapSendResu
     },
   })) as JmapSendResultDto;
 }
+
+export interface RemoteAllowEntryDto {
+  readonly address: string;
+  readonly displayName: string | null;
+  readonly grantedAt: number;
+}
+
+export async function listRemoteAllowlist(): Promise<RemoteAllowEntryDto[]> {
+  const invoke = invoker();
+  if (!invoke) return [];
+  const rows = (await invoke("list_remote_allowlist")) as Array<{
+    address: string;
+    displayName: string | null;
+    grantedAt: number | string | bigint;
+  }>;
+  return rows.map((r) => ({
+    address: r.address,
+    displayName: r.displayName ?? null,
+    grantedAt: Number(r.grantedAt),
+  }));
+}
+
+export async function revokeRemoteAllowlist(address: string): Promise<boolean> {
+  const invoke = invoker();
+  if (!invoke) return false;
+  return Boolean(await invoke("revoke_remote_allowlist", { address }));
+}
+
+export async function clearRemoteAllowlist(): Promise<number> {
+  const invoke = invoker();
+  if (!invoke) return 0;
+  return Number(await invoke("clear_remote_allowlist"));
+}

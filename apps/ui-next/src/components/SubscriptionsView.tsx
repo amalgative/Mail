@@ -17,6 +17,7 @@ export function SubscriptionsView({
 }) {
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [sortBy, setSortBy] = useState<SubSort>("recent");
+  const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
@@ -24,7 +25,15 @@ export function SubscriptionsView({
   const keyOf = (item: SubscriptionSenderDto) => item.listId || item.senderAddr;
 
   const sortedItems = useMemo(() => {
-    const copy = [...items];
+    const q = query.trim().toLowerCase();
+    const copy = q
+      ? items.filter(
+          (it) =>
+            it.senderAddr.toLowerCase().includes(q) ||
+            (it.senderName ?? "").toLowerCase().includes(q) ||
+            (it.listId ?? "").toLowerCase().includes(q),
+        )
+      : [...items];
     if (sortBy === "count") {
       copy.sort((a, b) => b.messageCount - a.messageCount || Number(b.latestDate) - Number(a.latestDate));
     } else if (sortBy === "unread") {
@@ -33,7 +42,33 @@ export function SubscriptionsView({
       copy.sort((a, b) => Number(b.latestDate) - Number(a.latestDate));
     }
     return copy;
-  }, [items, sortBy]);
+  }, [items, sortBy, query]);
+
+  const exportCsv = () => {
+    const esc = (v: string) => `"${v.replace(/"/g, '""')}"`;
+    const rows = [
+      ["Sender Name", "Email", "List-Id", "Messages", "Unread", "One-Click Unsubscribe", "Unsubscribe URL"].join(","),
+      ...sortedItems.map((it) =>
+        [
+          esc(it.senderName ?? ""),
+          esc(it.senderAddr),
+          esc(it.listId ?? ""),
+          String(it.messageCount),
+          String(it.unreadCount),
+          it.oneClick ? "Yes" : "No",
+          esc(it.unsubscribeUrl ?? it.unsubscribeMailto ?? ""),
+        ].join(","),
+      ),
+    ];
+    const blob = new Blob([rows.join("\r\n")], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "amalgative-mail-subscriptions.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+    setNote(`Exported ${sortedItems.length} subscription(s) to CSV.`);
+  };
 
   const toggleOne = (key: string) => {
     setSelected((prev) => {
@@ -80,6 +115,14 @@ export function SubscriptionsView({
         </div>
         {items.length > 0 && (
           <div className="subs-controls">
+            <input
+              type="search"
+              className="prefs-search-input"
+              aria-label="Filter subscriptions"
+              placeholder="Filter sender or domain…"
+              value={query}
+              onChange={(e) => setQuery(e.currentTarget.value)}
+            />
             <select
               className="tasks-select"
               aria-label="Sort subscriptions"
@@ -90,6 +133,9 @@ export function SubscriptionsView({
               <option value="count">Most emails</option>
               <option value="unread">Most unread</option>
             </select>
+            <button type="button" className="btn" onClick={exportCsv}>
+              Export CSV
+            </button>
           </div>
         )}
       </div>

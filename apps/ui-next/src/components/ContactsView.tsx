@@ -419,6 +419,129 @@ export function ContactsView({
     URL.revokeObjectURL(url);
     setStatusInfo(`Exported ${String(filtered.length)} contact(s) to CSV.`);
   }, [filtered]);
+
+  const importCsvFile = useCallback(
+    async (file: File) => {
+      setStatusError(null);
+      setStatusInfo(null);
+      try {
+        const text = await file.text();
+        const parseCsvRows = (raw: string): string[][] => {
+          const out: string[][] = [];
+          let row: string[] = [];
+          let cell = "";
+          let inQuotes = false;
+          for (let i = 0; i < raw.length; i++) {
+            const ch = raw[i]!;
+            if (inQuotes) {
+              if (ch === '"') {
+                if (raw[i + 1] === '"') {
+                  cell += '"';
+                  i++;
+                } else {
+                  inQuotes = false;
+                }
+              } else {
+                cell += ch;
+              }
+            } else if (ch === '"') {
+              inQuotes = true;
+            } else if (ch === ",") {
+              row.push(cell.trim());
+              cell = "";
+            } else if (ch === "\n" || ch === "\r") {
+              if (ch === "\r" && raw[i + 1] === "\n") i++;
+              row.push(cell.trim());
+              if (row.some((v) => v.length > 0)) out.push(row);
+              row = [];
+              cell = "";
+            } else {
+              cell += ch;
+            }
+          }
+          row.push(cell.trim());
+          if (row.some((v) => v.length > 0)) out.push(row);
+          return out;
+        };
+        const rows = parseCsvRows(text);
+        if (rows.length < 2) {
+          setStatusError("CSV file has no contact rows to import.");
+          return;
+        }
+        const headers = rows[0]!.map((h) => h.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim());
+        const findCol = (patterns: readonly string[]) =>
+          headers.findIndex((h) => patterns.some((p) => h === p || h.includes(p)));
+        const idxName = findCol(["display name", "full name", "name"]);
+        const idxFirst = findCol(["first name", "given name", "first"]);
+        const idxLast = findCol(["last name", "family name", "surname", "last"]);
+        const idxEmail = findCol(["email", "e mail", "mail"]);
+        const idxPhone = findCol(["phone", "mobile", "tel", "cell"]);
+        const idxOrg = findCol(["organization", "organisation", "company", "org"]);
+        const idxTitle = findCol(["job title", "title", "role"]);
+        const idxBday = findCol(["birthday", "birth date", "bday"]);
+        const idxVip = findCol(["vip"]);
+
+        const existingEmails = new Set<string>();
+        const existingNames = new Set<string>();
+        for (const c of contacts) {
+          if (c.displayName.trim()) existingNames.add(c.displayName.trim().toLowerCase());
+          for (const em of c.emails) {
+            if (em.trim()) existingEmails.add(em.trim().toLowerCase());
+          }
+        }
+        let imported = 0;
+        let skipped = 0;
+        const splitVals = (v: string) =>
+          v
+            .split(/[;,\n]+/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+
+        for (const r of rows.slice(1)) {
+          const given = idxFirst >= 0 ? (r[idxFirst] ?? "").trim() : "";
+          const family = idxLast >= 0 ? (r[idxLast] ?? "").trim() : "";
+          const rawName = idxName >= 0 ? (r[idxName] ?? "").trim() : "";
+          const emails = idxEmail >= 0 ? splitVals(r[idxEmail] ?? "") : [];
+          const phones = idxPhone >= 0 ? splitVals(r[idxPhone] ?? "") : [];
+          const displayName =
+            rawName || [given, family].filter(Boolean).join(" ") || emails[0] || "";
+          if (!displayName) continue;
+          const dupEmail = emails.some((em) => existingEmails.has(em.toLowerCase()));
+          const dupName = existingNames.has(displayName.toLowerCase());
+          if (dupEmail || (emails.length === 0 && dupName)) {
+            skipped++;
+            continue;
+          }
+          const vipRaw = idxVip >= 0 ? (r[idxVip] ?? "").trim().toLowerCase() : "";
+          await saveContactEntry({
+            id: null,
+            displayName,
+            givenName: given || null,
+            familyName: family || null,
+            organization: idxOrg >= 0 ? (r[idxOrg] ?? "").trim() || null : null,
+            title: idxTitle >= 0 ? (r[idxTitle] ?? "").trim() || null : null,
+            birthday: idxBday >= 0 ? (r[idxBday] ?? "").trim() || null : null,
+            isVip: vipRaw === "yes" || vipRaw === "true" || vipRaw === "1",
+            emails,
+            phones,
+          });
+          imported++;
+          existingNames.add(displayName.toLowerCase());
+          for (const em of emails) existingEmails.add(em.toLowerCase());
+        }
+        const refreshed = await loadContacts();
+        if (refreshed) setContacts(refreshed);
+        setStatusInfo(
+          `Imported ${imported} contact${imported === 1 ? "" : "s"}${
+            skipped > 0 ? ` (${skipped} duplicate${skipped === 1 ? "" : "s"} skipped)` : ""
+          }.`,
+        );
+      } catch (err) {
+        setStatusError(`CSV import failed: ${String(err)}`);
+      }
+    },
+    [contacts],
+  );
   const exportFilteredVcard = useCallback(() => {
     const lines: string[] = [];
     for (const c of filtered) {
@@ -870,6 +993,23 @@ export function ContactsView({
             >
               Export CSV
             </button>
+            <label
+              className="btn"
+              title="Import contacts from a CSV file (skips duplicates)"
+              style={{ cursor: "pointer", textAlign: "center" }}
+            >
+              Import CSV
+              <input
+                type="file"
+                accept=".csv,text/csv"
+                style={{ display: "none" }}
+                onChange={(e) => {
+                  const file = e.currentTarget.files?.[0];
+                  e.currentTarget.value = "";
+                  if (file) void importCsvFile(file);
+                }}
+              />
+            </label>
             {activeScope.kind !== "all" && (
               <button
                 type="button"

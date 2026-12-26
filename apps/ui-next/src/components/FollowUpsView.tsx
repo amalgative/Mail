@@ -14,6 +14,19 @@ export function FollowUpsView({
   readonly onSnooze: (messageId: number, remindAt: number) => Promise<void>;
   readonly onDismiss: (messageId: number) => Promise<void>;
 }) {
+  const dueItems = items.filter((it) => it.isDue);
+  const tomorrowUnix = () => {
+    const d = new Date();
+    d.setDate(d.getDate() + 1);
+    d.setHours(9, 0, 0, 0);
+    return Math.floor(d.getTime() / 1000);
+  };
+  const nextWeekUnix = () => {
+    const d = new Date();
+    d.setDate(d.getDate() + 7);
+    d.setHours(9, 0, 0, 0);
+    return Math.floor(d.getTime() / 1000);
+  };
   return (
     <div className="outbox-pane" role="region" aria-label="Follow-up reminders">
       <div className="outbox-head">
@@ -21,8 +34,20 @@ export function FollowUpsView({
           <h2>Follow-Ups</h2>
           <p className="outbox-sub">
             Reminders automatically resolve when a reply arrives on the same thread.
+            {dueItems.length > 0 ? ` · ${dueItems.length} overdue` : ""}
           </p>
         </div>
+        {dueItems.length > 0 && (
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              void Promise.all(dueItems.map((it) => onDismiss(Number(it.messageId))));
+            }}
+          >
+            Clear All Overdue
+          </button>
+        )}
       </div>
 
       {items.length === 0 ? (
@@ -54,7 +79,7 @@ export function FollowUpsView({
                     {isPendingOutbound ? " · Awaiting Sent sync" : ""}
                   </div>
                   <div className={`outbox-badge ${item.isDue ? "is-failed" : "is-scheduled"}`}>
-                    {item.isDue ? `Due · ${when}` : `Remind · ${when}`}
+                    {item.isDue ? `Overdue · ${when}` : `Remind · ${when}`}
                   </div>
                 </div>
                 <div className="outbox-row-actions">
@@ -77,9 +102,16 @@ export function FollowUpsView({
                   <button
                     type="button"
                     className="btn-draft"
-                    onClick={() => void onSnooze(id, Math.floor(Date.now() / 1000) + 2 * 86400)}
+                    onClick={() => void onSnooze(id, tomorrowUnix())}
                   >
-                    Snooze +2d
+                    Tomorrow
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-draft"
+                    onClick={() => void onSnooze(id, nextWeekUnix())}
+                  >
+                    Next Week
                   </button>
                   <button
                     type="button"

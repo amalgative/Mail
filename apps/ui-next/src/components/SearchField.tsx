@@ -26,8 +26,63 @@ const SCOPES: readonly { id: Scope; label: string }[] = [
   { id: "account", label: "Current Account" },
 ];
 
+const RECENT_SEARCHES_KEY = "lm-mail:recent-searches:v1";
+const MAX_RECENT_SEARCHES = 10;
+
+interface RecentSearchEntry {
+  readonly label: string;
+  readonly query: Query;
+}
+
+function formatQueryLabel(q: Query): string {
+  const parts = q.tokens.map((t) => `${t.field}:${t.value}`);
+  const txt = q.text.trim();
+  if (txt) parts.push(txt);
+  return parts.join(" ").trim();
+}
+
+function loadRecentSearches(): RecentSearchEntry[] {
+  try {
+    const raw = localStorage.getItem(RECENT_SEARCHES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const out: RecentSearchEntry[] = [];
+    for (const item of parsed) {
+      if (
+        item &&
+        typeof item === "object" &&
+        typeof (item as RecentSearchEntry).label === "string" &&
+        (item as RecentSearchEntry).query &&
+        typeof (item as RecentSearchEntry).query === "object"
+      ) {
+        const q = (item as RecentSearchEntry).query;
+        out.push({
+          label: (item as RecentSearchEntry).label,
+          query: {
+            tokens: Array.isArray(q.tokens) ? q.tokens : [],
+            text: typeof q.text === "string" ? q.text : "",
+          },
+        });
+      }
+    }
+    return out.slice(0, MAX_RECENT_SEARCHES);
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentSearches(entries: readonly RecentSearchEntry[]): void {
+  try {
+    localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(entries.slice(0, MAX_RECENT_SEARCHES)));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function SearchField({ query, onChange, scope, onScope, suggest, onSaveSearch }: Props) {
   const [raw, setRaw] = useState("");
+  const [recent, setRecent] = useState<RecentSearchEntry[]>(() => loadRecentSearches());
   const [groups, setGroups] = useState<readonly SearchSuggestionGroup[]>([]);
   const [builderOpen, setBuilderOpen] = useState(false);
   const [bFrom, setBFrom] = useState("");
@@ -66,15 +121,34 @@ export function SearchField({ query, onChange, scope, onScope, suggest, onSaveSe
   }, [raw, suggest]);
 
   const flat = groups.flatMap((g) => g.items);
+  const recordRecent = (q: Query) => {
+    const label = formatQueryLabel(q);
+    if (!label) return;
+    setRecent((prev) => {
+      const next = [{ label, query: q }, ...prev.filter((r) => r.label.toLowerCase() !== label.toLowerCase())].slice(
+        0,
+        MAX_RECENT_SEARCHES,
+      );
+      saveRecentSearches(next);
+      return next;
+    });
+  };
+  const clearRecent = () => {
+    setRecent([]);
+    saveRecentSearches([]);
+  };
+  const showRecent = focused && raw === "" && query.tokens.length === 0 && recent.length > 0;
   // ⚠ The list is only offered while the field has focus, for the reason the
   // scope chips are: it is a search box first.
-  const open = focused && flat.length > 0;
+  const open = focused && (flat.length > 0 || showRecent);
 
   function choose(i: number) {
     const s = flat[i];
     if (!s) return;
     // §9 point 3: a selected suggestion becomes a token pill.
-    onChange({ ...query, tokens: [...query.tokens, { field: s.field as Field, value: s.value }] });
+    const nextQ: Query = { ...query, tokens: [...query.tokens, { field: s.field as Field, value: s.value }] };
+    onChange(nextQ);
+    recordRecent(nextQ);
     setRaw("");
     setGroups([]);
   }
@@ -104,7 +178,9 @@ export function SearchField({ query, onChange, scope, onScope, suggest, onSaveSe
     if (bFlagged) nextTokens.push({ field: "is", value: "flagged" });
     if (bAfter.trim()) nextTokens.push({ field: "after", value: bAfter.trim() });
     if (bBefore.trim()) nextTokens.push({ field: "before", value: bBefore.trim() });
-    onChange({ tokens: nextTokens, text: query.text });
+    const nextQ: Query = { tokens: nextTokens, text: query.text };
+    onChange(nextQ);
+    recordRecent(nextQ);
     setBuilderOpen(false);
   };
 
@@ -132,6 +208,10 @@ export function SearchField({ query, onChange, scope, onScope, suggest, onSaveSe
       });
     } else {
       onChange({
+        ...query,
+        tokens: [...query.tokens, { field, value }],
+      });
+      recordRecent({
         ...query,
         tokens: [...query.tokens, { field, value }],
       });
@@ -220,7 +300,7 @@ export function SearchField({ query, onChange, scope, onScope, suggest, onSaveSe
         aria-controls="search-suggestions"
         aria-activedescendant={open ? `sugg-${active}` : undefined}
         onKeyDown={(e) => {
-          if (open && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+          if (open && flat.length > 0 && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
             e.preventDefault();
             // ⚠ Wraps. A list short enough to see all of makes wrapping the
             // obvious behaviour, and stopping at the end reads as a stuck key.
@@ -228,9 +308,13 @@ export function SearchField({ query, onChange, scope, onScope, suggest, onSaveSe
             setActive((a) => (e.key === "ArrowDown" ? (a + 1) % n : (a - 1 + n) % n));
             return;
           }
-          if (open && e.key === "Enter") {
+          if (open && flat.length > 0 && e.key === "Enter") {
             e.preventDefault();
             choose(active);
+            return;
+          }
+          if (e.key === "Enter") {
+            recordRecent(query);
             return;
           }
           // Backspace at the start removes the last pill — the behaviour every
@@ -387,6 +471,39 @@ export function SearchField({ query, onChange, scope, onScope, suggest, onSaveSe
               );
             })}
           </div>
+          {showRecent && (
+            <div className="search-recent-section" aria-hidden="true">
+              <div className="search-recent-hdr">
+                <span>Recent Searches</span>
+                <button
+                  type="button"
+                  className="search-recent-clear"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    clearRecent();
+                  }}
+                >
+                  Clear History
+                </button>
+              </div>
+              <div className="search-recent-chips">
+                {recent.map((r) => (
+                  <button
+                    key={r.label}
+                    type="button"
+                    className="search-chip"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      onChange(r.query);
+                      recordRecent(r.query);
+                    }}
+                  >
+                    {r.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           {groups.map((g) => {
             const before = groups
               .slice(0, groups.indexOf(g))

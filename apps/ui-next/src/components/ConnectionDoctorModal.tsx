@@ -9,16 +9,35 @@ export function ConnectionDoctorModal({ onClose }: { readonly onClose: () => voi
   const [report, setReport] = useState<ConnectionDoctorReportDto | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
+  const [checkedAt, setCheckedAt] = useState<Date | null>(null);
 
   const refresh = useCallback(async () => {
     setBusy(true);
     try {
       const data = await getConnectionDoctor();
       setReport(data);
+      setCheckedAt(new Date());
     } finally {
       setBusy(false);
     }
   }, []);
+
+  const copyReport = () => {
+    if (!report) return;
+    const lines = [
+      `Amalgative Mail — Connection Doctor`,
+      `Checked: ${(checkedAt ?? new Date()).toLocaleString()}`,
+      `Pending ops: ${report.totalPendingOps} | Failed ops: ${report.totalFailedOps}`,
+      "",
+      ...report.items.map(
+        (it) => `[${it.status.toUpperCase()}] ${it.kind} — ${it.label}: ${it.detail}`,
+      ),
+    ];
+    void navigator.clipboard?.writeText(lines.join("\n")).then(
+      () => setNote("Copied diagnostic report to clipboard."),
+      () => setNote("Clipboard unavailable."),
+    );
+  };
 
   useEffect(() => {
     void refresh();
@@ -71,6 +90,7 @@ export function ConnectionDoctorModal({ onClose }: { readonly onClose: () => voi
             {report
               ? ` · ${report.totalPendingOps} pending, ${report.totalFailedOps} failed`
               : ""}
+            {checkedAt ? ` · Checked ${checkedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" })}` : ""}
           </p>
 
           {note && <p className="prefs-note" role="status">{note}</p>}
@@ -103,6 +123,9 @@ export function ConnectionDoctorModal({ onClose }: { readonly onClose: () => voi
           <div className="am-inline">
             <button type="button" className="btn" disabled={busy} onClick={() => void refresh()}>
               Refresh
+            </button>
+            <button type="button" className="btn" disabled={!report} onClick={copyReport}>
+              Copy Report
             </button>
             {report && report.totalFailedOps > 0 && (
               <button

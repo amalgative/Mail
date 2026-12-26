@@ -545,6 +545,7 @@ export function Compose() {
     getEmailTemplatesPref(),
   );
   const [tplName, setTplName] = useState("");
+  const [tplFilter, setTplFilter] = useState("");
   const [cryptoMode, setCryptoMode] = useState<"pgp" | "smime">(() => getCryptoPrefs().protocol);
   const [cryptoSign, setCryptoSign] = useState<boolean>(() => getCryptoPrefs().signByDefault);
   const [cryptoEncrypt, setCryptoEncrypt] = useState(false);
@@ -746,7 +747,7 @@ export function Compose() {
     const tplItems = getEmailTemplatesPref().map((tpl) => ({
       id: `tpl-${tpl.id}`,
       label: `/${tpl.name.toLowerCase().replace(/\s+/g, "-")}`,
-      hint: tpl.name,
+      hint: tpl.category ? `[${tpl.category}] ${tpl.name}` : tpl.name,
       text: tpl.body,
     }));
     const all = [...builtins, ...tplItems];
@@ -2423,43 +2424,68 @@ export function Compose() {
             {openPopover === "templates" && (
               <div className="tpl-popover" role="dialog" aria-label="Email templates">
                 <div className="schedule-title">Templates &amp; Snippets</div>
+                {templates.length > 0 && (
+                  <input
+                    type="search"
+                    className="tpl-search-input"
+                    placeholder="Filter templates…"
+                    aria-label="Filter templates"
+                    value={tplFilter}
+                    onChange={(e) => setTplFilter(e.currentTarget.value)}
+                  />
+                )}
                 {templates.length === 0 ? (
                   <div className="tpl-empty">No saved templates yet.</div>
                 ) : (
-                  templates.map((tpl) => (
-                    <button
-                      key={tpl.id}
-                      type="button"
-                      className="schedule-opt"
-                      onClick={() => {
-                        if (!subject.trim() && tpl.subject.trim()) {
-                          setSubject(tpl.subject);
-                        }
-                        if (bodyRef.current) {
-                          const existing = bodyRef.current.innerText;
-                          const next = existing.trim() ? `${existing}\n\n${tpl.body}` : tpl.body;
-                          if (richText) {
-                            const esc = (s: string) =>
-                              s
-                                .replace(/&/g, "&amp;")
-                                .replace(/</g, "&lt;")
-                                .replace(/>/g, "&gt;");
-                            bodyRef.current.innerHTML = next
-                              .split(/\r?\n/)
-                              .map((line) => `<div>${line ? esc(line) : "<br>"}</div>`)
-                              .join("");
-                          } else {
-                            bodyRef.current.innerText = next;
+                  (() => {
+                    const q = tplFilter.trim().toLowerCase();
+                    const shown = q
+                      ? templates.filter(
+                          (tpl) =>
+                            tpl.name.toLowerCase().includes(q) ||
+                            tpl.subject.toLowerCase().includes(q) ||
+                            (tpl.category ?? "").toLowerCase().includes(q),
+                        )
+                      : templates;
+                    if (shown.length === 0) {
+                      return <div className="tpl-empty">No templates match “{tplFilter}”.</div>;
+                    }
+                    return shown.map((tpl) => (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        className="schedule-opt"
+                        onClick={() => {
+                          if (!subject.trim() && tpl.subject.trim()) {
+                            setSubject(tpl.subject);
                           }
-                        }
-                        setOpenPopover(null);
-                        setStatus(`Inserted “${tpl.name}”`);
-                        markDirty();
-                      }}
-                    >
-                      {tpl.name}
-                    </button>
-                  ))
+                          if (bodyRef.current) {
+                            const existing = bodyRef.current.innerText;
+                            const next = existing.trim() ? `${existing}\n\n${tpl.body}` : tpl.body;
+                            if (richText) {
+                              const esc = (s: string) =>
+                                s
+                                  .replace(/&/g, "&amp;")
+                                  .replace(/</g, "&lt;")
+                                  .replace(/>/g, "&gt;");
+                              bodyRef.current.innerHTML = next
+                                .split(/\r?\n/)
+                                .map((line) => `<div>${line ? esc(line) : "<br>"}</div>`)
+                                .join("");
+                            } else {
+                              bodyRef.current.innerText = next;
+                            }
+                          }
+                          setOpenPopover(null);
+                          setTplFilter("");
+                          setStatus(`Inserted “${tpl.name}”`);
+                          markDirty();
+                        }}
+                      >
+                        {tpl.category ? `[${tpl.category}] ${tpl.name}` : tpl.name}
+                      </button>
+                    ));
+                  })()
                 )}
                 <div className="schedule-custom">
                   <input

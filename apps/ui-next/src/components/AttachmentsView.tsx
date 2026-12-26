@@ -310,9 +310,42 @@ export function AttachmentsView({
             ))}
           </div>
           {sortedItems.length > 0 && (
-            <button type="button" className="btn" disabled={bulkBusy} onClick={toggleSelectAll}>
-              {selectedIds.size === sortedItems.length ? "Clear" : "Select All"}
-            </button>
+            <>
+              <button type="button" className="btn" disabled={bulkBusy} onClick={toggleSelectAll}>
+                {selectedIds.size === sortedItems.length ? "Clear" : "Select All"}
+              </button>
+              <button
+                type="button"
+                className="btn"
+                title="Export filtered attachment inventory to CSV"
+                onClick={() => {
+                  const esc = (v: string) => `"${v.replace(/"/g, '""')}"`;
+                  const rows = [
+                    ["Filename", "MIME Type", "Size (Bytes)", "Sender Name", "Sender Email", "Subject", "Date"].join(","),
+                    ...sortedItems.map((it) =>
+                      [
+                        esc(it.filename),
+                        esc(it.mimeType),
+                        String(it.sizeBytes),
+                        esc(it.senderName),
+                        esc(it.senderAddr),
+                        esc(it.subject),
+                        esc(new Date(Number(it.dateReceived) * 1000).toISOString()),
+                      ].join(","),
+                    ),
+                  ];
+                  const blob = new Blob([rows.join("\r\n")], { type: "text/csv;charset=utf-8" });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = "amalgative-mail-attachments.csv";
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+              >
+                Export CSV
+              </button>
+            </>
           )}
           {selectedIds.size > 0 && (
             <button

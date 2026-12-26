@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { modLabel } from "../lib/menus";
 import { getShortcutPrefs } from "../lib/prefs";
 import { resolveSingleKeyMap, SINGLE_KEY_LABELS } from "../lib/shortcuts";
+import { printHtmlDocument } from "../lib/printMessages";
 
 interface ShortcutRow {
   readonly group: string;
@@ -12,11 +13,14 @@ interface ShortcutRow {
 export function ShortcutsModal({
   modifier,
   onClose,
+  onOpenSettings,
 }: {
   readonly modifier: "ctrl" | "super";
   readonly onClose: () => void;
+  readonly onOpenSettings?: () => void;
 }) {
   const [filter, setFilter] = useState("");
+  const [copiedNote, setCopiedNote] = useState("");
   const mod = modLabel(modifier);
   const shortcutPrefs = getShortcutPrefs();
   const singleMap = resolveSingleKeyMap(shortcutPrefs.preset, shortcutPrefs.overrides);
@@ -111,11 +115,73 @@ export function ShortcutsModal({
       >
         <div className="sheet-head">
           <h2>Keyboard Shortcuts</h2>
-          <span className="sheet-close" role="button" tabIndex={0} onClick={onClose}>
-            Done
-          </span>
+          <div className="tpl-io-actions">
+            {onOpenSettings && (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  onClose();
+                  onOpenSettings();
+                }}
+              >
+                Customize…
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                const md = grouped
+                  .map(
+                    ([group, items]) =>
+                      `## ${group}\n\n` +
+                      items.map((it) => `- \`${it.keys}\` — ${it.desc}`).join("\n"),
+                  )
+                  .join("\n\n");
+                void navigator.clipboard?.writeText(`# Keyboard Shortcuts\n\n${md}\n`).then(
+                  () => setCopiedNote("Copied as Markdown."),
+                  () => setCopiedNote("Clipboard unavailable."),
+                );
+              }}
+            >
+              Copy .md
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                const esc = (s: string) =>
+                  s
+                    .replace(/&/g, "&amp;")
+                    .replace(/</g, "&lt;")
+                    .replace(/>/g, "&gt;");
+                const body = grouped
+                  .map(
+                    ([group, items]) =>
+                      `<h2 style="font-size:14px;margin:16px 0 6px;border-bottom:1px solid #d1d5db;padding-bottom:2px;">${esc(group)}</h2>` +
+                      items
+                        .map(
+                          (it) =>
+                            `<div style="display:flex;justify-content:space-between;padding:3px 0;font-size:12px;"><span>${esc(it.desc)}</span><kbd style="font-family:monospace;padding:1px 5px;border:1px solid #d1d5db;border-radius:3px;">${esc(it.keys)}</kbd></div>`,
+                        )
+                        .join(""),
+                  )
+                  .join("");
+                printHtmlDocument(
+                  `<!doctype html><html><head><meta charset="utf-8"><title>Amalgative Mail — Keyboard Shortcuts</title></head><body style="font-family:system-ui,-apple-system,sans-serif;max-width:720px;margin:24px auto;padding:0 16px;color:#111827;"><h1 style="font-size:18px;margin:0 0 8px;">Amalgative Mail — Keyboard Shortcuts</h1>${body}</body></html>`,
+                );
+              }}
+            >
+              Print
+            </button>
+            <span className="sheet-close" role="button" tabIndex={0} onClick={onClose}>
+              Done
+            </span>
+          </div>
         </div>
         <div className="shortcuts-body">
+          {copiedNote && <p className="prefs-note" style={{ marginBottom: 6 }}>{copiedNote}</p>}
           <input
             type="search"
             className="shortcuts-search"

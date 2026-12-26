@@ -345,6 +345,7 @@ export interface EmailTemplate {
   readonly name: string;
   readonly subject: string;
   readonly body: string;
+  readonly category?: string;
 }
 
 const TEMPLATES_KEY = "lm-mail:templates:v1";
@@ -365,6 +366,9 @@ export function getEmailTemplatesPref(): EmailTemplate[] {
         name: t.name,
         subject: typeof t.subject === "string" ? t.subject : "",
         body: t.body,
+        ...(typeof t.category === "string" && t.category.trim()
+          ? { category: t.category.trim() }
+          : {}),
       }));
   } catch {
     return [];

@@ -1522,6 +1522,54 @@ pub fn allow_sender(
     Ok(())
 }
 
+#[derive(Serialize, Debug, Clone, PartialEq, Eq, ts_rs::TS)]
+#[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteAllowEntryDto {
+    pub address: String,
+    pub display_name: Option<String>,
+    pub granted_at: i64,
+}
+
+pub fn list_remote_allowlist(
+    conn: &rusqlite::Connection,
+) -> Result<Vec<RemoteAllowEntryDto>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT address, display_name, granted_at
+               FROM remote_content_allowlist
+              ORDER BY granted_at DESC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(RemoteAllowEntryDto {
+                address: r.get(0)?,
+                display_name: r.get(1)?,
+                granted_at: r.get(2)?,
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .collect();
+    Ok(rows)
+}
+
+pub fn revoke_remote_allowlist(conn: &rusqlite::Connection, address: &str) -> Result<bool, String> {
+    let n = conn
+        .execute(
+            "DELETE FROM remote_content_allowlist WHERE LOWER(address) = ?1",
+            [address.trim().to_ascii_lowercase()],
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(n > 0)
+}
+
+pub fn clear_remote_allowlist(conn: &rusqlite::Connection) -> Result<usize, String> {
+    conn.execute("DELETE FROM remote_content_allowlist", [])
+        .map_err(|e| e.to_string())
+}
+
 // ---------------------------------------------------------------------------
 // Layer 6 — the click
 // ---------------------------------------------------------------------------
@@ -5378,5 +5426,19 @@ Please confirm.\r\n";
         assert_eq!(insights.total_messages, 2);
         assert!(!insights.top_senders.is_empty());
         assert!(!insights.folders.is_empty());
+    }
+
+    #[test]
+    fn remote_allowlist_list_revoke_and_clear_work() {
+        let (_dir, s, _blobs) = fixture();
+        allow_sender(s.conn(), "Ada@E.Test", Some("Ada"), None, 100).unwrap();
+        allow_sender(s.conn(), "bo@e.test", None, None, 200).unwrap();
+        let rows = list_remote_allowlist(s.conn()).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].address, "bo@e.test");
+        assert!(revoke_remote_allowlist(s.conn(), "ada@e.test").unwrap());
+        assert_eq!(list_remote_allowlist(s.conn()).unwrap().len(), 1);
+        assert_eq!(clear_remote_allowlist(s.conn()).unwrap(), 1);
+        assert!(list_remote_allowlist(s.conn()).unwrap().is_empty());
     }
 }

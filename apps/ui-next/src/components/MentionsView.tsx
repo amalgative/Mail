@@ -13,6 +13,7 @@ interface Props {
 
 export function MentionsView({ onUnreadChange }: Props) {
   const [filter, setFilter] = useState<"unread" | "all">("unread");
+  const [query, setQuery] = useState("");
   const [items, setItems] = useState<readonly AmalgativeMentionDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -47,6 +48,29 @@ export function MentionsView({ onUnreadChange }: Props) {
     }
   };
 
+  const unreadItems = items.filter((m) => !m.readAt);
+  const shownItems = query.trim()
+    ? items.filter((m) => {
+        const q = query.trim().toLowerCase();
+        return (
+          m.actor.toLowerCase().includes(q) ||
+          m.excerpt.toLowerCase().includes(q) ||
+          (m.resourceKind ?? "").toLowerCase().includes(q)
+        );
+      })
+    : items;
+
+  const markAllRead = async () => {
+    if (unreadItems.length === 0) return;
+    setError(null);
+    try {
+      await Promise.all(unreadItems.map((m) => amalgativeMarkMentionRead(m.id)));
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
   const openItem = async (item: AmalgativeMentionDto) => {
     if (item.openUri) {
       try {
@@ -67,6 +91,14 @@ export function MentionsView({ onUnreadChange }: Props) {
           </p>
         </div>
         <div className="mentions-controls">
+          <input
+            type="search"
+            className="prefs-search-input"
+            aria-label="Filter mentions"
+            placeholder="Filter mentions…"
+            value={query}
+            onChange={(e) => setQuery(e.currentTarget.value)}
+          />
           <div className="segmented" role="group" aria-label="Filter mentions">
             <button
               type="button"
@@ -83,6 +115,11 @@ export function MentionsView({ onUnreadChange }: Props) {
               All
             </button>
           </div>
+          {unreadItems.length > 0 && (
+            <button type="button" className="btn" onClick={() => void markAllRead()}>
+              Mark All Read
+            </button>
+          )}
           <button type="button" className="btn" onClick={() => void refresh()}>
             Refresh
           </button>
@@ -97,15 +134,21 @@ export function MentionsView({ onUnreadChange }: Props) {
 
       {loading && <p className="shint">Loading mentions…</p>}
 
-      {!loading && items.length === 0 && (
+      {!loading && shownItems.length === 0 && (
         <div className="mentions-empty">
           <Icon name="sparkles" size={22} />
-          <p>{filter === "unread" ? "All caught up — no unread @mentions." : "No @mentions received yet."}</p>
+          <p>
+            {query.trim()
+              ? `No mentions match “${query}”.`
+              : filter === "unread"
+                ? "All caught up — no unread @mentions."
+                : "No @mentions received yet."}
+          </p>
         </div>
       )}
 
       <ul className="mentions-list">
-        {items.map((m) => (
+        {shownItems.map((m) => (
           <li key={m.id} className={`mention-card${m.readAt ? "" : " unread"}`}>
             <div className="mention-top">
               <strong>@{m.actor}</strong>

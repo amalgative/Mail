@@ -130,6 +130,10 @@ import {
   type DavSourceDto,
   type AiSettingsDraft,
   type OAuthProviderConfigDto,
+  listRemoteAllowlist,
+  revokeRemoteAllowlist,
+  clearRemoteAllowlist,
+  type RemoteAllowEntryDto,
 } from "../lib/store";
 import type { DesktopIntegrationStatusDto } from "../ipc/DesktopIntegrationStatusDto";
 import type { UpdateCheckResultDto } from "../ipc/UpdateCheckResultDto";
@@ -285,6 +289,9 @@ export function Settings({
   const [vaultNewPass, setVaultNewPass] = useState("");
   const [vaultMsg, setVaultMsg] = useState("");
   const [vaultErr, setVaultErr] = useState("");
+  const [remoteAllow, setRemoteAllow] = useState<RemoteAllowEntryDto[]>([]);
+  const [remoteAllowQuery, setRemoteAllowQuery] = useState("");
+  const [remoteAllowMsg, setRemoteAllowMsg] = useState("");
 
   useEffect(() => {
     let live = true;
@@ -309,6 +316,18 @@ export function Settings({
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
+  useEffect(() => {
+    if (tab !== "security") return;
+    let live = true;
+    void listRemoteAllowlist()
+      .then((rows) => {
+        if (live) setRemoteAllow(rows);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [tab]);
   const lastAutoCheckTickRef = useRef(0);
   useEffect(() => {
     if (!autoCheckUpdatesTick || autoCheckUpdatesTick === lastAutoCheckTickRef.current) return;
@@ -449,8 +468,13 @@ export function Settings({
   );
   const [tplName, setTplName] = useState("");
   const [tplSubject, setTplSubject] = useState("");
+  const [tplCategory, setTplCategory] = useState("");
   const [tplBody, setTplBody] = useState("");
+  const [tplSearch, setTplSearch] = useState("");
+  const [tplStatus, setTplStatus] = useState("");
   const [editingTplId, setEditingTplId] = useState<string | null>(null);
+  const [blockedFilter, setBlockedFilter] = useState("");
+  const [blockedMsg, setBlockedMsg] = useState("");
   const [davSources, setDavSources] = useState<readonly DavSourceDto[]>([]);
   const [davKind, setDavKind] = useState<"caldav" | "carddav">("caldav");
   const [davName, setDavName] = useState("");
@@ -1710,6 +1734,176 @@ export function Settings({
                   </p>
                 )}
               </div>
+
+              <div className="prefs-card">
+                <div className="prefs-card-hdr" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 6 }}>
+                  <h3 className="prefs-card-title" style={{ margin: 0 }}>Remote Image Allowlist</h3>
+                  {remoteAllow.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        setRemoteAllowMsg("");
+                        void clearRemoteAllowlist()
+                          .then((n) => {
+                            setRemoteAllow([]);
+                            setRemoteAllowMsg(`Cleared ${n} allowlisted sender${n === 1 ? "" : "s"}.`);
+                          })
+                          .catch((e) => setRemoteAllowMsg(String(e)));
+                      }}
+                    >
+                      Clear All
+                    </button>
+                  )}
+                </div>
+                <p className="prefs-card-desc">
+                  Senders allowed to load remote images automatically. Revoke any sender to block remote images from them again.
+                </p>
+                {remoteAllow.length > 0 && (
+                  <input
+                    type="search"
+                    className="prefs-search-input"
+                    aria-label="Filter allowlisted senders"
+                    placeholder="Filter by sender or email…"
+                    value={remoteAllowQuery}
+                    onChange={(e) => setRemoteAllowQuery(e.currentTarget.value)}
+                    style={{ width: "100%", marginBottom: 8 }}
+                  />
+                )}
+                {remoteAllowMsg && <p className="prefs-note" style={{ marginBottom: 6 }}>{remoteAllowMsg}</p>}
+                {(() => {
+                  const q = remoteAllowQuery.trim().toLowerCase();
+                  const filtered = q
+                    ? remoteAllow.filter(
+                        (r) =>
+                          r.address.toLowerCase().includes(q) ||
+                          (r.displayName ?? "").toLowerCase().includes(q),
+                      )
+                    : remoteAllow;
+                  if (remoteAllow.length === 0) {
+                    return <p className="prefs-note">No senders are currently allowlisted.</p>;
+                  }
+                  if (filtered.length === 0) {
+                    return <p className="prefs-note">No allowlisted senders match “{remoteAllowQuery}”.</p>;
+                  }
+                  return (
+                    <div className="remote-allow-list" role="list" aria-label="Allowlisted senders">
+                      {filtered.map((entry) => (
+                        <div key={entry.address} className="remote-allow-row" role="listitem">
+                          <div className="remote-allow-meta">
+                            <span className="remote-allow-addr">
+                              {entry.displayName ? `${entry.displayName} ` : ""}
+                              <code>{entry.address}</code>
+                            </span>
+                            {entry.grantedAt > 0 && (
+                              <span className="remote-allow-date">
+                                Added {new Date(entry.grantedAt * 1000).toLocaleDateString()}
+                              </span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => {
+                              setRemoteAllowMsg("");
+                              void revokeRemoteAllowlist(entry.address)
+                                .then(() => {
+                                  setRemoteAllow((prev) =>
+                                    prev.filter((r) => r.address.toLowerCase() !== entry.address.toLowerCase()),
+                                  );
+                                  setRemoteAllowMsg(`Revoked ${entry.address}.`);
+                                })
+                                .catch((e) => setRemoteAllowMsg(String(e)));
+                            }}
+                          >
+                            Revoke
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()}
+              </div>
+
+              <div className="prefs-card">
+                <h3 className="prefs-card-title" style={{ marginBottom: 4 }}>Blocked Senders</h3>
+                <p className="prefs-card-desc">
+                  Senders automatically moved to Junk by your block rules. Unblock any sender to remove its rule.
+                </p>
+                {(() => {
+                  const blockedRules = rules.filter(
+                    (r) =>
+                      r.actions.some((a) => a.kind === "markJunk") &&
+                      r.conditions.some((c) => c.kind === "from" && c.value.trim().length > 0),
+                  );
+                  const q = blockedFilter.trim().toLowerCase();
+                  const shown = q
+                    ? blockedRules.filter((r) => {
+                        const fromVal = r.conditions.find((c) => c.kind === "from")?.value ?? "";
+                        return (
+                          fromVal.toLowerCase().includes(q) || r.name.toLowerCase().includes(q)
+                        );
+                      })
+                    : blockedRules;
+                  return (
+                    <>
+                      {blockedRules.length > 0 && (
+                        <input
+                          type="search"
+                          className="prefs-search-input"
+                          aria-label="Filter blocked senders"
+                          placeholder="Filter blocked senders…"
+                          value={blockedFilter}
+                          onChange={(e) => setBlockedFilter(e.currentTarget.value)}
+                          style={{ width: "100%", marginBottom: 8 }}
+                        />
+                      )}
+                      {blockedMsg && <p className="prefs-note" style={{ marginBottom: 6 }}>{blockedMsg}</p>}
+                      {blockedRules.length === 0 ? (
+                        <p className="prefs-note">No blocked senders right now.</p>
+                      ) : shown.length === 0 ? (
+                        <p className="prefs-note">No blocked senders match “{blockedFilter}”.</p>
+                      ) : (
+                        <div className="remote-allow-list" role="list" aria-label="Blocked senders">
+                          {shown.map((r) => {
+                            const addr =
+                              r.conditions.find((c) => c.kind === "from")?.value ?? r.name;
+                            return (
+                              <div key={String(r.id)} className="remote-allow-row" role="listitem">
+                                <div className="remote-allow-meta">
+                                  <span className="remote-allow-addr">
+                                    <code>{addr}</code>
+                                  </span>
+                                  <span className="remote-allow-date">{r.name}</span>
+                                </div>
+                                <button
+                                  type="button"
+                                  className="btn"
+                                  onClick={() => {
+                                    setBlockedMsg("");
+                                    void callHost<boolean>("delete_rule", {
+                                      ruleId: Number(r.id),
+                                    })
+                                      .then((ok) => {
+                                        if (ok) {
+                                          setRules((prev) => prev.filter((x) => x.id !== r.id));
+                                          setBlockedMsg(`Unblocked ${addr}.`);
+                                        }
+                                      })
+                                      .catch((e) => setBlockedMsg(String(e)));
+                                  }}
+                                >
+                                  Unblock
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
+              </div>
             </div>
           )}
 
@@ -2149,36 +2343,153 @@ export function Settings({
               <div className="prefs-card">
                 <div className="prefs-card-head">
                   <h3 className="prefs-card-title">Email Templates ({templates.length})</h3>
+                  <div className="tpl-io-actions">
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={templates.length === 0}
+                      onClick={() => {
+                        const blob = new Blob([JSON.stringify(templates, null, 2)], {
+                          type: "application/json;charset=utf-8",
+                        });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement("a");
+                        a.href = url;
+                        a.download = "amalgative-mail-templates.json";
+                        a.click();
+                        URL.revokeObjectURL(url);
+                        setTplStatus(`Exported ${templates.length} template(s).`);
+                      }}
+                    >
+                      Export .json
+                    </button>
+                    <label className="btn" style={{ cursor: "pointer" }}>
+                      Import .json
+                      <input
+                        type="file"
+                        accept=".json,application/json"
+                        style={{ display: "none" }}
+                        onChange={(e) => {
+                          const file = e.currentTarget.files?.[0];
+                          e.currentTarget.value = "";
+                          if (!file) return;
+                          void file.text().then((txt) => {
+                            try {
+                              const parsed = JSON.parse(txt) as unknown;
+                              if (!Array.isArray(parsed)) {
+                                setTplStatus("Invalid template file (expected JSON array).");
+                                return;
+                              }
+                              const existingNames = new Set(
+                                templates.map((t) => t.name.toLowerCase()),
+                              );
+                              const added: EmailTemplate[] = [];
+                              for (const item of parsed) {
+                                if (
+                                  !item ||
+                                  typeof item !== "object" ||
+                                  typeof (item as EmailTemplate).name !== "string" ||
+                                  typeof (item as EmailTemplate).body !== "string"
+                                ) {
+                                  continue;
+                                }
+                                const nm = (item as EmailTemplate).name.trim();
+                                if (!nm || existingNames.has(nm.toLowerCase())) continue;
+                                existingNames.add(nm.toLowerCase());
+                                const cat =
+                                  typeof (item as EmailTemplate).category === "string"
+                                    ? (item as EmailTemplate).category?.trim()
+                                    : "";
+                                added.push({
+                                  id: `tpl-${Date.now()}-${added.length}`,
+                                  name: nm,
+                                  subject:
+                                    typeof (item as EmailTemplate).subject === "string"
+                                      ? (item as EmailTemplate).subject
+                                      : "",
+                                  body: (item as EmailTemplate).body,
+                                  ...(cat ? { category: cat } : {}),
+                                });
+                              }
+                              if (added.length > 0) {
+                                const next = [...templates, ...added];
+                                saveEmailTemplatesPref(next);
+                                setTemplates(next);
+                              }
+                              setTplStatus(
+                                added.length > 0
+                                  ? `Imported ${added.length} template(s).`
+                                  : "No new templates found to import.",
+                              );
+                            } catch (err) {
+                              setTplStatus(`Import failed: ${String(err)}`);
+                            }
+                          });
+                        }}
+                      />
+                    </label>
+                  </div>
                 </div>
+                {tplStatus && <p className="prefs-note" style={{ marginBottom: 6 }}>{tplStatus}</p>}
               <div className="sig-editor">
                 {templates.length > 0 && (
-                  <div className="sig-tabs" role="tablist">
-                    {templates.map((tpl) => (
-                      <button
-                        key={tpl.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={editingTplId === tpl.id}
-                        className={`sig-tab${editingTplId === tpl.id ? " on" : ""}`}
-                        onClick={() => {
-                          setEditingTplId(tpl.id);
-                          setTplName(tpl.name);
-                          setTplSubject(tpl.subject);
-                          setTplBody(tpl.body);
-                        }}
-                      >
-                        {tpl.name}
-                      </button>
-                    ))}
-                  </div>
+                  <>
+                    <input
+                      type="search"
+                      className="prefs-search-input"
+                      aria-label="Filter email templates"
+                      placeholder="Filter templates by name, category, or subject…"
+                      value={tplSearch}
+                      onChange={(e) => setTplSearch(e.currentTarget.value)}
+                      style={{ width: "100%", marginBottom: 6 }}
+                    />
+                    <div className="sig-tabs" role="tablist">
+                      {templates
+                        .filter((tpl) => {
+                          const q = tplSearch.trim().toLowerCase();
+                          if (!q) return true;
+                          return (
+                            tpl.name.toLowerCase().includes(q) ||
+                            tpl.subject.toLowerCase().includes(q) ||
+                            (tpl.category ?? "").toLowerCase().includes(q)
+                          );
+                        })
+                        .map((tpl) => (
+                          <button
+                            key={tpl.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={editingTplId === tpl.id}
+                            className={`sig-tab${editingTplId === tpl.id ? " on" : ""}`}
+                            onClick={() => {
+                              setEditingTplId(tpl.id);
+                              setTplName(tpl.name);
+                              setTplSubject(tpl.subject);
+                              setTplCategory(tpl.category ?? "");
+                              setTplBody(tpl.body);
+                            }}
+                          >
+                            {tpl.category ? `[${tpl.category}] ${tpl.name}` : tpl.name}
+                          </button>
+                        ))}
+                    </div>
+                  </>
                 )}
                 <div className="sig-fields">
-                  <input
-                    type="text"
-                    placeholder="Template name"
-                    value={tplName}
-                    onChange={(e) => setTplName(e.currentTarget.value)}
-                  />
+                  <div className="tpl-meta-row">
+                    <input
+                      type="text"
+                      placeholder="Template name"
+                      value={tplName}
+                      onChange={(e) => setTplName(e.currentTarget.value)}
+                    />
+                    <input
+                      type="text"
+                      placeholder="Category (optional)"
+                      value={tplCategory}
+                      onChange={(e) => setTplCategory(e.currentTarget.value)}
+                    />
+                  </div>
                   <input
                     type="text"
                     placeholder="Default subject (optional)"
@@ -2198,11 +2509,18 @@ export function Settings({
                       disabled={!tplName.trim()}
                       onClick={() => {
                         const cleanName = tplName.trim();
+                        const cleanCat = tplCategory.trim();
                         if (!cleanName) return;
                         const next = editingTplId
                           ? templates.map((t) =>
                               t.id === editingTplId
-                                ? { ...t, name: cleanName, subject: tplSubject, body: tplBody }
+                                ? {
+                                    ...t,
+                                    name: cleanName,
+                                    subject: tplSubject,
+                                    body: tplBody,
+                                    ...(cleanCat ? { category: cleanCat } : { category: undefined }),
+                                  }
                                 : t,
                             )
                           : [
@@ -2212,6 +2530,7 @@ export function Settings({
                                 name: cleanName,
                                 subject: tplSubject,
                                 body: tplBody,
+                                ...(cleanCat ? { category: cleanCat } : {}),
                               },
                             ];
                         saveEmailTemplatesPref(next);
@@ -2219,6 +2538,7 @@ export function Settings({
                         setEditingTplId(null);
                         setTplName("");
                         setTplSubject("");
+                        setTplCategory("");
                         setTplBody("");
                       }}
                     >
@@ -2233,6 +2553,7 @@ export function Settings({
                             setEditingTplId(null);
                             setTplName("");
                             setTplSubject("");
+                            setTplCategory("");
                             setTplBody("");
                           }}
                         >
@@ -2248,6 +2569,7 @@ export function Settings({
                             setEditingTplId(null);
                             setTplName("");
                             setTplSubject("");
+                            setTplCategory("");
                             setTplBody("");
                           }}
                         >

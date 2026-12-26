@@ -31,6 +31,20 @@ export function OutboxView({
   const [reschedId, setReschedId] = useState<number | null>(null);
   const [reschedVal, setReschedVal] = useState("");
   const [reschedErr, setReschedErr] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<"all" | "pending" | "failed" | "inflight">("all");
+  const [batchBusy, setBatchBusy] = useState(false);
+
+  const pendingEntries = entries.filter((e) => e.state === "Pending");
+  const failedEntries = entries.filter((e) => e.state === "Failed");
+  const inflightEntries = entries.filter((e) => e.state === "InFlight");
+  const visibleEntries =
+    statusFilter === "pending"
+      ? pendingEntries
+      : statusFilter === "failed"
+        ? failedEntries
+        : statusFilter === "inflight"
+          ? inflightEntries
+          : entries;
 
   return (
     <div className="outbox-pane" role="region" aria-label="Scheduled and Outbox">
@@ -41,11 +55,67 @@ export function OutboxView({
             Emails in their recall window or scheduled for later send automatically while Amalgative Mail is running.
           </p>
         </div>
-        <button type="button" className="btn" onClick={onOpenCompose}>
-          <Icon name="compose" size={14} />
-          <span>New Message</span>
-        </button>
+        <div className="subs-controls">
+          {failedEntries.length > 0 && (
+            <button
+              type="button"
+              className="btn"
+              disabled={batchBusy}
+              onClick={() => {
+                setBatchBusy(true);
+                void Promise.all(failedEntries.map((e) => onRetry(Number(e.id)))).finally(() =>
+                  setBatchBusy(false),
+                );
+              }}
+            >
+              Retry All Failed ({failedEntries.length})
+            </button>
+          )}
+          {pendingEntries.length > 0 && (
+            <button
+              type="button"
+              className="btn"
+              disabled={batchBusy}
+              onClick={() => {
+                setBatchBusy(true);
+                void Promise.all(pendingEntries.map((e) => onRecall(Number(e.id)))).finally(() =>
+                  setBatchBusy(false),
+                );
+              }}
+            >
+              Recall All ({pendingEntries.length})
+            </button>
+          )}
+          <button type="button" className="btn" onClick={onOpenCompose}>
+            <Icon name="compose" size={14} />
+            <span>New Message</span>
+          </button>
+        </div>
       </div>
+
+      {entries.length > 0 && (
+        <div className="outbox-filters" role="tablist" aria-label="Filter outbox by status">
+          {(
+            [
+              ["all", `All (${entries.length})`],
+              ["pending", `Scheduled (${pendingEntries.length})`],
+              ["failed", `Failed (${failedEntries.length})`],
+              ["inflight", `Sending (${inflightEntries.length})`],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={statusFilter === id}
+              className={`qf-pill${statusFilter === id ? " active" : ""}`}
+              onClick={() => setStatusFilter(id)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {entries.length === 0 ? (
         <div className="outbox-empty">
@@ -53,9 +123,13 @@ export function OutboxView({
           <p>No scheduled or queued messages</p>
           <span>Use the clock button next to Send in Compose to schedule a message for later.</span>
         </div>
+      ) : visibleEntries.length === 0 ? (
+        <div className="outbox-empty">
+          <p>No messages in this status filter</p>
+        </div>
       ) : (
         <div className="outbox-list">
-          {entries.map((entry) => {
+          {visibleEntries.map((entry) => {
             const id = Number(entry.id);
             const created = Number(entry.createdAt);
             const notBefore = entry.notBefore !== null ? Number(entry.notBefore) : null;

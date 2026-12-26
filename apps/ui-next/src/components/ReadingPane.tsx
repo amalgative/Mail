@@ -74,6 +74,7 @@ interface Props {
   readonly onArchive?: () => void;
   readonly onDelete?: () => void;
   readonly onMarkRead?: () => void;
+  readonly onBulkMarkRead?: (read: boolean) => void;
   readonly onToggleFlag?: () => void;
   readonly isJunkMailbox?: boolean;
   readonly onMarkNotJunk?: () => void;
@@ -122,6 +123,7 @@ interface Props {
   readonly mailTags?: readonly MailTag[];
   readonly activeTagIds?: readonly string[];
   readonly onToggleTag?: (messageId: number, tagId: string) => void;
+  readonly onBulkToggleTag?: (tagId: string) => void;
   readonly onCleanupSender?: (opts: {
     readonly action: "archive" | "move" | "delete";
     readonly messageIds: readonly number[];
@@ -155,19 +157,18 @@ function memberInitials(display: string): string {
 const BULK = [
   { icon: "archive", label: "Archive", key: "archive" },
   { icon: "trash", label: "Delete", key: "delete" },
-  { icon: "envelope", label: "Mark as Read", key: "read" },
   { icon: "flag", label: "Flag", key: "flag" },
 ] as const;
 
 export function ReadingPane({
   messages, selection, showAddresses, headerOpen: open, onToggleHeader,
-  body, imip, onAllowRemote, onRespondImip, onViewInCalendar, onArchive, onDelete, onMarkRead, onToggleFlag,
+  body, imip, onAllowRemote, onRespondImip, onViewInCalendar, onArchive, onDelete, onMarkRead, onBulkMarkRead, onToggleFlag,
   onSetFlagColour, onBlockSender, onUnsubscribe, onOneClickUnsubscribe, threadMembers, activeThreadMsgId, onSelectThreadMessage,
   isJunkMailbox = false, onMarkNotJunk,
   onSnooze, onSetFollowUp, onMoveTo, moveTargets,
   onSaveAttachment, onSaveAllAttachments, onOpenAttachment, onDownloadAttachment, onQuickReply, onPopOutReply, onReply, onReplyAll, onForward, onExportEml, onViewSource,
   onPreviewAttachment, onForwardAsAttachment, onCreateEventFromMessage, onAddToTasks, darkTheme = true, darkMessages = false, onToggleDarkMessages, headerAddressMode, compactMsgButtons = false, onToggleCompactMsgButtons, showAccountBadge = false, findOpenTick = 0, onCreateRuleFromMessage, onFilterFromSender, onComposeToAddr, onAddContactFromSender, contactLookup, storeBacked,
-  isMuted, onToggleMuteThread, mailTags, activeTagIds, onToggleTag, onCleanupSender,
+  isMuted, onToggleMuteThread, mailTags, activeTagIds, onToggleTag, onBulkToggleTag, onCleanupSender,
   focusMode = false, onToggleFocusMode, onSetThreadRead,
 }: Props) {
   const [zoom, setZoom] = useState<number>(() => getReaderZoomPref());
@@ -183,6 +184,7 @@ export function ReadingPane({
   const [followUpOpen, setFollowUpOpen] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
   const [flagOpen, setFlagOpen] = useState(false);
+  const [bulkTagOpen, setBulkTagOpen] = useState(false);
   const [tagPopOpen, setTagPopOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const actionsRef = useRef<HTMLDivElement | null>(null);
@@ -511,9 +513,7 @@ export function ReadingPane({
                   ? onArchive
                   : b.key === "delete"
                     ? onDelete
-                    : b.key === "read"
-                      ? onMarkRead
-                      : onToggleFlag;
+                    : onToggleFlag;
               return (
                 <div
                   key={b.label}
@@ -533,6 +533,106 @@ export function ReadingPane({
                 </div>
               );
             })}
+            <div
+              className="bulk-btn"
+              role="button"
+              tabIndex={0}
+              onClick={() => (onBulkMarkRead ? onBulkMarkRead(true) : onMarkRead?.())}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  if (onBulkMarkRead) onBulkMarkRead(true);
+                  else onMarkRead?.();
+                }
+              }}
+            >
+              <Icon name="envelope" size={15} />
+              <span>Mark Read</span>
+            </div>
+            {onBulkMarkRead && (
+              <div
+                className="bulk-btn"
+                role="button"
+                tabIndex={0}
+                onClick={() => onBulkMarkRead(false)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onBulkMarkRead(false);
+                  }
+                }}
+              >
+                <Icon name="mailUnread" size={15} />
+                <span>Mark Unread</span>
+              </div>
+            )}
+            {onSetFlagColour && (
+              <div
+                className="bulk-btn"
+                role="button"
+                tabIndex={0}
+                onClick={() => onSetFlagColour(0)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onSetFlagColour(0);
+                  }
+                }}
+              >
+                <Icon name="close" size={15} />
+                <span>Clear Flag</span>
+              </div>
+            )}
+            {mailTags && mailTags.length > 0 && (onBulkToggleTag || onToggleTag) && (
+              <div className="rp-pop-anchor">
+                <div
+                  className="bulk-btn"
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => {
+                    setSnoozeOpen(false);
+                    setMoveOpen(false);
+                    setFlagOpen(false);
+                    setBatchExportOpen(false);
+                    setBulkTagOpen((v) => !v);
+                  }}
+                >
+                  <Icon name="tag" size={15} />
+                  <span>Tag</span>
+                </div>
+                {bulkTagOpen && (
+                  <div className="rp-snooze-pop" role="menu" aria-label="Tag selected messages">
+                    {mailTags.map((tg) => (
+                      <button
+                        key={tg.id}
+                        type="button"
+                        className="rp-snooze-item"
+                        onClick={() => {
+                          setBulkTagOpen(false);
+                          if (onBulkToggleTag) onBulkToggleTag(tg.id);
+                          else if (onToggleTag) {
+                            for (const id of selection) onToggleTag(id, tg.id);
+                          }
+                        }}
+                      >
+                        <span
+                          aria-hidden="true"
+                          style={{
+                            display: "inline-block",
+                            width: 8,
+                            height: 8,
+                            borderRadius: "50%",
+                            background: tg.colour,
+                            marginRight: 6,
+                          }}
+                        />
+                        {tg.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
             {onSetFlagColour && (
               <div className="rp-pop-anchor">
                 <div
@@ -542,6 +642,7 @@ export function ReadingPane({
                   onClick={() => {
                     setSnoozeOpen(false);
                     setMoveOpen(false);
+                    setBulkTagOpen(false);
                     setFlagOpen((v) => !v);
                   }}
                 >

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { getMailInsights, previewSenderCleanup, type MailInsightsDto } from "../lib/store";
+import { printHtmlDocument } from "../lib/printMessages";
 
 function formatBytesShort(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -41,6 +42,49 @@ export function InsightsView({
   const maxFolder = data?.folders[0]?.count || 1;
   const maxSender = data?.topSenders[0]?.count || 1;
 
+  const exportCsv = () => {
+    if (!data) return;
+    const esc = (v: string) => `"${v.replace(/"/g, '""')}"`;
+    const rows = [
+      ["Type", "Name", "Address / Account", "Messages", "Unread"].join(","),
+      ...data.topSenders.map((s) =>
+        ["Sender", esc(s.senderName || ""), esc(s.senderAddr), String(s.count), String(s.unreadCount)].join(","),
+      ),
+      ...data.folders.map((f) =>
+        ["Folder", esc(f.mailboxName), esc(f.accountEmail || ""), String(f.count), String(f.unreadCount)].join(","),
+      ),
+    ];
+    const blob = new Blob([rows.join("\r\n")], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "amalgative-mail-insights.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+    setNote("Exported mail insights to CSV.");
+  };
+
+  const printReport = () => {
+    if (!data) return;
+    const esc = (s: string) =>
+      s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const senderRows = data.topSenders
+      .map(
+        (s) =>
+          `<tr><td style="padding:4px 8px;border-bottom:1px solid #e5e7eb;">${esc(s.senderName || s.senderAddr)}</td><td style="padding:4px 8px;border-bottom:1px solid #e5e7eb;text-align:right;">${s.count.toLocaleString()}</td><td style="padding:4px 8px;border-bottom:1px solid #e5e7eb;text-align:right;">${s.unreadCount.toLocaleString()}</td></tr>`,
+      )
+      .join("");
+    const folderRows = data.folders
+      .map(
+        (f) =>
+          `<tr><td style="padding:4px 8px;border-bottom:1px solid #e5e7eb;">${esc(f.mailboxName)}${f.accountEmail ? ` (${esc(f.accountEmail)})` : ""}</td><td style="padding:4px 8px;border-bottom:1px solid #e5e7eb;text-align:right;">${f.count.toLocaleString()}</td><td style="padding:4px 8px;border-bottom:1px solid #e5e7eb;text-align:right;">${f.unreadCount.toLocaleString()}</td></tr>`,
+      )
+      .join("");
+    printHtmlDocument(
+      `<!doctype html><html><head><meta charset="utf-8"><title>Mail Insights Report</title></head><body style="font-family:system-ui,-apple-system,sans-serif;max-width:760px;margin:24px auto;padding:0 16px;color:#111827;"><h1 style="font-size:20px;margin:0 0 4px;">Mail Insights &amp; Inbox Hygiene</h1><p style="font-size:12px;color:#6b7280;margin:0 0 16px;">Generated ${esc(new Date().toLocaleString())} · Total: ${data.totalMessages.toLocaleString()} · Unread: ${data.totalUnread.toLocaleString()} · Flagged: ${data.totalFlagged.toLocaleString()} · Attachments: ${esc(formatBytesShort(data.attachmentBytes))} (${data.attachmentCount.toLocaleString()} files)</p><h2 style="font-size:14px;margin:16px 0 6px;">Top Senders</h2><table style="width:100%;border-collapse:collapse;font-size:12px;"><thead><tr><th style="text-align:left;padding:4px 8px;border-bottom:2px solid #d1d5db;">Sender</th><th style="text-align:right;padding:4px 8px;border-bottom:2px solid #d1d5db;">Messages</th><th style="text-align:right;padding:4px 8px;border-bottom:2px solid #d1d5db;">Unread</th></tr></thead><tbody>${senderRows}</tbody></table><h2 style="font-size:14px;margin:20px 0 6px;">Folders</h2><table style="width:100%;border-collapse:collapse;font-size:12px;"><thead><tr><th style="text-align:left;padding:4px 8px;border-bottom:2px solid #d1d5db;">Folder</th><th style="text-align:right;padding:4px 8px;border-bottom:2px solid #d1d5db;">Messages</th><th style="text-align:right;padding:4px 8px;border-bottom:2px solid #d1d5db;">Unread</th></tr></thead><tbody>${folderRows}</tbody></table></body></html>`,
+    );
+  };
+
   return (
     <div className="insights-pane" role="region" aria-label="Mail Insights and Inbox Hygiene">
       <div className="insights-hdr">
@@ -51,6 +95,12 @@ export function InsightsView({
           </p>
         </div>
         <div className="insights-hdr-acts">
+          <button type="button" className="btn" disabled={!data} onClick={exportCsv}>
+            Export CSV
+          </button>
+          <button type="button" className="btn" disabled={!data} onClick={printReport}>
+            Print
+          </button>
           <button type="button" className="btn" onClick={() => void load()}>
             Refresh
           </button>

@@ -6980,6 +6980,39 @@ async fn get_mail_insights(
 }
 
 #[tauri::command]
+async fn list_remote_allowlist(
+    state: tauri::State<'_, StoreHandles>,
+) -> Result<Vec<body::RemoteAllowEntryDto>, String> {
+    let token = tokio_util::sync::CancellationToken::new();
+    state
+        .reader
+        .read(&token, |conn| Ok(body::list_remote_allowlist(conn)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn revoke_remote_allowlist(
+    state: tauri::State<'_, StoreHandles>,
+    address: String,
+) -> Result<bool, String> {
+    state
+        .writer
+        .write(move |conn| Ok(body::revoke_remote_allowlist(conn, &address)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn clear_remote_allowlist(state: tauri::State<'_, StoreHandles>) -> Result<usize, String> {
+    state
+        .writer
+        .write(|conn| Ok(body::clear_remote_allowlist(conn)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn get_message_eml_attachment(
     state: tauri::State<'_, StoreHandles>,
     message_id: i64,
@@ -8743,6 +8776,9 @@ fn main() {
             build_printable_messages_html,
             preview_sender_cleanup,
             get_mail_insights,
+            list_remote_allowlist,
+            revoke_remote_allowlist,
+            clear_remote_allowlist,
             send_read_receipt,
             export_calendar_ics,
             run_rules_on_mailbox,

@@ -375,6 +375,12 @@ export function CalendarView({
   const [subCalName, setSubCalName] = useState("");
   const [subCalBusy, setSubCalBusy] = useState(false);
   const [copyCalId, setCopyCalId] = useState("");
+  const [goDateOpen, setGoDateOpen] = useState(false);
+  const [goDateValue, setGoDateValue] = useState(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  });
+  const goDateInputRef = useRef<HTMLInputElement | null>(null);
   const [calTemplates, setCalTemplates] = useState<CalendarEventTemplate[]>(() =>
     getCalendarEventTemplatesPref(),
   );
@@ -1026,6 +1032,86 @@ export function CalendarView({
     setNlPreview(null);
   }, [nlPreview, eventDraft]);
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const t = e.target as HTMLElement | null;
+      const tag = t?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || t?.isContentEditable) return;
+      if (eventDraft) return;
+      if (e.key === "g" || e.key === "G") {
+        e.preventDefault();
+        setGoDateValue(
+          `${anchor.getFullYear()}-${String(anchor.getMonth() + 1).padStart(2, "0")}-${String(
+            anchor.getDate(),
+          ).padStart(2, "0")}`,
+        );
+        setGoDateOpen(true);
+        requestAnimationFrame(() => goDateInputRef.current?.focus());
+      } else if (e.key === "Escape" && goDateOpen) {
+        setGoDateOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [anchor, eventDraft, goDateOpen]);
+
+  const exportVisibleRangeIcs = useCallback(() => {
+    const fmtUtc = (unixSec: number): string => {
+      const d = new Date(unixSec * 1000);
+      const pad = (n: number) => String(n).padStart(2, "0");
+      return (
+        `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}` +
+        `T${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}Z`
+      );
+    };
+    const fmtDate = (unixSec: number): string => {
+      const d = new Date(unixSec * 1000);
+      const pad = (n: number) => String(n).padStart(2, "0");
+      return `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}`;
+    };
+    const esc = (s: string) =>
+      s.replace(/\\/g, "\\\\").replace(/\r?\n/g, "\\n").replace(/,/g, "\\,").replace(/;/g, "\\;");
+    const stamp = fmtUtc(Math.floor(Date.now() / 1000));
+    const lines: string[] = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "PRODID:-//Amalgative Mail//Calendar//EN",
+    ];
+    for (const o of visibleOccurrences) {
+      const startSec = Number(o.startUtc);
+      const endSec = Number(o.endUtc);
+      lines.push("BEGIN:VEVENT");
+      lines.push(`UID:${esc(o.uid || `lm-ev-${o.eventId}-${startSec}@amalgative.local`)}`);
+      lines.push(`DTSTAMP:${stamp}`);
+      if (o.isAllDay) {
+        lines.push(`DTSTART;VALUE=DATE:${fmtDate(startSec)}`);
+        lines.push(`DTEND;VALUE=DATE:${fmtDate(Math.max(endSec, startSec + 86400))}`);
+      } else {
+        lines.push(`DTSTART:${fmtUtc(startSec)}`);
+        lines.push(`DTEND:${fmtUtc(Math.max(endSec, startSec + 1800))}`);
+      }
+      lines.push(`SUMMARY:${esc(o.summary || "Event")}`);
+      if (o.location?.trim()) lines.push(`LOCATION:${esc(o.location.trim())}`);
+      if (o.description?.trim()) lines.push(`DESCRIPTION:${esc(o.description.trim())}`);
+      if (o.rrule?.trim()) lines.push(`RRULE:${o.rrule.trim().replace(/^RRULE:/i, "")}`);
+      lines.push("END:VEVENT");
+    }
+    lines.push("END:VCALENDAR");
+    const blob = new Blob([lines.join("\r\n") + "\r\n"], { type: "text/calendar;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const startIso = win.start.toISOString().slice(0, 10);
+    const endIso = win.end.toISOString().slice(0, 10);
+    a.href = url;
+    a.download = `calendar-${span}-${startIso}-to-${endIso}.ics`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setCalNotice(`Exported ${visibleOccurrences.length} event${visibleOccurrences.length === 1 ? "" : "s"}.`);
+  }, [visibleOccurrences, span, win]);
+
   const localWritableCount = useMemo(
     () => calendars.filter((c) => c.kind === "local" && !c.readOnly).length,
     [calendars],
@@ -1638,7 +1724,60 @@ export function CalendarView({
           >
             Print
           </button>
+          <button
+            type="button"
+            className="btn cal-print-btn"
+            title="Export visible range as .ics"
+            onClick={exportVisibleRangeIcs}
+          >
+            Export .ics
+          </button>
+          <button
+            type="button"
+            className="btn cal-print-btn"
+            title="Go to date (G)"
+            onClick={() => {
+              setGoDateValue(
+                `${anchor.getFullYear()}-${String(anchor.getMonth() + 1).padStart(2, "0")}-${String(
+                  anchor.getDate(),
+                ).padStart(2, "0")}`,
+              );
+              setGoDateOpen((v) => !v);
+              requestAnimationFrame(() => goDateInputRef.current?.focus());
+            }}
+          >
+            Go…
+          </button>
         </div>
+        {goDateOpen && (
+          <form
+            className="cal-godate-pop"
+            aria-label="Go to date"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const [y, m, d] = goDateValue.split("-").map(Number);
+              if (y && m && d) {
+                setAnchor(new Date(y, m - 1, d));
+                setGoDateOpen(false);
+              }
+            }}
+          >
+            <input
+              ref={goDateInputRef}
+              type="date"
+              className="cal-godate-input"
+              aria-label="Jump to date"
+              value={goDateValue}
+              onChange={(e) => setGoDateValue(e.currentTarget.value)}
+            />
+            <button type="submit" className="btn primary">
+              Jump
+            </button>
+            <button type="button" className="btn" onClick={() => setGoDateOpen(false)}>
+              ×
+            </button>
+          </form>
+        )}
         <div className="cal-upcoming-section">
           <div className="s-label">Upcoming</div>
           <div className="cal-upcoming-scroll">

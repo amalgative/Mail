@@ -5,7 +5,9 @@ import { WindowControls } from "./WindowControls";
 import { windowCommand } from "../lib/host";
 import {
   archiveMessages,
+  buildPrintableMessagesHtml,
   deleteMessages,
+  exportMessageEml,
   getMessageSummary,
   loadBody,
   loadMessageImip,
@@ -16,6 +18,7 @@ import {
   setMessagesFlags,
   type MessageSummaryDto,
 } from "../lib/store";
+import { printHtmlDocument } from "../lib/printMessages";
 import type { ImipInvite } from "../ipc/ImipInvite";
 import type { MessageBody } from "../ipc/MessageBody";
 import { getMailTags, getMessageTagsMap, toggleMessageTag, type MailTag } from "../lib/prefs";
@@ -64,6 +67,7 @@ export function PopoutReader({ messageId }: { readonly messageId: number }) {
   const [notice, setNotice] = useState<string>("");
   const [mailTags] = useState<MailTag[]>(() => getMailTags());
   const [msgTagsMap, setMsgTagsMap] = useState<Record<string, string[]>>(() => getMessageTagsMap());
+  const [zoomPct, setZoomPct] = useState(100);
 
   const dark =
     typeof document !== "undefined" &&
@@ -170,6 +174,50 @@ export function PopoutReader({ messageId }: { readonly messageId: number }) {
           >
             <Icon name="flag" />
           </button>
+          <button
+            type="button"
+            className="icon-btn"
+            title="Decrease font size"
+            aria-label="Decrease font size"
+            onClick={() => setZoomPct((z) => Math.max(80, z - 10))}
+          >
+            <span style={{ fontSize: 11, fontWeight: 600 }}>A−</span>
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            title="Increase font size"
+            aria-label="Increase font size"
+            onClick={() => setZoomPct((z) => Math.min(150, z + 10))}
+          >
+            <span style={{ fontSize: 11, fontWeight: 600 }}>A+</span>
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            title="Print message"
+            aria-label="Print message"
+            onClick={() => {
+              void buildPrintableMessagesHtml([messageId])
+                .then((html) => printHtmlDocument(html))
+                .catch((e: unknown) => setNotice(String(e)));
+            }}
+          >
+            <Icon name="drafts" />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            title="Export as .eml"
+            aria-label="Export as .eml"
+            onClick={() => {
+              void exportMessageEml(messageId)
+                .then((p) => setNotice(`Exported to ${p}`))
+                .catch((e: unknown) => setNotice(String(e)));
+            }}
+          >
+            <Icon name="download" />
+          </button>
           <span className="popout-reader-sep" aria-hidden="true" />
           <WindowControls
             side="right"
@@ -179,7 +227,7 @@ export function PopoutReader({ messageId }: { readonly messageId: number }) {
         </div>
       </header>
       {notice && <div className="popout-reader-notice">{notice}</div>}
-      <div className="popout-reader-body">
+      <div className="popout-reader-body" style={{ fontSize: `${zoomPct}%` }}>
         {message ? (
           <ReadingPane
             messages={[message]}
@@ -190,6 +238,7 @@ export function PopoutReader({ messageId }: { readonly messageId: number }) {
             body={body}
             imip={imip}
             storeBacked
+            onExportEml={exportMessageEml}
             mailTags={mailTags}
             activeTagIds={msgTagsMap[String(message.id)] ?? []}
             onToggleTag={(id, tagId) => setMsgTagsMap(toggleMessageTag(id, tagId))}
