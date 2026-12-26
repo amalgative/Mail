@@ -392,7 +392,35 @@ export const ACCOUNT_PALETTE = [
   "#30B0C7",
 ] as const;
 
+const ACCOUNT_COLOURS_KEY = "lm-mail:account-colours:v1";
+
+export function getAccountColoursMap(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(ACCOUNT_COLOURS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function setAccountColour(accountId: number, colour: string | null): void {
+  const map = { ...getAccountColoursMap() };
+  const clean = typeof colour === "string" ? colour.trim() : "";
+  if (clean) map[String(accountId)] = clean;
+  else delete map[String(accountId)];
+  try {
+    localStorage.setItem(ACCOUNT_COLOURS_KEY, JSON.stringify(map));
+    window.dispatchEvent(new CustomEvent("lm-account-colours-changed"));
+  } catch {
+    // ignore
+  }
+}
+
 export function getAccountColour(accountId: number): string {
+  const custom = getAccountColoursMap()[String(accountId)];
+  if (typeof custom === "string" && custom.trim()) return custom.trim();
   const idx = Math.abs(Math.trunc(accountId)) % ACCOUNT_PALETTE.length;
   return ACCOUNT_PALETTE[idx] ?? "#28CD41";
 }
@@ -833,6 +861,10 @@ export interface AppPrefsSnapshot {
   workingHours?: WorkingHoursPref;
   weekStartDay?: WeekStartDay;
   hideWeekends?: boolean;
+  pinnedMessages?: number[];
+  accountColours?: Record<string, string>;
+  pastePlain?: boolean;
+  savedSearches?: SavedSearchEntry[];
 }
 
 export function exportAppPrefsSnapshot(): AppPrefsSnapshot {
@@ -882,6 +914,10 @@ export function exportAppPrefsSnapshot(): AppPrefsSnapshot {
     workingHours: getWorkingHoursPref(),
     weekStartDay: getWeekStartDayPref(),
     hideWeekends: getHideWeekendsPref(),
+    pinnedMessages: getPinnedMessageIds(),
+    accountColours: getAccountColoursMap(),
+    pastePlain: getPastePlainPref(),
+    savedSearches: getSavedSearches(),
   };
 }
 
@@ -1041,6 +1077,28 @@ export function importAppPrefsSnapshot(snap: Partial<AppPrefsSnapshot>): void {
   }
   if (typeof snap.hideWeekends === "boolean") {
     setHideWeekendsPref(snap.hideWeekends);
+  }
+  if (Array.isArray(snap.pinnedMessages)) {
+    const clean = snap.pinnedMessages.filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+    setPinnedMessageIds(clean);
+  }
+  if (snap.accountColours && typeof snap.accountColours === "object") {
+    try {
+      const clean: Record<string, string> = {};
+      for (const [k, v] of Object.entries(snap.accountColours)) {
+        if (typeof v === "string" && v.trim()) clean[k] = v.trim();
+      }
+      localStorage.setItem(ACCOUNT_COLOURS_KEY, JSON.stringify(clean));
+      window.dispatchEvent(new CustomEvent("lm-account-colours-changed"));
+    } catch {
+      // ignore
+    }
+  }
+  if (typeof snap.pastePlain === "boolean") {
+    setPastePlainPref(snap.pastePlain);
+  }
+  if (Array.isArray(snap.savedSearches)) {
+    saveSavedSearches(snap.savedSearches);
   }
   applyAppearancePrefs();
 }
@@ -1581,6 +1639,124 @@ export function setMessageNote(messageId: number, text: string): void {
   try {
     localStorage.setItem(MSG_NOTES_KEY, JSON.stringify(map));
     window.dispatchEvent(new Event("lm-msg-notes-changed"));
+  } catch {
+    // ignore
+  }
+}
+
+const PINNED_MSGS_KEY = "lm-mail:pinned-msgs:v1";
+
+export function getPinnedMessageIds(): number[] {
+  try {
+    const raw = localStorage.getItem(PINNED_MSGS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const out: number[] = [];
+    const seen = new Set<number>();
+    for (const v of parsed) {
+      if (typeof v === "number" && Number.isFinite(v) && !seen.has(v)) {
+        seen.add(v);
+        out.push(v);
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function isMessagePinned(id: number): boolean {
+  return getPinnedMessageIds().includes(id);
+}
+
+export function setPinnedMessageIds(ids: readonly number[]): void {
+  const clean: number[] = [];
+  const seen = new Set<number>();
+  for (const v of ids) {
+    if (typeof v === "number" && Number.isFinite(v) && !seen.has(v)) {
+      seen.add(v);
+      clean.push(v);
+    }
+  }
+  try {
+    localStorage.setItem(PINNED_MSGS_KEY, JSON.stringify(clean));
+    window.dispatchEvent(new CustomEvent("lm-pinned-msgs-changed"));
+  } catch {
+    // ignore
+  }
+}
+
+export function togglePinnedMessage(id: number): number[] {
+  const cur = getPinnedMessageIds();
+  const next = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id];
+  setPinnedMessageIds(next);
+  return next;
+}
+
+const PASTE_PLAIN_KEY = "lm-mail:paste-plain:v1";
+
+export function getPastePlainPref(): boolean {
+  try {
+    return localStorage.getItem(PASTE_PLAIN_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function setPastePlainPref(on: boolean): void {
+  try {
+    if (on) localStorage.setItem(PASTE_PLAIN_KEY, "1");
+    else localStorage.removeItem(PASTE_PLAIN_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export interface SavedSearchEntry {
+  readonly id: string;
+  readonly name: string;
+  readonly tokens: readonly { readonly field: string; readonly value: string }[];
+  readonly text: string;
+}
+
+const SAVED_SEARCHES_KEY = "lm-mail:saved-searches:v1";
+
+export function getSavedSearches(): SavedSearchEntry[] {
+  try {
+    const raw = localStorage.getItem(SAVED_SEARCHES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const out: SavedSearchEntry[] = [];
+    for (const item of parsed) {
+      if (item && typeof item === "object") {
+        const s = item as Partial<SavedSearchEntry>;
+        if (typeof s.id === "string" && typeof s.name === "string") {
+          out.push({
+            id: s.id,
+            name: s.name,
+            tokens: Array.isArray(s.tokens)
+              ? s.tokens.filter(
+                  (t): t is { field: string; value: string } =>
+                    Boolean(t && typeof t === "object" && typeof t.field === "string" && typeof t.value === "string"),
+                )
+              : [],
+            text: typeof s.text === "string" ? s.text : "",
+          });
+        }
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function saveSavedSearches(list: readonly SavedSearchEntry[]): void {
+  try {
+    localStorage.setItem(SAVED_SEARCHES_KEY, JSON.stringify(list));
+    window.dispatchEvent(new CustomEvent("lm-saved-searches-changed"));
   } catch {
     // ignore
   }

@@ -12,11 +12,13 @@ import {
   getCryptoPrefs,
   getEmailTemplatesPref,
   getNamedSignatures,
+  getPastePlainPref,
   getSnoozePresetsPref,
   getSpellcheckPref,
   getUndoHoldSecs,
   saveEmailTemplatesPref,
   setComposeUiPrefs,
+  setPastePlainPref,
   setSpellcheckPref,
   type EmailTemplate,
   type NamedSignature,
@@ -535,6 +537,8 @@ export function Compose() {
   const [meetingLocation, setMeetingLocation] = useState("");
   const [richText, setRichText] = useState(true);
   const [showTextBar, setShowTextBar] = useState(() => composeUiInit.showTextBar);
+  const [pastePlain, setPastePlain] = useState<boolean>(() => getPastePlainPref());
+  const forcePlainPasteRef = useRef(false);
   const [subject, setSubject] = useState("");
   const [inReplyTo, setInReplyTo] = useState<string | null>(null);
   const [references, setReferences] = useState<readonly string[]>([]);
@@ -2323,6 +2327,18 @@ export function Compose() {
                   />
                   <span>Request read receipt</span>
                 </label>
+                <label className="msgopt-item">
+                  <input
+                    type="checkbox"
+                    checked={pastePlain}
+                    onChange={(e) => {
+                      const next = e.currentTarget.checked;
+                      setPastePlain(next);
+                      setPastePlainPref(next);
+                    }}
+                  />
+                  <span>Always paste as plain text (Ctrl+Shift+V)</span>
+                </label>
                 <div className="msep" />
                 <button
                   type="button"
@@ -3424,6 +3440,13 @@ export function Compose() {
              detectSlash();
            }}
            onKeyDown={(e) => {
+             if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "v") {
+               forcePlainPasteRef.current = true;
+               window.setTimeout(() => {
+                 forcePlainPasteRef.current = false;
+               }, 250);
+               return;
+             }
              if (slashQuery !== null && slashItems.length > 0) {
                if (e.key === "ArrowDown") {
                  e.preventDefault();
@@ -3470,9 +3493,21 @@ export function Compose() {
                }
              }
              if (imageFiles.length > 0 || filesToAdd.length > 0) {
+               forcePlainPasteRef.current = false;
                e.preventDefault();
                if (imageFiles.length > 0) void insertInlineImages(imageFiles);
                if (filesToAdd.length > 0) void addFiles(filesToAdd);
+               return;
+             }
+             const usePlain = forcePlainPasteRef.current || pastePlain;
+             forcePlainPasteRef.current = false;
+             if (usePlain) {
+               const plain = e.clipboardData?.getData("text/plain");
+               if (plain !== undefined) {
+                 e.preventDefault();
+                 document.execCommand("insertText", false, plain);
+                 markDirty();
+               }
              }
            }}
            suppressContentEditableWarning />

@@ -13,7 +13,10 @@ import {
   getAccountColour,
   getDensityPref,
   getMessageNotesMap,
+  getPinnedMessageIds,
   setListWidthPref,
+  setPinnedMessageIds,
+  togglePinnedMessage,
   type ListDensity,
   type MailTag,
 } from "../lib/prefs";
@@ -168,6 +171,9 @@ export function MessageList(p: Props) {
   const [sortReversed, setSortReversed] = useState(false);
   const [unreadFirst, setUnreadFirst] = useState(false);
   const [accountFilterId, setAccountFilterId] = useState<number | null>(null);
+  const [pinnedIds, setPinnedIds] = useState<Set<number>>(() => new Set(getPinnedMessageIds()));
+  const [pinnedOnly, setPinnedOnly] = useState(false);
+  const [, setAccountColourTick] = useState(0);
   useEffect(() => {
     if (!p.accountFilterOptions || p.accountFilterOptions.length <= 1) {
       setAccountFilterId(null);
@@ -188,13 +194,27 @@ export function MessageList(p: Props) {
     return out.length > 0 ? out : p.messages;
   })();
 
+  const pinnedCountInView = allLoadedMessages.reduce(
+    (n, m) => n + (pinnedIds.has(m.id) ? 1 : 0),
+    0,
+  );
+  const hasPinned = pinnedCountInView > 0;
+
+  useEffect(() => {
+    if (pinnedOnly && pinnedCountInView === 0) {
+      setPinnedOnly(false);
+    }
+  }, [pinnedOnly, pinnedCountInView]);
+
   const sourcePool =
     p.window &&
     ((p.showInboxCategories && icat !== "all") ||
       qf !== "all" ||
       sortReversed ||
       unreadFirst ||
-      accountFilterId !== null)
+      accountFilterId !== null ||
+      hasPinned ||
+      pinnedOnly)
       ? allLoadedMessages
       : p.messages;
 
@@ -223,6 +243,7 @@ export function MessageList(p: Props) {
     if (qf === "unread" && !m.unread) return false;
     if (qf === "flagged" && !m.flagged) return false;
     if (qf === "attachments" && !m.files?.length) return false;
+    if (pinnedOnly && !pinnedIds.has(m.id)) return false;
     if (accountFilterId !== null && m.accountId !== accountFilterId) return false;
     if (p.showInboxCategories && icat !== "all") {
       const addr = (m.from.addr ?? "").trim().toLowerCase();
@@ -233,6 +254,9 @@ export function MessageList(p: Props) {
   });
 
   const sorted = [...visible].sort((a, b) => {
+    const aPinned = pinnedIds.has(a.id);
+    const bPinned = pinnedIds.has(b.id);
+    if (aPinned !== bPinned) return aPinned ? -1 : 1;
     if (unreadFirst && a.unread !== b.unread) {
       return a.unread ? -1 : 1;
     }
@@ -271,6 +295,8 @@ export function MessageList(p: Props) {
     !sortReversed &&
     !unreadFirst &&
     accountFilterId === null &&
+    !hasPinned &&
+    !pinnedOnly &&
     (!p.showInboxCategories || icat === "all");
   const scroller = useRef<HTMLDivElement>(null);
   const [confirmEmpty, setConfirmEmpty] = useState(false);
@@ -337,8 +363,16 @@ export function MessageList(p: Props) {
   const [msgNotes, setMsgNotes] = useState<Record<string, string>>(() => getMessageNotesMap());
   useEffect(() => {
     const syncNotes = () => setMsgNotes(getMessageNotesMap());
+    const syncPins = () => setPinnedIds(new Set(getPinnedMessageIds()));
+    const syncColours = () => setAccountColourTick((n) => n + 1);
     window.addEventListener("lm-msg-notes-changed", syncNotes);
-    return () => window.removeEventListener("lm-msg-notes-changed", syncNotes);
+    window.addEventListener("lm-pinned-msgs-changed", syncPins);
+    window.addEventListener("lm-account-colours-changed", syncColours);
+    return () => {
+      window.removeEventListener("lm-msg-notes-changed", syncNotes);
+      window.removeEventListener("lm-pinned-msgs-changed", syncPins);
+      window.removeEventListener("lm-account-colours-changed", syncColours);
+    };
   }, []);
   useEffect(() => {
     const sync = () => setDensity(getDensityPref());
@@ -490,6 +524,32 @@ export function MessageList(p: Props) {
               {label}
             </button>
           ))}
+          {pinnedCountInView > 0 && (
+            <>
+              <button
+                type="button"
+                className={`list-filter-pill${pinnedOnly ? " active" : ""}`}
+                title="Show only pinned messages in this mailbox"
+                onClick={() => setPinnedOnly((v) => !v)}
+              >
+                Pinned ({pinnedCountInView})
+              </button>
+              {pinnedOnly && (
+                <button
+                  type="button"
+                  className="list-filter-pill"
+                  title="Unpin all messages in this view"
+                  onClick={() => {
+                    const inView = new Set(allLoadedMessages.map((m) => m.id));
+                    setPinnedMessageIds([...pinnedIds].filter((id) => !inView.has(id)));
+                    setPinnedOnly(false);
+                  }}
+                >
+                  Unpin All
+                </button>
+              )}
+            </>
+          )}
           <button
             type="button"
             className={`list-filter-pill list-sort-ctrl${sortReversed ? " active" : ""}`}
@@ -662,7 +722,7 @@ export function MessageList(p: Props) {
                 style={{ transform: `translateY(${item.start}px)`, height: `${rowH}px` }}
               >
                 {m ? (
-                  <Row m={m} index={item.index} now={now} p={p} onContextMenu={onRowContextMenu} noteText={msgNotes[String(m.id)]} />
+                  <Row m={m} index={item.index} now={now} p={p} onContextMenu={onRowContextMenu} noteText={msgNotes[String(m.id)]} pinned={pinnedIds.has(m.id)} />
                 ) : (
                   // ⚠ A placeholder of the SAME HEIGHT, and it says what it is.
                   // A row that renders nothing would let the scrollbar lie
@@ -738,7 +798,7 @@ export function MessageList(p: Props) {
                         {grp}
                       </div>
                     )}
-                    <Row m={m} index={i} now={now} p={p} onContextMenu={onRowContextMenu} noteText={msgNotes[String(m.id)]} />
+                    <Row m={m} index={i} now={now} p={p} onContextMenu={onRowContextMenu} noteText={msgNotes[String(m.id)]} pinned={pinnedIds.has(m.id)} />
                   </div>
                 );
               })}
@@ -932,6 +992,19 @@ export function MessageList(p: Props) {
           >
             <span className="mcheck" />
             <span>Add to Tasks</span>
+            <span className="maccel" />
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="mi ctx-item"
+            onClick={() => {
+              togglePinnedMessage(ctxMenu.msgId);
+              setCtxMenu(null);
+            }}
+          >
+            <span className="mcheck" />
+            <span>{pinnedIds.has(ctxMenu.msgId) ? "Unpin Message" : "Pin to Top"}</span>
             <span className="maccel" />
           </button>
           <button
@@ -1201,8 +1274,9 @@ function Row(props: {
   p: Props;
   onContextMenu: (e: React.MouseEvent, m: Message) => void;
   noteText?: string | undefined;
+  pinned?: boolean | undefined;
 }) {
-  const { m, index, now, p, onContextMenu, noteText } = props;
+  const { m, index, now, p, onContextMenu, noteText, pinned } = props;
   const senderKey = m.from.addr?.trim().toLowerCase() ?? "";
   const contactId = senderKey ? p.contactLookup?.get(senderKey)?.id ?? null : null;
   const [photoUrl, setPhotoUrl] = useState<string | null>(() =>
@@ -1358,6 +1432,13 @@ function Row(props: {
         {m.files?.length ? (
           <span className="ind ind-attach" title="Has attachment">
             <Icon name="paperclip" size={12} />
+          </span>
+        ) : null}
+        {pinned ? (
+          <span className="ind ind-pin" title="Pinned to top" aria-label="Pinned">
+            <svg width="11" height="11" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <path d="M9.828.722a.5.5 0 0 1 .354.146l4.95 4.95a.5.5 0 0 1 0 .707c-.48.48-1.072.588-1.503.588-.177 0-.335-.018-.46-.039l-3.134 3.134a6 6 0 0 1 .16 1.013c.046.702-.032 1.687-.72 2.375a.5.5 0 0 1-.707 0l-2.829-2.828-3.182 3.182a.5.5 0 0 1-.707-.708l3.182-3.182-2.828-2.829a.5.5 0 0 1 0-.707c.688-.688 1.673-.767 2.375-.72a6 6 0 0 1 1.013.16l3.134-3.133a3 3 0 0 1-.04-.461c0-.43.108-1.022.589-1.503a.5.5 0 0 1 .353-.146" />
+            </svg>
           </span>
         ) : null}
         {noteText ? (

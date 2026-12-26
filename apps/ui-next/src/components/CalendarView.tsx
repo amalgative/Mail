@@ -2016,6 +2016,74 @@ export function CalendarView({
 
       <main className="cal-main">
         <div className="cal-content-area">
+          {!eventDraft && (
+            <div className="cal-quickadd-bar" role="form" aria-label="Quick add calendar event">
+              <input
+                type="text"
+                className="cal-quickadd-input"
+                aria-label="Quick add event"
+                placeholder="Quick add event: e.g. Dentist tomorrow 2:30pm 45m, Sync Fri 10am at Studio…"
+                value={nlText}
+                onChange={(e) => setNlText(e.currentTarget.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && nlPreview) {
+                    e.preventDefault();
+                    void createFromNl();
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    setNlText("");
+                    setNlPreview(null);
+                    e.currentTarget.blur();
+                  }
+                }}
+              />
+              {nlPreview && (
+                <div className="cal-quickadd-preview">
+                  <span className="cal-chip">{nlPreview.title}</span>
+                  <span className="cal-chip">
+                    {new Date(Number(nlPreview.startUtc) * 1000).toLocaleString([], {
+                      month: "short",
+                      day: "numeric",
+                      hour: nlPreview.isAllDay ? undefined : "numeric",
+                      minute: nlPreview.isAllDay ? undefined : "2-digit",
+                    })}
+                  </span>
+                  {nlPreview.location && <span className="cal-chip">@ {nlPreview.location}</span>}
+                  <button type="button" className="btn primary" onClick={() => void createFromNl()}>
+                    Add
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      const prev = nlPreview;
+                      setEventDraft({
+                        id: null,
+                        calendarId: defaultWritableCalId,
+                        summary: prev.title,
+                        location: prev.location ?? "",
+                        description: "",
+                        startLocal: toLocalInputValue(Number(prev.startUtc)),
+                        endLocal: toLocalInputValue(Number(prev.endUtc)),
+                        isAllDay: prev.isAllDay,
+                        rrule: prev.rrule ?? "",
+                        alarmOffsetSecs: prev.alarmOffsetSecs !== null ? Number(prev.alarmOffsetSecs) : 900,
+                        readOnly: false,
+                        attendees: [],
+                        sendInvites: true,
+                        isRecurringSeries: false,
+                        isOverride: false,
+                        origStartUtc: Number(prev.startUtc),
+                        tzid: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+                      });
+                    }}
+                  >
+                    Edit…
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
           {searchQuery.trim() && (
             <div className="cal-search-bar" role="status">
               <span className="cal-search-lbl">
@@ -2305,8 +2373,47 @@ export function CalendarView({
                   return "";
                 }
               };
+              const laidByDay = new Map<number, ReturnType<typeof layoutDayEvents>>();
+              let totalTimedEvents = 0;
+              let totalBookedMins = 0;
+              let overlapCount = 0;
+              displayDays.forEach((d, idx) => {
+                const dayTimed = occsForDay(d).filter((o) => !o.isAllDay);
+                const laid = layoutDayEvents(dayTimed);
+                laidByDay.set(idx, laid);
+                totalTimedEvents += laid.length;
+                for (const pos of laid) {
+                  totalBookedMins += Math.max(0, pos.endMins - pos.startMins);
+                  if (pos.colCount > 1) overlapCount += 1;
+                }
+              });
+              const bookedHoursStr =
+                totalBookedMins % 60 === 0
+                  ? `${totalBookedMins / 60}h`
+                  : `${(totalBookedMins / 60).toFixed(1)}h`;
               return (
             <>
+            <div className="cal-busy-bar" role="status" aria-label="Schedule summary">
+              <span className="cal-busy-label">
+                {span === "day" ? "Day summary:" : "Week summary:"}
+              </span>
+              {totalTimedEvents === 0 ? (
+                <span className="cal-busy-meta">Open schedule · 0 timed events</span>
+              ) : (
+                <span className="cal-busy-meta">
+                  <strong>{bookedHoursStr} booked</strong> · {totalTimedEvents} timed{" "}
+                  {totalTimedEvents === 1 ? "event" : "events"}
+                </span>
+              )}
+              {overlapCount > 0 && (
+                <span
+                  className="cal-busy-conflict"
+                  title={`${overlapCount} overlapping timed event block(s)`}
+                >
+                  {overlapCount} overlapping
+                </span>
+              )}
+            </div>
             <div
               className="cal-hour-cols-hdr"
               style={{
@@ -2595,7 +2702,7 @@ export function CalendarView({
                           aria-hidden="true"
                         />
                       )}
-                      {layoutDayEvents(timedOccs).map((pos) => {
+                      {(laidByDay.get(idx) ?? layoutDayEvents(timedOccs)).map((pos) => {
                         const o = pos.occ;
                         const evKey = `${o.eventId}:${o.startUtc}`;
                         const isResizing = resizingState?.key === evKey;
@@ -2608,10 +2715,11 @@ export function CalendarView({
                         const leftPct = (pos.col / pos.colCount) * 100;
                         const widthPct = 100 / pos.colCount;
                         const canEdit = !o.readOnly && o.contactId === null;
+                        const isOverlap = pos.colCount > 1;
                         return (
                           <div
                             key={evKey}
-                            className={`cal-event-block${isResizing ? " is-resizing" : ""}`}
+                            className={`cal-event-block${isResizing ? " is-resizing" : ""}${isOverlap ? " is-overlap" : ""}`}
                             draggable={canEdit && !isResizing}
                             style={{
                               top: `${String(top)}px`,
@@ -2640,6 +2748,15 @@ export function CalendarView({
                             }}
                           >
                             <span className="cal-ev-time">
+                              {isOverlap && (
+                                <span
+                                  className="cal-ev-overlap-badge"
+                                  title="Overlaps with another event"
+                                  aria-label="Overlapping event"
+                                >
+                                  !
+                                </span>
+                              )}
                               {formatTimeShort(Number(o.startUtc))}
                               {isResizing ? ` – ${formatTimeShort(effEndUtc)}` : ""}
                             </span>

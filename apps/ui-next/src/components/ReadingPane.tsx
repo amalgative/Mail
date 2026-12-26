@@ -12,10 +12,12 @@ import {
   getReaderZoomPref,
   getSnoozePresetsPref,
   isMdnHandled,
+  isMessagePinned,
   markMdnHandled,
   setMessageNote,
   setReaderTypographyPref,
   setReaderZoomPref,
+  togglePinnedMessage,
   type MailTag,
   type ReaderTypographyPref,
 } from "../lib/prefs";
@@ -180,6 +182,8 @@ export function ReadingPane({
   const [zoom, setZoom] = useState<number>(() => getReaderZoomPref());
   const [readerTypo, setReaderTypo] = useState<ReaderTypographyPref>(() => getReaderTypographyPref());
   const [threadExpanded, setThreadExpanded] = useState(false);
+  const [threadNewestFirst, setThreadNewestFirst] = useState(false);
+  const [readStats, setReadStats] = useState<{ words: number; mins: number } | null>(null);
   const [threadExportOpen, setThreadExportOpen] = useState(false);
   const [threadNote, setThreadNote] = useState("");
   const [exportNote, setExportNote] = useState<string>("");
@@ -238,17 +242,24 @@ export function ReadingPane({
   const [msgNoteOpen, setMsgNoteOpen] = useState(false);
   const [msgNoteText, setMsgNoteText] = useState("");
   const [msgNoteSaved, setMsgNoteSaved] = useState("");
+  const selectedMsgId = selection.size === 1 ? [...selection][0] : undefined;
+  const [isPinned, setIsPinned] = useState(() =>
+    selectedMsgId !== undefined ? isMessagePinned(selectedMsgId) : false,
+  );
   const [, setFlagLabelTick] = useState(0);
   useEffect(() => {
     const syncChips = () => setQuickChips(getQuickReplyChipsPref());
     const syncFlags = () => setFlagLabelTick((n) => n + 1);
+    const syncPinned = () => setIsPinned(selectedMsgId !== undefined ? isMessagePinned(selectedMsgId) : false);
     window.addEventListener("lm-qr-chips-changed", syncChips);
     window.addEventListener("lm-flag-labels-changed", syncFlags);
+    window.addEventListener("lm-pinned-msgs-changed", syncPinned);
     return () => {
       window.removeEventListener("lm-qr-chips-changed", syncChips);
       window.removeEventListener("lm-flag-labels-changed", syncFlags);
+      window.removeEventListener("lm-pinned-msgs-changed", syncPinned);
     };
-  }, []);
+  }, [selectedMsgId]);
   const quickAreaRef = useRef<HTMLTextAreaElement | null>(null);
   const [saveAllNote, setSaveAllNote] = useState("");
   const [downloadingPartId, setDownloadingPartId] = useState<number | null>(null);
@@ -317,7 +328,39 @@ export function ReadingPane({
     setMsgNoteText(curNote);
     setMsgNoteSaved(curNote);
     setMsgNoteOpen(Boolean(curNote));
-  }, [body?.messageId]);
+    setIsPinned(selectedMsgId !== undefined ? isMessagePinned(selectedMsgId) : false);
+  }, [body?.messageId, selectedMsgId]);
+
+  useEffect(() => {
+    const compute = (text: string) => {
+      const words = text.trim() ? text.trim().split(/\s+/).length : 0;
+      if (words >= 80) {
+        setReadStats({ words, mins: Math.max(1, Math.round(words / 220)) });
+      } else {
+        setReadStats(null);
+      }
+    };
+    if (storeBacked && body?.messageId !== undefined) {
+      let alive = true;
+      setReadStats(null);
+      void buildPrintableMessagesHtml([Number(body.messageId)])
+        .then((html) => {
+          if (!alive) return;
+          const plain = html
+            .replace(/<style[\s\S]*?<\/style>/gi, " ")
+            .replace(/<script[\s\S]*?<\/script>/gi, " ")
+            .replace(/<[^>]+>/g, " ");
+          compute(plain);
+        })
+        .catch(() => {
+          if (alive) setReadStats(null);
+        });
+      return () => {
+        alive = false;
+      };
+    }
+    setReadStats(null);
+  }, [storeBacked, body?.messageId]);
 
   useEffect(() => {
     if (!moreOpen && !snoozeOpen && !flagOpen && !tagPopOpen && !followUpOpen) return;
@@ -1134,6 +1177,14 @@ export function ReadingPane({
               : body.accountEmail}
           </span>
         )}
+        {readStats && (
+          <span
+            className="rp-readtime-pill"
+            title={`${readStats.words.toLocaleString()} words`}
+          >
+            ~{readStats.mins} min read
+          </span>
+        )}
         {body?.attachments && body.attachments.length > 0 && (
           <button
             type="button"
@@ -1663,6 +1714,19 @@ export function ReadingPane({
                 )}
                 <div className="rp-more-sep" />
                 <div className="rp-more-hdr">View</div>
+                {m && (
+                  <button
+                    type="button"
+                    className="rp-snooze-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      togglePinnedMessage(m.id);
+                    }}
+                  >
+                    {isPinned ? "Unpin Message" : "Pin to Top"}
+                  </button>
+                )}
                 {body && (
                   <button
                     type="button"
@@ -2192,6 +2256,12 @@ export function ReadingPane({
         const chronoIds = [...threadMembers]
           .sort((a, b) => Number(a.dateReceived) - Number(b.dateReceived))
           .map((t) => Number(t.id));
+        const latestId = chronoIds[chronoIds.length - 1];
+        const orderedMembers = [...threadMembers].sort((a, b) =>
+          threadNewestFirst
+            ? Number(b.dateReceived) - Number(a.dateReceived)
+            : Number(a.dateReceived) - Number(b.dateReceived),
+        );
         const anyUnread = threadMembers.some((t) => (BigInt(t.flags) & 1n) === 0n);
         return (
           <div className="thread-strip" role="list" aria-label="Conversation messages">
@@ -2205,6 +2275,24 @@ export function ReadingPane({
                 >
                   {threadExpanded ? "Collapse" : "Expand All"}
                 </button>
+                <button
+                  type="button"
+                  className="task-pill task-pill-btn"
+                  title="Toggle conversation chronological order"
+                  onClick={() => setThreadNewestFirst((v) => !v)}
+                >
+                  {threadNewestFirst ? "Newest 1st" : "Oldest 1st"}
+                </button>
+                {latestId !== undefined && latestId !== (activeThreadMsgId ?? m.id) && (
+                  <button
+                    type="button"
+                    className="task-pill task-pill-btn"
+                    title="Jump to latest message in thread"
+                    onClick={() => onSelectThreadMessage(latestId)}
+                  >
+                    Latest
+                  </button>
+                )}
                 {onSetThreadRead && (
                   <button
                     type="button"
@@ -2283,7 +2371,7 @@ export function ReadingPane({
             </div>
             {threadNote && <div className="rp-export-note" role="status">{threadNote}</div>}
             <div className="thread-strip-cards">
-              {threadMembers.map((tm) => {
+              {orderedMembers.map((tm) => {
                 const tmId = Number(tm.id);
                 const isActive = tmId === (activeThreadMsgId ?? m.id);
                 const tmDate = new Date(Number(tm.dateReceived) * 1000).toLocaleString([], {

@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
-import { getMailInsights, previewSenderCleanup, type MailInsightsDto } from "../lib/store";
+import {
+  compactStorageDb,
+  getMailInsights,
+  getStorageBreakdown,
+  previewSenderCleanup,
+  sweepOrphanBlobs,
+  type MailInsightsDto,
+  type StorageBreakdownDto,
+} from "../lib/store";
 import { printHtmlDocument } from "../lib/printMessages";
 
 function formatBytesShort(bytes: number): string {
@@ -19,6 +27,8 @@ export function InsightsView({
   readonly onClose?: () => void;
 }) {
   const [data, setData] = useState<MailInsightsDto | null>(null);
+  const [storage, setStorage] = useState<StorageBreakdownDto | null>(null);
+  const [cleanupBusy, setCleanupBusy] = useState<"compact" | "sweep" | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
@@ -27,7 +37,12 @@ export function InsightsView({
     setLoading(true);
     setError("");
     try {
-      setData(await getMailInsights());
+      const [ins, st] = await Promise.all([
+        getMailInsights(),
+        getStorageBreakdown().catch(() => null),
+      ]);
+      setData(ins);
+      setStorage(st);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -244,6 +259,117 @@ export function InsightsView({
               )}
             </section>
           </div>
+
+          {storage && (
+            <section className="insights-card insights-storage-card" aria-label="Local Storage and Cleanup">
+              <div className="insights-storage-hdr">
+                <div>
+                  <h3>Local Storage &amp; Cleanup</h3>
+                  <p className="prefs-note">
+                    {storage.messageCount.toLocaleString()} messages · {storage.attachmentCount.toLocaleString()} attachments · {storage.blobFiles.toLocaleString()} blob files
+                  </p>
+                </div>
+                <div className="insights-storage-acts">
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={cleanupBusy !== null}
+                    onClick={() => {
+                      setCleanupBusy("compact");
+                      setError("");
+                      setNote("");
+                      void compactStorageDb()
+                        .then(async (res) => {
+                          const freed = Math.max(0, res.bytesFreed);
+                          setNote(
+                            res.detail ||
+                              `Compacted database — reclaimed ${formatBytesShort(freed)}.`,
+                          );
+                          await load();
+                        })
+                        .catch((e) => setError(String(e)))
+                        .finally(() => setCleanupBusy(null));
+                    }}
+                  >
+                    {cleanupBusy === "compact" ? "Compacting…" : "Compact DB"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={cleanupBusy !== null}
+                    onClick={() => {
+                      setCleanupBusy("sweep");
+                      setError("");
+                      setNote("");
+                      void sweepOrphanBlobs()
+                        .then(async (res) => {
+                          const freed = Math.max(0, res.bytesFreed);
+                          setNote(
+                            res.detail ||
+                              `Swept ${res.blobsRemoved.toLocaleString()} orphan blob(s) — reclaimed ${formatBytesShort(freed)}.`,
+                          );
+                          await load();
+                        })
+                        .catch((e) => setError(String(e)))
+                        .finally(() => setCleanupBusy(null));
+                    }}
+                  >
+                    {cleanupBusy === "sweep" ? "Sweeping…" : "Sweep Orphan Blobs"}
+                  </button>
+                </div>
+              </div>
+
+              <div className="insights-storage-grid">
+                <div className="insights-storage-stat">
+                  <span className="insights-kpi-lbl">Database</span>
+                  <span className="insights-storage-val">{formatBytesShort(storage.dbBytes)}</span>
+                </div>
+                <div className="insights-storage-stat">
+                  <span className="insights-kpi-lbl">WAL Journal</span>
+                  <span className="insights-storage-val">{formatBytesShort(storage.walBytes)}</span>
+                </div>
+                <div className="insights-storage-stat">
+                  <span className="insights-kpi-lbl">Attachment Blobs</span>
+                  <span className="insights-storage-val">{formatBytesShort(storage.blobBytes)}</span>
+                </div>
+                <div className="insights-storage-stat">
+                  <span className="insights-kpi-lbl">Total on Disk</span>
+                  <span className="insights-storage-val is-accent">{formatBytesShort(storage.totalBytes)}</span>
+                </div>
+              </div>
+
+              {storage.accounts && storage.accounts.length > 0 && (() => {
+                const maxAcctBytes = Math.max(1, ...storage.accounts.map((a) => a.attachmentBytes));
+                return (
+                  <div className="insights-bars" style={{ marginTop: 12 }}>
+                    {storage.accounts.map((a) => (
+                      <div key={a.accountId} className="insights-bar-row">
+                        <div className="insights-bar-top">
+                          <span className="insights-bar-name" title={a.email}>
+                            {a.email}
+                          </span>
+                          <span className="insights-bar-meta">
+                            {a.messageCount.toLocaleString()} msgs · {formatBytesShort(a.attachmentBytes)}
+                          </span>
+                        </div>
+                        <div className="insights-bar-track">
+                          <div
+                            className="insights-bar-fill is-secondary"
+                            style={{
+                              width: `${Math.max(
+                                a.attachmentBytes > 0 ? 4 : 0,
+                                Math.round((a.attachmentBytes / maxAcctBytes) * 100),
+                              )}%`,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
+            </section>
+          )}
         </div>
       ) : null}
     </div>

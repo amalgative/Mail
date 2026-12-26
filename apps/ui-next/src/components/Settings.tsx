@@ -6,10 +6,14 @@ import { FLAG_COLOURS, getFlagLabelsPref, setFlagLabelsPref } from "../lib/flags
 import type { HeaderAddressMode } from "../lib/format";
 import {
   ACCENT_SWATCHES,
+  ACCOUNT_PALETTE,
   BACKDROP_OPTIONS,
   formatHoldDuration,
   getAccentPref,
+  getAccountColour,
+  getAccountColoursMap,
   getBackdropPref,
+  setAccountColour,
   getComposeDefaultsPref,
   getCryptoPrefs,
   getDateGroupsPref,
@@ -320,6 +324,12 @@ export function Settings({
   const sheet = useRef<HTMLDivElement | null>(null);
   const returnTo = useRef<Element | null>(null);
   const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const [acctColours, setAcctColours] = useState<Record<string, string>>(() => getAccountColoursMap());
+  useEffect(() => {
+    const sync = () => setAcctColours(getAccountColoursMap());
+    window.addEventListener("lm-account-colours-changed", sync);
+    return () => window.removeEventListener("lm-account-colours-changed", sync);
+  }, []);
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
@@ -1660,6 +1670,61 @@ export function Settings({
                   microsoftGraphEnabled={oauthMGraph}
                 />
               </div>
+              {accounts && accounts.length > 0 && (
+                <div className="prefs-card">
+                  <h3 className="prefs-card-title" style={{ marginBottom: 4 }}>Account Colors</h3>
+                  <p className="prefs-card-desc">
+                    Customize the color dot used for each account in unified inboxes and message rows.
+                  </p>
+                  <div className="acct-color-list">
+                    {accounts.map((a) => {
+                      const acctNumId = Number(a.id);
+                      const current = getAccountColour(acctNumId);
+                      const hasOverride = Boolean(acctColours[String(acctNumId)]);
+                      return (
+                        <div key={String(a.id)} className="acct-color-row">
+                          <div className="acct-color-info">
+                            <span
+                              className="acct-msg-dot"
+                              style={{ background: current, width: 10, height: 10 }}
+                              aria-hidden="true"
+                            />
+                            <span className="acct-color-name">{a.displayName || a.email}</span>
+                            {a.displayName && a.displayName !== a.email && (
+                              <span className="acct-color-email">{a.email}</span>
+                            )}
+                          </div>
+                          <div className="acct-color-swatches">
+                            {ACCOUNT_PALETTE.map((hex) => {
+                              const active = current.toLowerCase() === hex.toLowerCase();
+                              return (
+                                <button
+                                  key={hex}
+                                  type="button"
+                                  className={`acct-color-swatch${active ? " is-active" : ""}`}
+                                  style={{ background: hex }}
+                                  aria-label={`Set color ${hex} for ${a.email}`}
+                                  aria-pressed={active}
+                                  title={hex}
+                                  onClick={() => setAccountColour(acctNumId, hex)}
+                                />
+                              );
+                            })}
+                            <button
+                              type="button"
+                              className="btn"
+                              disabled={!hasOverride}
+                              onClick={() => setAccountColour(acctNumId, null)}
+                            >
+                              Reset
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

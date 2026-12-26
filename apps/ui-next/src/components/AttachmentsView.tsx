@@ -80,11 +80,16 @@ export function AttachmentsView({
   const [signEmails, setSignEmails] = useState("");
   const [amBusy, setAmBusy] = useState(false);
   const [sortBy, setSortBy] = useState<"newest" | "largest" | "name">("newest");
+  const [minSizeBytes, setMinSizeBytes] = useState<number>(0);
+  const [viewMode, setViewMode] = useState<"list" | "grid">("list");
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<number>>(new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
 
   const sortedItems = useMemo(() => {
-    const copy = [...items];
+    const copy =
+      minSizeBytes > 0
+        ? items.filter((it) => Number(it.sizeBytes) >= minSizeBytes)
+        : [...items];
     if (sortBy === "largest") {
       copy.sort((a, b) => Number(b.sizeBytes) - Number(a.sizeBytes));
     } else if (sortBy === "name") {
@@ -93,7 +98,7 @@ export function AttachmentsView({
       copy.sort((a, b) => Number(b.dateReceived) - Number(a.dateReceived));
     }
     return copy;
-  }, [items, sortBy]);
+  }, [items, sortBy, minSizeBytes]);
 
   useEffect(() => {
     setSelectedIds(new Set());
@@ -266,7 +271,10 @@ export function AttachmentsView({
     <section className="att-browser" aria-label="Attachments browser">
       <header className="att-browser-hdr">
         <div className="att-browser-title-row">
-          <h2>Attachments ({items.length})</h2>
+          <h2>
+            Attachments ({sortedItems.length}
+            {minSizeBytes > 0 ? ` / ${items.length}` : ""})
+          </h2>
           <div className="att-browser-cats" role="tablist" aria-label="Attachment type filter">
             {CATS.map((c) => (
               <button
@@ -308,6 +316,42 @@ export function AttachmentsView({
                 {label}
               </button>
             ))}
+          </div>
+          <div className="att-browser-sort" role="group" aria-label="Filter by minimum size">
+            {(
+              [
+                [0, "All sizes"],
+                [1024 * 1024, "> 1 MB"],
+                [5 * 1024 * 1024, "> 5 MB"],
+              ] as const
+            ).map(([bytes, label]) => (
+              <button
+                key={bytes}
+                type="button"
+                className={`qf-pill${minSizeBytes === bytes ? " active" : ""}`}
+                onClick={() => setMinSizeBytes(bytes)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className="att-browser-sort" role="group" aria-label="Attachment layout">
+            <button
+              type="button"
+              className={`qf-pill${viewMode === "list" ? " active" : ""}`}
+              aria-pressed={viewMode === "list"}
+              onClick={() => setViewMode("list")}
+            >
+              List
+            </button>
+            <button
+              type="button"
+              className={`qf-pill${viewMode === "grid" ? " active" : ""}`}
+              aria-pressed={viewMode === "grid"}
+              onClick={() => setViewMode("grid")}
+            >
+              Grid
+            </button>
           </div>
           {sortedItems.length > 0 && (
             <>
@@ -468,14 +512,22 @@ export function AttachmentsView({
                 : "Attachments from synced messages will appear here."}
             </div>
           </div>
+        ) : sortedItems.length === 0 ? (
+          <div className="empty">
+            <div className="empty-title">No attachments match size filter</div>
+            <div className="empty-sub">Try switching back to “All sizes”.</div>
+          </div>
         ) : (
-          <ul className="att-browser-list">
+          <ul className={`att-browser-list${viewMode === "grid" ? " is-grid" : ""}`}>
             {sortedItems.map((item) => {
               const pid = Number(item.partId);
               const mid = Number(item.messageId);
               const who = item.senderName.trim() || item.senderAddr.trim() || "Unknown sender";
               return (
-                <li key={pid} className="att-browser-row">
+                <li
+                  key={pid}
+                  className={`att-browser-row${viewMode === "grid" ? " is-grid-card" : ""}`}
+                >
                   <input
                     type="checkbox"
                     className="att-browser-chk"

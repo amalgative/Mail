@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "./Icon";
 import { absorbToken, type Field, type Query, type Scope } from "../lib/query";
+import { getSavedSearches, saveSavedSearches, type SavedSearchEntry } from "../lib/prefs";
 import type { SearchSuggestionGroup } from "../ipc/SearchSuggestionGroup";
 
 interface Props {
@@ -83,6 +84,13 @@ function saveRecentSearches(entries: readonly RecentSearchEntry[]): void {
 export function SearchField({ query, onChange, scope, onScope, suggest, onSaveSearch }: Props) {
   const [raw, setRaw] = useState("");
   const [recent, setRecent] = useState<RecentSearchEntry[]>(() => loadRecentSearches());
+  const [saved, setSaved] = useState<SavedSearchEntry[]>(() => getSavedSearches());
+  const [saveName, setSaveName] = useState("");
+  useEffect(() => {
+    const sync = () => setSaved(getSavedSearches());
+    window.addEventListener("lm-saved-searches-changed", sync);
+    return () => window.removeEventListener("lm-saved-searches-changed", sync);
+  }, []);
   const [groups, setGroups] = useState<readonly SearchSuggestionGroup[]>([]);
   const [builderOpen, setBuilderOpen] = useState(false);
   const [bFrom, setBFrom] = useState("");
@@ -137,10 +145,29 @@ export function SearchField({ query, onChange, scope, onScope, suggest, onSaveSe
     setRecent([]);
     saveRecentSearches([]);
   };
+  const hasQuery = query.tokens.length > 0 || query.text.trim().length > 0;
+  const saveCurrentSearch = (customLabel?: string) => {
+    if (!hasQuery) return;
+    const label = (customLabel ?? "").trim() || formatQueryLabel(query);
+    if (!label) return;
+    const entry: SavedSearchEntry = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: label,
+      tokens: query.tokens.map((t) => ({ field: t.field, value: t.value })),
+      text: query.text,
+    };
+    const next = [entry, ...saved.filter((s) => s.name.toLowerCase() !== label.toLowerCase())];
+    saveSavedSearches(next);
+    setSaveName("");
+  };
+  const deleteSavedSearch = (id: string) => {
+    saveSavedSearches(saved.filter((s) => s.id !== id));
+  };
+  const showSaved = focused && raw === "" && (saved.length > 0 || hasQuery);
   const showRecent = focused && raw === "" && query.tokens.length === 0 && recent.length > 0;
   // ⚠ The list is only offered while the field has focus, for the reason the
   // scope chips are: it is a search box first.
-  const open = focused && (flat.length > 0 || showRecent);
+  const open = focused && (flat.length > 0 || showRecent || showSaved);
 
   function choose(i: number) {
     const s = flat[i];
@@ -431,7 +458,32 @@ export function SearchField({ query, onChange, scope, onScope, suggest, onSaveSe
             <button type="button" className="btn" onClick={clearBuilder}>
               Clear
             </button>
-            {onSaveSearch && (query.tokens.length > 0 || query.text.trim().length > 0) && (
+            {hasQuery && (
+              <div className="sb-save-inline">
+                <input
+                  type="text"
+                  className="sb-save-input"
+                  placeholder="Label (optional)"
+                  aria-label="Saved search label"
+                  value={saveName}
+                  onChange={(e) => setSaveName(e.currentTarget.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      saveCurrentSearch(saveName);
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => saveCurrentSearch(saveName)}
+                >
+                  Save Search
+                </button>
+              </div>
+            )}
+            {onSaveSearch && hasQuery && (
               <button
                 type="button"
                 className="btn"
@@ -471,6 +523,61 @@ export function SearchField({ query, onChange, scope, onScope, suggest, onSaveSe
               );
             })}
           </div>
+          {showSaved && (
+            <div className="search-saved-section" aria-hidden="true">
+              <div className="search-recent-hdr">
+                <span>Saved Searches</span>
+                {hasQuery && (
+                  <button
+                    type="button"
+                    className="search-recent-clear"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      saveCurrentSearch();
+                    }}
+                  >
+                    Save current
+                  </button>
+                )}
+              </div>
+              {saved.length > 0 && (
+                <div className="search-recent-chips">
+                  {saved.map((s) => (
+                    <span key={s.id} className="search-saved-chip">
+                      <button
+                        type="button"
+                        className="search-chip"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          const nextQ: Query = {
+                            tokens: s.tokens.map((t) => ({ field: t.field as Field, value: t.value })),
+                            text: s.text,
+                          };
+                          onChange(nextQ);
+                          recordRecent(nextQ);
+                        }}
+                      >
+                        {s.name}
+                      </button>
+                      <button
+                        type="button"
+                        className="search-saved-x"
+                        title={`Remove saved search “${s.name}”`}
+                        aria-label={`Remove saved search ${s.name}`}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          deleteSavedSearch(s.id);
+                        }}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
           {showRecent && (
             <div className="search-recent-section" aria-hidden="true">
               <div className="search-recent-hdr">
