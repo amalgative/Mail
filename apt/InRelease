@@ -1,0 +1,30 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA256
+
+Origin: Amalgative Mail
+Label: Amalgative Mail
+Suite: stable
+Codename: stable
+Architectures: amd64 arm64
+Components: main
+Date: Sat, 26 Dec 2026 21:46:20 UTC
+Description: Amalgative Mail APT package repository (v0.2.48)
+SHA256:
+ a530b5b6e6fd4eca5c3c35adba95de5beaf7872e20de7e595ca623b02f8a6c4a 1618 Packages
+ c854ea65a5dc572a4397ac51b142a3971a47a6227109a31e0a4f44913452678c 698 Packages.gz
+-----BEGIN PGP SIGNATURE-----
+
+iQIzBAEBCAAdFiEENJOdDnSapBrW5JEM1RXjCPACFHkFAmswNawACgkQ1RXjCPAC
+FHmklA/7BuAosZP1KX3ONW4jM9nCKywdr8MbL6S7B9byp2j0AxkZPbdTpY7ihvL8
+5r/7zQ6UV660ip3ch4CceE9fA7B4btvBV3RdCEhptVAIjPLiZTA7ixUEleSzScNA
+UdVIWi710DqmCzLwVQMnt4gP3w0kKzx7ADmiY8PstLdV047cBHXNLUP3UoaoJ1Ex
+svj5u+uSNUToEGD3P4IqIc+u4HbgK5wo20BHGs80dEMaf5bmR8Elf+KsG77HEvNc
+P22YCShRtuhldFEV03Y3wgT75AD0ragrnHyPlv7x6ys5HguucbHdBSl5Qf2jSBuJ
+1imMF1ByVjxvpoCRkLoWGEpuAFKn5Hx0TCsNKk0ELrX9Bm+aY0c+WAKvnPHsAq/8
+vkqh0tgSOmwwItz6Iea0RliI6wrFtRi8sH65Ku36ME28mnxvHeUMefMGSHWsO6Gc
+IG/Kr09B0xnpiBpMBW1FteVtHNCAOFR9306S5wq24oUVftjvDoRYF25aWqN4c/Yj
+sVZWlps85+h5VdN9UzZiXpe2dcXWBetnwDKiTsOTx3HHEzrt6XuKnc93buxI/Kc+
+iLY/15Q/n0X+N02tsMfdBZPhg0S35AZsyfXNd4blzG45dypnU6RoK7jCrZOKiXT2
+SZ8q2CKa51VOjDuvdXd59kVWy7XG0NK/zgKoM5BThr/oR892zoQ=
+=G1uk
+-----END PGP SIGNATURE-----

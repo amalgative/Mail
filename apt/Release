@@ -1,0 +1,11 @@
+Origin: Amalgative Mail
+Label: Amalgative Mail
+Suite: stable
+Codename: stable
+Architectures: amd64 arm64
+Components: main
+Date: Sat, 26 Dec 2026 21:46:20 UTC
+Description: Amalgative Mail APT package repository (v0.2.48)
+SHA256:
+ a530b5b6e6fd4eca5c3c35adba95de5beaf7872e20de7e595ca623b02f8a6c4a 1618 Packages
+ c854ea65a5dc572a4397ac51b142a3971a47a6227109a31e0a4f44913452678c 698 Packages.gz
