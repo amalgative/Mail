@@ -691,6 +691,23 @@ export function Compose() {
   const [sending, setSending] = useState(false);
   const [draftId, setDraftId] = useState<number | null>(null);
   const [savedDrafts, setSavedDrafts] = useState<readonly SavedDraft[]>([]);
+  const [revOpen, setRevOpen] = useState(false);
+  const [draftRevs, setDraftRevs] = useState<
+    { ts: number; subject: string; bodyPlain: string; bodyHtml: string | null; richText: boolean }[]
+  >([]);
+  const [lastDiscarded, setLastDiscarded] = useState<{
+    subject: string;
+    bodyPlain: string;
+    bodyHtml: string | null;
+    richText: boolean;
+  } | null>(() => {
+    try {
+      const raw = localStorage.getItem("lm-mail:last-discarded-draft:v1");
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  });
   const [dirtyTick, setDirtyTick] = useState(0);
   const [safetyWarnings, setSafetyWarnings] = useState<readonly string[]>([]);
   const lastRemoteSyncRef = useRef<number>(0);
@@ -1310,6 +1327,20 @@ export function Compose() {
           if (syncRemote) {
             lastRemoteSyncRef.current = Date.now();
           }
+          setDraftRevs((prev) => {
+            const top = prev[0];
+            if (top && top.subject === subject && top.bodyPlain === plainBody) return prev;
+            const next = [
+              { ts: Date.now(), subject, bodyPlain: plainBody, bodyHtml: htmlBody, richText },
+              ...prev,
+            ].slice(0, 5);
+            try {
+              localStorage.setItem(`lm-mail:draft-revs:${String(id)}`, JSON.stringify(next));
+            } catch {
+              // ignore
+            }
+            return next;
+          });
         }
       } catch (e) {
         setStatus(String(e));
@@ -1370,11 +1401,30 @@ export function Compose() {
       else bodyRef.current.innerText = d.bodyPlain;
     }
     setDraftId(Number(d.id));
+    try {
+      const rawRevs = localStorage.getItem(`lm-mail:draft-revs:${String(d.id)}`);
+      const parsed = rawRevs ? (JSON.parse(rawRevs) as unknown) : [];
+      setDraftRevs(Array.isArray(parsed) ? parsed : []);
+    } catch {
+      setDraftRevs([]);
+    }
+    setRevOpen(false);
     setDirtyTick(0);
     setStatus("Draft loaded");
   }, []);
 
   const discardDraft = useCallback(async () => {
+    const snapPlain = bodyRef.current?.innerText ?? "";
+    const snapHtml = richText ? (bodyRef.current?.innerHTML ?? "") : null;
+    if (subject.trim() || snapPlain.trim()) {
+      const disc = { subject, bodyPlain: snapPlain, bodyHtml: snapHtml, richText };
+      setLastDiscarded(disc);
+      try {
+        localStorage.setItem("lm-mail:last-discarded-draft:v1", JSON.stringify(disc));
+      } catch {
+        // ignore
+      }
+    }
     if (draftId !== null) {
       const removedId = draftId;
       await callHost<boolean>("delete_draft", { draftId: removedId });
@@ -1394,9 +1444,11 @@ export function Compose() {
       bodyRef.current.innerHTML = "";
     }
     setDraftId(null);
+    setDraftRevs([]);
+    setRevOpen(false);
     setDirtyTick(0);
     setStatus("Draft discarded");
-  }, [draftId]);
+  }, [draftId, subject, richText]);
 
   const send = useCallback(
     async (skipSafety = false, sendAtUnix?: number) => {
@@ -3418,12 +3470,82 @@ export function Compose() {
             </button>
           )}
         {!undo && draftId !== null && (
+          <>
+            {draftRevs.length > 0 && (
+              <span className="rp-pop-anchor">
+                <button
+                  type="button"
+                  className="btn-draft"
+                  onClick={() => setRevOpen((v) => !v)}
+                >
+                  History ({draftRevs.length})
+                </button>
+                {revOpen && (
+                  <div className="conn-activity-pop" style={{ left: 0, right: "auto" }} role="menu" aria-label="Draft history">
+                    <div className="conn-activity-hdr">
+                      <strong>Draft Snapshots</strong>
+                      <button type="button" className="btn" onClick={() => setRevOpen(false)}>Close</button>
+                    </div>
+                    {draftRevs.map((rv, i) => (
+                      <button
+                        key={rv.ts}
+                        type="button"
+                        className="rp-snooze-item"
+                        onClick={() => {
+                          setSubject(rv.subject);
+                          setRichText(rv.richText);
+                          if (bodyRef.current) {
+                            if (rv.richText && rv.bodyHtml) bodyRef.current.innerHTML = rv.bodyHtml;
+                            else bodyRef.current.innerText = rv.bodyPlain;
+                          }
+                          setRevOpen(false);
+                          setStatus(`Restored snapshot #${i + 1}`);
+                          markDirty();
+                        }}
+                      >
+                        {new Date(rv.ts).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" })}
+                        {" — "}
+                        {(rv.bodyPlain || rv.subject || "(empty)").slice(0, 32)}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </span>
+            )}
+            <button
+              type="button"
+              className="btn-draft"
+              onClick={() => void discardDraft()}
+            >
+              Discard
+            </button>
+          </>
+        )}
+        {!undo && draftId === null && lastDiscarded && (
           <button
             type="button"
             className="btn-draft"
-            onClick={() => void discardDraft()}
+            onClick={() => {
+              setSubject(lastDiscarded.subject);
+              setRichText(lastDiscarded.richText);
+              if (bodyRef.current) {
+                if (lastDiscarded.richText && lastDiscarded.bodyHtml) {
+                  bodyRef.current.innerHTML = lastDiscarded.bodyHtml;
+                } else {
+                  bodyRef.current.innerText = lastDiscarded.bodyPlain;
+                }
+              }
+              setLastDiscarded(null);
+              try {
+                localStorage.removeItem("lm-mail:last-discarded-draft:v1");
+              } catch {
+                // ignore
+              }
+              setStatus("Restored discarded draft");
+              markDirty();
+            }}
           >
-            Discard
+            Restore Discarded
           </button>
         )}
         <span id="c-draft">

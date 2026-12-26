@@ -22,3 +22,36 @@ export function flagColourHex(mask: number | undefined, flagged: boolean | undef
   }
   return "#FF9500";
 }
+
+const FLAG_LABELS_KEY = "lm-mail:flag-labels:v1";
+
+export function getFlagLabelsPref(): Record<number, string> {
+  try {
+    const raw = localStorage.getItem(FLAG_LABELS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, string>;
+    const out: Record<number, string> = {};
+    for (const c of FLAG_COLOURS) {
+      const val = parsed[String(c.mask)];
+      if (typeof val === "string" && val.trim()) out[c.mask] = val.trim();
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function setFlagLabelsPref(labels: Readonly<Record<number, string>>): void {
+  try {
+    localStorage.setItem(FLAG_LABELS_KEY, JSON.stringify(labels));
+    window.dispatchEvent(new Event("lm-flag-labels-changed"));
+  } catch {
+    // ignore
+  }
+}
+
+export function flagColourLabel(mask: number): string {
+  const custom = getFlagLabelsPref()[mask];
+  if (custom) return custom;
+  return FLAG_COLOURS.find((c) => c.mask === mask)?.name ?? "Flag";
+}

@@ -1492,6 +1492,38 @@ export async function previewSenderCleanup(
   })) as SenderCleanupPreviewDto;
 }
 
+export interface MailInsightsSenderDto {
+  readonly senderAddr: string;
+  readonly senderName: string;
+  readonly count: number;
+  readonly unreadCount: number;
+}
+
+export interface MailInsightsFolderDto {
+  readonly mailboxId: number;
+  readonly mailboxName: string;
+  readonly accountEmail: string;
+  readonly count: number;
+  readonly unreadCount: number;
+}
+
+export interface MailInsightsDto {
+  readonly totalMessages: number;
+  readonly totalUnread: number;
+  readonly totalFlagged: number;
+  readonly oldestUnreadTs: number | null;
+  readonly attachmentBytes: number;
+  readonly attachmentCount: number;
+  readonly topSenders: readonly MailInsightsSenderDto[];
+  readonly folders: readonly MailInsightsFolderDto[];
+}
+
+export async function getMailInsights(): Promise<MailInsightsDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("get_mail_insights")) as MailInsightsDto;
+}
+
 export async function fetchMessageRawSource(messageId: number): Promise<string> {
   const invoke = invoker();
   if (!invoke) throw new Error("not running in the app");

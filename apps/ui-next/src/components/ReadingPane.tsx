@@ -4,8 +4,21 @@ import type { MessageBody } from "../ipc/MessageBody";
 import type { ImipInvite } from "../ipc/ImipInvite";
 import type { ThreadMember } from "../ipc/ThreadMember";
 import { parseParties, partyLabel, type HeaderAddressMode } from "../lib/format";
-import { FLAG_COLOURS, flagColourHex } from "../lib/flags";
-import { getReaderZoomPref, isMdnHandled, markMdnHandled, setReaderZoomPref, type MailTag } from "../lib/prefs";
+import { FLAG_COLOURS, flagColourHex, flagColourLabel } from "../lib/flags";
+import {
+  getMessageNote,
+  getQuickReplyChipsPref,
+  getReaderTypographyPref,
+  getReaderZoomPref,
+  getSnoozePresetsPref,
+  isMdnHandled,
+  markMdnHandled,
+  setMessageNote,
+  setReaderTypographyPref,
+  setReaderZoomPref,
+  type MailTag,
+  type ReaderTypographyPref,
+} from "../lib/prefs";
 import {
   amalgativeFileToProject,
   amalgativeGetConfig,
@@ -117,6 +130,9 @@ interface Props {
     readonly destMailboxId?: number;
     readonly createRule: boolean;
   }) => Promise<void>;
+  readonly focusMode?: boolean;
+  readonly onToggleFocusMode?: () => void;
+  readonly onSetThreadRead?: (messageIds: readonly number[], read: boolean) => void;
 }
 
 function formatSize(bytes: number): string {
@@ -152,8 +168,13 @@ export function ReadingPane({
   onSaveAttachment, onSaveAllAttachments, onOpenAttachment, onDownloadAttachment, onQuickReply, onPopOutReply, onReply, onReplyAll, onForward, onExportEml, onViewSource,
   onPreviewAttachment, onForwardAsAttachment, onCreateEventFromMessage, onAddToTasks, darkTheme = true, darkMessages = false, onToggleDarkMessages, headerAddressMode, compactMsgButtons = false, onToggleCompactMsgButtons, showAccountBadge = false, findOpenTick = 0, onCreateRuleFromMessage, onFilterFromSender, onComposeToAddr, onAddContactFromSender, contactLookup, storeBacked,
   isMuted, onToggleMuteThread, mailTags, activeTagIds, onToggleTag, onCleanupSender,
+  focusMode = false, onToggleFocusMode, onSetThreadRead,
 }: Props) {
   const [zoom, setZoom] = useState<number>(() => getReaderZoomPref());
+  const [readerTypo, setReaderTypo] = useState<ReaderTypographyPref>(() => getReaderTypographyPref());
+  const [threadExpanded, setThreadExpanded] = useState(false);
+  const [threadExportOpen, setThreadExportOpen] = useState(false);
+  const [threadNote, setThreadNote] = useState("");
   const [exportNote, setExportNote] = useState<string>("");
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedAddr, setCopiedAddr] = useState<string | null>(null);
@@ -197,6 +218,21 @@ export function ReadingPane({
   const [quickMode, setQuickMode] = useState<"reply" | "reply_all">("reply");
   const [quickFocused, setQuickFocused] = useState(false);
   const [quickSending, setQuickSending] = useState(false);
+  const [quickChips, setQuickChips] = useState<string[]>(() => getQuickReplyChipsPref());
+  const [msgNoteOpen, setMsgNoteOpen] = useState(false);
+  const [msgNoteText, setMsgNoteText] = useState("");
+  const [msgNoteSaved, setMsgNoteSaved] = useState("");
+  const [, setFlagLabelTick] = useState(0);
+  useEffect(() => {
+    const syncChips = () => setQuickChips(getQuickReplyChipsPref());
+    const syncFlags = () => setFlagLabelTick((n) => n + 1);
+    window.addEventListener("lm-qr-chips-changed", syncChips);
+    window.addEventListener("lm-flag-labels-changed", syncFlags);
+    return () => {
+      window.removeEventListener("lm-qr-chips-changed", syncChips);
+      window.removeEventListener("lm-flag-labels-changed", syncFlags);
+    };
+  }, []);
   const quickAreaRef = useRef<HTMLTextAreaElement | null>(null);
   const [saveAllNote, setSaveAllNote] = useState("");
   const [downloadingPartId, setDownloadingPartId] = useState<number | null>(null);
@@ -261,6 +297,10 @@ export function ReadingPane({
     setFlagOpen(false);
     setTagPopOpen(false);
     setFollowUpOpen(false);
+    const curNote = body?.messageId ? getMessageNote(Number(body.messageId)) : "";
+    setMsgNoteText(curNote);
+    setMsgNoteSaved(curNote);
+    setMsgNoteOpen(Boolean(curNote));
   }, [body?.messageId]);
 
   useEffect(() => {
@@ -369,8 +409,8 @@ export function ReadingPane({
             key={fc.mask}
             type="button"
             className="flag-swatch"
-            title={fc.name}
-            aria-label={`${fc.name} flag`}
+            title={flagColourLabel(fc.mask)}
+            aria-label={`${flagColourLabel(fc.mask)} flag`}
             style={{ background: fc.hex }}
             onClick={() => {
               setFlagOpen(false);
@@ -1099,23 +1139,21 @@ export function ReadingPane({
                 {onSetFollowUp && (
                   <div className="rp-more-row">
                     <span className="rp-more-lbl">Follow Up:</span>
-                    {[
-                      { label: "1d", days: 1 },
-                      { label: "3d", days: 3 },
-                      { label: "7d", days: 7 },
-                    ].map((opt) => (
-                      <button
-                        key={opt.days}
-                        type="button"
-                        className="rp-more-pill"
-                        onClick={() => {
-                          setMoreOpen(false);
-                          onSetFollowUp(Number(m.id), Math.floor(Date.now() / 1000) + opt.days * 86400);
-                        }}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
+                    {[...new Set([1, 3, 7, getSnoozePresetsPref().followUpDays])]
+                      .sort((a, b) => a - b)
+                      .map((days) => (
+                        <button
+                          key={days}
+                          type="button"
+                          className="rp-more-pill"
+                          onClick={() => {
+                            setMoreOpen(false);
+                            onSetFollowUp(Number(m.id), Math.floor(Date.now() / 1000) + days * 86400);
+                          }}
+                        >
+                          {days}d
+                        </button>
+                      ))}
                   </div>
                 )}
                 {mailTags && mailTags.length > 0 && onToggleTag && (
@@ -1337,6 +1375,95 @@ export function ReadingPane({
                 )}
                 <div className="rp-more-sep" />
                 <div className="rp-more-hdr">View</div>
+                {body && (
+                  <button
+                    type="button"
+                    className="rp-snooze-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      setMsgNoteOpen(true);
+                    }}
+                  >
+                    {msgNoteSaved ? "Edit Private Note" : "Add Private Note"}
+                  </button>
+                )}
+                {onToggleFocusMode && (
+                  <button
+                    type="button"
+                    className="rp-snooze-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      onToggleFocusMode();
+                    }}
+                  >
+                    {focusMode ? "Exit Focus Reading (Ctrl+Shift+M)" : "Focus Reading (Ctrl+Shift+M)"}
+                  </button>
+                )}
+                <div className="rp-more-row">
+                  <span className="rp-more-lbl">Width:</span>
+                  <button
+                    type="button"
+                    className={`btn${readerTypo.width === "full" ? " primary" : ""}`}
+                    onClick={() => {
+                      const next: ReaderTypographyPref = { ...readerTypo, width: "full" };
+                      setReaderTypo(next);
+                      setReaderTypographyPref(next);
+                    }}
+                  >
+                    Full
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn${readerTypo.width === "reading" ? " primary" : ""}`}
+                    onClick={() => {
+                      const next: ReaderTypographyPref = { ...readerTypo, width: "reading" };
+                      setReaderTypo(next);
+                      setReaderTypographyPref(next);
+                    }}
+                  >
+                    Narrow
+                  </button>
+                </div>
+                <div className="rp-more-row">
+                  <span className="rp-more-lbl">Font:</span>
+                  <select
+                    className="tasks-select"
+                    aria-label="Reader font family"
+                    value={readerTypo.fontFamily}
+                    onChange={(e) => {
+                      const next: ReaderTypographyPref = {
+                        ...readerTypo,
+                        fontFamily: e.currentTarget.value as ReaderTypographyPref["fontFamily"],
+                      };
+                      setReaderTypo(next);
+                      setReaderTypographyPref(next);
+                    }}
+                  >
+                    <option value="system">System</option>
+                    <option value="sans">Sans</option>
+                    <option value="serif">Serif</option>
+                    <option value="mono">Mono</option>
+                  </select>
+                  <select
+                    className="tasks-select"
+                    aria-label="Reader line spacing"
+                    value={readerTypo.lineHeight}
+                    onChange={(e) => {
+                      const next: ReaderTypographyPref = {
+                        ...readerTypo,
+                        lineHeight: e.currentTarget.value as ReaderTypographyPref["lineHeight"],
+                      };
+                      setReaderTypo(next);
+                      setReaderTypographyPref(next);
+                    }}
+                  >
+                    <option value="compact">Tight</option>
+                    <option value="normal">Normal</option>
+                    <option value="relaxed">Relaxed</option>
+                  </select>
+                </div>
                 <div className="rp-more-row">
                   <span className="rp-more-lbl">Zoom:</span>
                   <button
@@ -1689,43 +1816,193 @@ export function ReadingPane({
       )}
       {mdnStatus && <div className="rp-export-note">{mdnStatus}</div>}
 
-      {threadMembers && threadMembers.length > 1 && onSelectThreadMessage && (
-        <div className="thread-strip" role="list" aria-label="Conversation messages">
-          <span className="thread-strip-label">{threadMembers.length} messages in conversation</span>
-          <div className="thread-strip-cards">
-            {threadMembers.map((tm) => {
-              const tmId = Number(tm.id);
-              const isActive = tmId === (activeThreadMsgId ?? m.id);
-              const tmDate = new Date(Number(tm.dateReceived) * 1000).toLocaleString([], {
-                dateStyle: "medium",
-                timeStyle: "short",
-              });
-              const tmFlagHex = flagColourHex(Number(tm.flagColours), (BigInt(tm.flags) & 4n) !== 0n);
-              return (
+      {body && (msgNoteOpen || msgNoteSaved) && (
+        <div className="msg-note-bar" role="region" aria-label="Private message note">
+          <div className="msg-note-head">
+            <span className="msg-note-title">Private Note (local only)</span>
+            <div className="msg-note-acts">
+              {msgNoteText.trim() !== msgNoteSaved && (
                 <button
-                  key={tmId}
                   type="button"
-                  role="listitem"
-                  className={`thread-card${isActive ? " active" : ""}`}
-                  onClick={() => onSelectThreadMessage(tmId)}
+                  className="task-pill task-pill-btn"
+                  onClick={() => {
+                    setMessageNote(Number(body.messageId), msgNoteText);
+                    setMsgNoteSaved(msgNoteText.trim());
+                  }}
                 >
-                  <span className="thread-card-top">
-                    <span className="thread-card-sender">{tm.senderDisplay || tm.senderAddr || "Unknown"}</span>
-                    <span className="thread-card-right">
-                      {tmFlagHex && <Icon name="flag" size={11} />}
-                      {tm.hasAttachments && <Icon name="paperclip" size={11} />}
-                      <span>{tmDate}</span>
-                    </span>
-                  </span>
-                  {!isActive && tm.preview && (
-                    <span className="thread-card-prev">{tm.preview}</span>
-                  )}
+                  Save
                 </button>
-              );
-            })}
+              )}
+              {msgNoteSaved && (
+                <button
+                  type="button"
+                  className="task-pill task-pill-btn"
+                  onClick={() => {
+                    setMessageNote(Number(body.messageId), "");
+                    setMsgNoteText("");
+                    setMsgNoteSaved("");
+                    setMsgNoteOpen(false);
+                  }}
+                >
+                  Delete
+                </button>
+              )}
+              {!msgNoteSaved && (
+                <button
+                  type="button"
+                  className="task-pill task-pill-btn"
+                  onClick={() => setMsgNoteOpen(false)}
+                >
+                  Close
+                </button>
+              )}
+            </div>
           </div>
+          <textarea
+            rows={2}
+            className="msg-note-input"
+            placeholder="Write a personal note (never sent or shared)…"
+            value={msgNoteText}
+            onChange={(e) => setMsgNoteText(e.currentTarget.value)}
+            onBlur={() => {
+              if (msgNoteText.trim() !== msgNoteSaved) {
+                setMessageNote(Number(body.messageId), msgNoteText);
+                setMsgNoteSaved(msgNoteText.trim());
+              }
+            }}
+          />
         </div>
       )}
+
+      {threadMembers && threadMembers.length > 1 && onSelectThreadMessage && (() => {
+        const chronoIds = [...threadMembers]
+          .sort((a, b) => Number(a.dateReceived) - Number(b.dateReceived))
+          .map((t) => Number(t.id));
+        const anyUnread = threadMembers.some((t) => (BigInt(t.flags) & 1n) === 0n);
+        return (
+          <div className="thread-strip" role="list" aria-label="Conversation messages">
+            <div className="thread-strip-hdr">
+              <span className="thread-strip-label">{threadMembers.length} messages in conversation</span>
+              <div className="thread-strip-actions">
+                <button
+                  type="button"
+                  className="task-pill task-pill-btn"
+                  onClick={() => setThreadExpanded((v) => !v)}
+                >
+                  {threadExpanded ? "Collapse" : "Expand All"}
+                </button>
+                {onSetThreadRead && (
+                  <button
+                    type="button"
+                    className="task-pill task-pill-btn"
+                    onClick={() => onSetThreadRead(chronoIds, anyUnread)}
+                  >
+                    {anyUnread ? "Mark Read" : "Mark Unread"}
+                  </button>
+                )}
+                {storeBacked && (
+                  <>
+                    <button
+                      type="button"
+                      className="task-pill task-pill-btn"
+                      onClick={() => {
+                        setThreadNote("");
+                        void buildPrintableMessagesHtml(chronoIds)
+                          .then((html) => printHtmlDocument(html))
+                          .catch((e) => setThreadNote(String(e)));
+                      }}
+                    >
+                      Print Thread
+                    </button>
+                    <span className="rp-pop-anchor">
+                      <button
+                        type="button"
+                        className="task-pill task-pill-btn"
+                        onClick={() => setThreadExportOpen((v) => !v)}
+                      >
+                        Export Thread ▾
+                      </button>
+                      {threadExportOpen && (
+                        <div className="rp-snooze-pop" role="menu" aria-label="Export conversation">
+                          <button
+                            type="button"
+                            className="rp-snooze-item"
+                            onClick={() => {
+                              setThreadExportOpen(false);
+                              void exportMessagesMbox(chronoIds)
+                                .then((r) => setThreadNote(`Saved ${r.exported} msgs → ${r.path.split("/").pop() ?? r.path}`))
+                                .catch((e) => setThreadNote(String(e)));
+                            }}
+                          >
+                            Export .mbox
+                          </button>
+                          <button
+                            type="button"
+                            className="rp-snooze-item"
+                            onClick={() => {
+                              setThreadExportOpen(false);
+                              void exportMessagesEml(chronoIds)
+                                .then((r) => setThreadNote(`Saved ${r.exported} .eml → ${r.path.split("/").pop() ?? r.path}`))
+                                .catch((e) => setThreadNote(String(e)));
+                            }}
+                          >
+                            Export .eml folder
+                          </button>
+                          <button
+                            type="button"
+                            className="rp-snooze-item"
+                            onClick={() => {
+                              setThreadExportOpen(false);
+                              void exportMessagesPrintHtml(chronoIds)
+                                .then((r) => setThreadNote(`Saved printable HTML → ${r.path.split("/").pop() ?? r.path}`))
+                                .catch((e) => setThreadNote(String(e)));
+                            }}
+                          >
+                            Export printable .html
+                          </button>
+                        </div>
+                      )}
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+            {threadNote && <div className="rp-export-note" role="status">{threadNote}</div>}
+            <div className="thread-strip-cards">
+              {threadMembers.map((tm) => {
+                const tmId = Number(tm.id);
+                const isActive = tmId === (activeThreadMsgId ?? m.id);
+                const tmDate = new Date(Number(tm.dateReceived) * 1000).toLocaleString([], {
+                  dateStyle: "medium",
+                  timeStyle: "short",
+                });
+                const tmFlagHex = flagColourHex(Number(tm.flagColours), (BigInt(tm.flags) & 4n) !== 0n);
+                return (
+                  <button
+                    key={tmId}
+                    type="button"
+                    role="listitem"
+                    className={`thread-card${isActive ? " active" : ""}`}
+                    onClick={() => onSelectThreadMessage(tmId)}
+                  >
+                    <span className="thread-card-top">
+                      <span className="thread-card-sender">{tm.senderDisplay || tm.senderAddr || "Unknown"}</span>
+                      <span className="thread-card-right">
+                        {tmFlagHex && <Icon name="flag" size={11} />}
+                        {tm.hasAttachments && <Icon name="paperclip" size={11} />}
+                        <span>{tmDate}</span>
+                      </span>
+                    </span>
+                    {(threadExpanded || !isActive) && tm.preview && (
+                      <span className="thread-card-prev">{tm.preview}</span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
 
       {imip && (
         <div className="imip-card" role="region" aria-label="Calendar invitation">
@@ -1992,10 +2269,24 @@ export function ReadingPane({
           )}
           <iframe
             ref={frameRef}
-            key={`${body.messageId}:${body.remoteAllowed ? "r1" : "r0"}:${findFrameUrl ?? body.frameUrl}`}
+            key={`${body.messageId}:${body.remoteAllowed ? "r1" : "r0"}:${findFrameUrl ?? body.frameUrl}:${readerTypo.fontFamily}:${readerTypo.lineHeight}:${readerTypo.width}`}
             className="body-frame"
             title="Message body"
-            src={findFrameUrl ?? body.frameUrl}
+            src={(() => {
+              const base = (findFrameUrl ?? body.frameUrl).replace(/\/t-[a-z]+-[a-z]+-[a-z]+/, "");
+              if (
+                readerTypo.fontFamily === "system" &&
+                readerTypo.lineHeight === "normal" &&
+                readerTypo.width === "full"
+              ) {
+                return base;
+              }
+              const hashIdx = base.indexOf("#");
+              const suffix = `/t-${readerTypo.fontFamily}-${readerTypo.lineHeight}-${readerTypo.width}`;
+              return hashIdx >= 0
+                ? `${base.slice(0, hashIdx)}${suffix}${base.slice(hashIdx)}`
+                : `${base}${suffix}`;
+            })()}
             style={zoom !== 100 ? { zoom: `${String(zoom)}%` } : undefined}
             sandbox="allow-same-origin"
             referrerPolicy="no-referrer"
@@ -2231,6 +2522,24 @@ export function ReadingPane({
                 </button>
               )}
             </div>
+            {(quickFocused || quickText) && quickChips.length > 0 && (
+              <div className="quick-reply-chips" role="group" aria-label="Quick reply snippets">
+                {quickChips.map((chip) => (
+                  <button
+                    key={chip}
+                    type="button"
+                    className="tasks-chip"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setQuickText((prev) => (prev.trim() ? `${prev.trim()} ${chip}` : chip));
+                      quickAreaRef.current?.focus();
+                    }}
+                  >
+                    {chip}
+                  </button>
+                ))}
+              </div>
+            )}
             <textarea
               ref={quickAreaRef}
               rows={rows}

@@ -396,7 +396,7 @@ pub fn serve_body(current: &Current, uri: &str) -> Res {
             .body(html.into_bytes())
             .expect("preview response");
     }
-    let Some((want, dark)) = body_target(uri) else {
+    let Some((want, dark, typo_override)) = body_target_with_typo(uri) else {
         return nothing();
     };
     let mut rendered = current.lock().expect("body mutex");
@@ -426,7 +426,12 @@ pub fn serve_body(current: &Current, uri: &str) -> Res {
             } else {
                 highlight_html_matches(&rendered.html, &rendered.find_query, rendered.find_index).0
             };
-            lm_sanitize::frame_document(&html_to_render, dark).into_bytes()
+            let mut doc = lm_sanitize::frame_document(&html_to_render, dark);
+            if let Some(style_css) = typo_override {
+                let tag = format!("<style>{style_css}</style></head>");
+                doc = doc.replacen("</head>", &tag, 1);
+            }
+            doc.into_bytes()
         })
         .expect("body response")
 }
@@ -1051,7 +1056,57 @@ fn inline_resource(mime: &str, bytes: Vec<u8>) -> Res {
 /// missing or unrecognised theme is refused rather than defaulted: a default
 /// would make a typo in the URL render every message in the wrong colours with
 /// nothing to indicate why.
-fn body_target(uri: &str) -> Option<(i64, bool)> {
+fn build_typo_css(seg: &str) -> Option<String> {
+    let rest = seg.strip_prefix("t-")?;
+    let mut parts = rest.split('-');
+    let font = parts.next()?;
+    let lh = parts.next()?;
+    let width = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let ff = match font {
+        "system" => None,
+        "sans" => Some("Inter,system-ui,-apple-system,'Segoe UI',Roboto,sans-serif"),
+        "serif" => Some("Georgia,'Times New Roman',serif"),
+        "mono" => Some("'JetBrains Mono','Fira Code',ui-monospace,monospace"),
+        _ => return None,
+    };
+    let line_h = match lh {
+        "compact" => Some("1.28"),
+        "normal" => None,
+        "relaxed" => Some("1.75"),
+        _ => return None,
+    };
+    let max_w = match width {
+        "full" => None,
+        "reading" => Some("72ch"),
+        _ => return None,
+    };
+    if ff.is_none() && line_h.is_none() && max_w.is_none() {
+        return None;
+    }
+    let mut css = String::from("body{");
+    if let Some(v) = ff {
+        css.push_str("font-family:");
+        css.push_str(v);
+        css.push_str(" !important;");
+    }
+    if let Some(v) = line_h {
+        css.push_str("line-height:");
+        css.push_str(v);
+        css.push_str(" !important;");
+    }
+    if let Some(v) = max_w {
+        css.push_str("max-width:");
+        css.push_str(v);
+        css.push_str(";margin-left:auto !important;margin-right:auto !important;");
+    }
+    css.push('}');
+    Some(css)
+}
+
+fn body_target_with_typo(uri: &str) -> Option<(i64, bool, Option<String>)> {
     let uri = uri.strip_suffix("#lm-find-cur").unwrap_or(uri);
     let rest = uri
         .strip_prefix(lm_sanitize::BODY_SCHEME)?
@@ -1067,13 +1122,17 @@ fn body_target(uri: &str) -> Option<(i64, bool)> {
         "light" => false,
         _ => return None,
     };
-    if let Some(extra) = segs.next() {
-        extra.strip_prefix('f')?.parse::<u64>().ok()?;
-        if segs.next().is_some() {
+    let mut typo_css = None;
+    for extra in segs {
+        if let Some(css) = build_typo_css(extra) {
+            typo_css = Some(css);
+        } else if extra.starts_with("t-") {
             return None;
+        } else {
+            extra.strip_prefix('f')?.parse::<u64>().ok()?;
         }
     }
-    Some((id, dark))
+    Some((id, dark, typo_css))
 }
 
 // ---------------------------------------------------------------------------
@@ -3599,6 +3658,137 @@ pub fn preview_sender_cleanup(
     })
 }
 
+#[derive(Serialize, Debug, Clone, PartialEq, Eq, ts_rs::TS)]
+#[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
+#[serde(rename_all = "camelCase")]
+pub struct MailInsightsSenderDto {
+    pub sender_addr: String,
+    pub sender_name: String,
+    pub count: i64,
+    pub unread_count: i64,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq, Eq, ts_rs::TS)]
+#[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
+#[serde(rename_all = "camelCase")]
+pub struct MailInsightsFolderDto {
+    pub mailbox_id: i64,
+    pub mailbox_name: String,
+    pub account_email: String,
+    pub count: i64,
+    pub unread_count: i64,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq, Eq, ts_rs::TS)]
+#[ts(export, export_to = "../../../apps/ui-next/src/ipc/")]
+#[serde(rename_all = "camelCase")]
+pub struct MailInsightsDto {
+    pub total_messages: i64,
+    pub total_unread: i64,
+    pub total_flagged: i64,
+    pub oldest_unread_ts: Option<i64>,
+    pub attachment_bytes: i64,
+    pub attachment_count: i64,
+    pub top_senders: Vec<MailInsightsSenderDto>,
+    pub folders: Vec<MailInsightsFolderDto>,
+}
+
+/// Local-only Mail Insights & Inbox Hygiene summary (zero network calls).
+pub fn get_mail_insights(conn: &rusqlite::Connection) -> Result<MailInsightsDto, String> {
+    let (total_messages, total_unread, total_flagged, oldest_unread_ts): (
+        i64,
+        i64,
+        i64,
+        Option<i64>,
+    ) = conn
+        .query_row(
+            "SELECT COUNT(*),
+                    COALESCE(SUM(CASE WHEN (flags & 1) = 0 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN (flags & 4) != 0 THEN 1 ELSE 0 END), 0),
+                    MIN(CASE WHEN (flags & 1) = 0 THEN date_received ELSE NULL END)
+               FROM messages",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .map_err(|e| e.to_string())?;
+
+    let (attachment_count, attachment_bytes): (i64, i64) = conn
+        .query_row(
+            "SELECT COUNT(*), COALESCE(SUM(size_bytes), 0)
+               FROM message_parts
+              WHERE disposition = 'attachment' AND blob_hash IS NOT NULL",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap_or((0, 0));
+
+    let mut sender_stmt = conn
+        .prepare(
+            "SELECT LOWER(COALESCE(sender_addr, '')) AS addr,
+                    MAX(COALESCE(NULLIF(TRIM(sender_display), ''), sender_addr, '')) AS name,
+                    COUNT(*) AS cnt,
+                    COALESCE(SUM(CASE WHEN (flags & 1) = 0 THEN 1 ELSE 0 END), 0) AS unr
+               FROM messages
+              WHERE COALESCE(TRIM(sender_addr), '') != ''
+              GROUP BY addr
+              ORDER BY cnt DESC
+              LIMIT 12",
+        )
+        .map_err(|e| e.to_string())?;
+    let top_senders = sender_stmt
+        .query_map([], |r| {
+            Ok(MailInsightsSenderDto {
+                sender_addr: r.get(0)?,
+                sender_name: r.get(1)?,
+                count: r.get(2)?,
+                unread_count: r.get(3)?,
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .collect();
+
+    let mut folder_stmt = conn
+        .prepare(
+            "SELECT mb.id, COALESCE(mb.name, 'Mailbox'), COALESCE(a.email, ''),
+                    COUNT(mm.message_id) AS cnt,
+                    COALESCE(SUM(CASE WHEN m.id IS NOT NULL AND (m.flags & 1) = 0 THEN 1 ELSE 0 END), 0) AS unr
+               FROM mailboxes mb
+               LEFT JOIN accounts a ON a.id = mb.account_id
+               LEFT JOIN message_mailboxes mm ON mm.mailbox_id = mb.id
+               LEFT JOIN messages m ON m.id = mm.message_id
+              GROUP BY mb.id
+              HAVING cnt > 0
+              ORDER BY cnt DESC
+              LIMIT 30",
+        )
+        .map_err(|e| e.to_string())?;
+    let folders = folder_stmt
+        .query_map([], |r| {
+            Ok(MailInsightsFolderDto {
+                mailbox_id: r.get(0)?,
+                mailbox_name: r.get(1)?,
+                account_email: r.get(2)?,
+                count: r.get(3)?,
+                unread_count: r.get(4)?,
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .collect();
+
+    Ok(MailInsightsDto {
+        total_messages,
+        total_unread,
+        total_flagged,
+        oldest_unread_ts,
+        attachment_bytes,
+        attachment_count,
+        top_senders,
+        folders,
+    })
+}
+
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, serde::Deserialize, ts_rs::TS)]
@@ -5168,5 +5358,25 @@ Please confirm.\r\n";
         let dom = preview_sender_cleanup(s.conn(), "other@e.test", true).unwrap();
         assert_eq!(dom.count, 2);
         assert_eq!(dom.pattern, "@e.test");
+    }
+
+    #[test]
+    fn reader_typography_uri_and_mail_insights_work() {
+        let (_dir, s, _blobs) = fixture();
+        let (id, dark, css) =
+            body_target_with_typo("lmmail-body://localhost/m4/dark/t-serif-relaxed-reading")
+                .unwrap();
+        assert_eq!(id, 4);
+        assert!(dark);
+        let c = css.unwrap();
+        assert!(c.contains("Georgia"));
+        assert!(c.contains("1.75"));
+        assert!(c.contains("72ch"));
+        assert!(body_target_with_typo("lmmail-body://localhost/m4/dark/t-bad-val-x").is_none());
+
+        let insights = get_mail_insights(s.conn()).unwrap();
+        assert_eq!(insights.total_messages, 2);
+        assert!(!insights.top_senders.is_empty());
+        assert!(!insights.folders.is_empty());
     }
 }

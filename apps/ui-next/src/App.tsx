@@ -15,6 +15,7 @@ import {
   type InboxCategory,
 } from "./lib/categories";
 import type { HeaderAddressMode } from "./lib/format";
+import { parseRawHeaders } from "./lib/headers";
 import type { ComposeSeed } from "./ipc/ComposeSeed";
 import type { OutboxEntry } from "./ipc/OutboxEntry";
 import type { SnoozedItem } from "./ipc/SnoozedItem";
@@ -34,6 +35,7 @@ const MentionsView = lazy(() => import("./components/MentionsView").then((m) => 
 const TasksView = lazy(() => import("./components/TasksView"));
 const TasksDrawer = lazy(() => import("./components/TasksDrawer").then((m) => ({ default: m.TasksDrawer })));
 const AttachmentsView = lazy(() => import("./components/AttachmentsView").then((m) => ({ default: m.AttachmentsView })));
+const InsightsView = lazy(() => import("./components/InsightsView").then((m) => ({ default: m.InsightsView })));
 import type { SavedDraft } from "./ipc/SavedDraft";
 import { pageSize, useMessageWindow } from "./lib/window";
 import type { Sort } from "./ipc/Sort";
@@ -166,6 +168,7 @@ export function App() {
     loading: boolean;
     error: string | null;
     copied: boolean;
+    viewTab?: "headers" | "raw";
   } | null>(null);
   const [syncingNow, setSyncingNow] = useState(false);
   const [modifier, setModifier] = useState<"ctrl" | "super">("ctrl");
@@ -377,6 +380,7 @@ export function App() {
   const [vaultBannerErr, setVaultBannerErr] = useState("");
   const [draftsOpen, setDraftsOpen] = useState(false);
   const [attachmentsOpen, setAttachmentsOpen] = useState(false);
+  const [insightsOpen, setInsightsOpen] = useState(false);
   const [inboxCategory, setInboxCategory] = useState<InboxCategory>("all");
   const [categoryOverrides, setCategoryOverrides] = useState<Record<string, ConcreteInboxCategory>>(
     () => getCategoryOverrides(),
@@ -778,6 +782,7 @@ export function App() {
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [tasksDrawerOpen, setTasksDrawerOpen] = useState(false);
   const [tasksTick, setTasksTick] = useState(0);
+  const [focusMode, setFocusMode] = useState(false);
   const [aiEnabled, setAiEnabled] = useState<boolean>(() => getAiEnabledPref());
   const [mutedThreads, setMutedThreads] = useState<Set<number>>(() => getMutedThreads());
   const [mailTags, setMailTags] = useState<MailTag[]>(() => getMailTags());
@@ -1473,6 +1478,7 @@ export function App() {
     setSubscriptionsOpen(false);
     setDraftsOpen(false);
     setAttachmentsOpen(false);
+    setInsightsOpen(false);
     setQuickFilter("all");
     setInboxCategory("all");
     // ⚠ Leaving the smart mailbox too. Selecting a real mailbox is leaving the
@@ -1505,6 +1511,7 @@ export function App() {
     setSubscriptionsOpen(false);
     setDraftsOpen(false);
     setAttachmentsOpen(false);
+    setInsightsOpen(false);
     setQuickFilter("all");
     setInboxCategory("all");
     setOpenSmart(undefined);
@@ -3175,6 +3182,17 @@ export function App() {
     setSort,
     setGrouped,
     openAttachments: () => onSelectAttachments(),
+    openInsights: () => {
+      setMode("mail");
+      setScheduledOpen(false);
+      setSnoozedOpen(false);
+      setFollowUpsOpen(false);
+      setSubscriptionsOpen(false);
+      setDraftsOpen(false);
+      setAttachmentsOpen(false);
+      setMentionsOpen(false);
+      setInsightsOpen(true);
+    },
     openTasks: () => onSelectTasks(),
     setInboxCategories: (on: boolean) => {
       setInboxCategoriesPref(on);
@@ -3337,6 +3355,25 @@ export function App() {
         return;
       }
       const cmd = matchShortcut(e, modifier);
+      if (
+        !cmd &&
+        mode === "mail" &&
+        !typing &&
+        !settingsOpen &&
+        !aboutOpen &&
+        !helpOpen &&
+        !shortcutsOpen &&
+        !paletteOpen &&
+        !rawSourceOpen &&
+        (e.ctrlKey || e.metaKey) &&
+        e.shiftKey &&
+        !e.altKey &&
+        (e.key === "m" || e.key === "M")
+      ) {
+        e.preventDefault();
+        setFocusMode((v) => !v);
+        return;
+      }
       if (
         !cmd &&
         mode === "mail" &&
@@ -3771,10 +3808,10 @@ export function App() {
 
   return (
     <div
-      className="shell"
+      className={`shell${focusMode && mode === "mail" ? " is-focus-reading" : ""}`}
       data-layout={layout}
       data-mode={mode}
-      data-sidebar={sidebar ? "on" : "off"}
+      data-sidebar={sidebar && !(focusMode && mode === "mail") ? "on" : "off"}
     >
       <div className="backdrop" />
 
@@ -4733,6 +4770,21 @@ export function App() {
             onNewMessage={() => openCompose()}
           />
           </Suspense>
+        ) : insightsOpen && source === "store" ? (
+          <Suspense fallback={<div style={{ padding: 16, opacity: 0.65, fontSize: 13 }}>Loading Insights…</div>}>
+            <InsightsView
+              onSearchSender={(addr) => {
+                setInsightsOpen(false);
+                onFilterFromSender(addr);
+              }}
+              onArchiveSender={async (ids, pattern) => {
+                await archiveMessages(ids, null);
+                setOutboxNotice(`Archived ${ids.length} message(s) from ${pattern}.`);
+                await refreshAfterAction();
+              }}
+              onClose={() => setInsightsOpen(false)}
+            />
+          </Suspense>
         ) : attachmentsOpen && source === "store" ? (
           <Suspense fallback={<div style={{ padding: 16, opacity: 0.65, fontSize: 13 }}>Loading Attachments…</div>}>
             <AttachmentsView
@@ -4969,6 +5021,17 @@ export function App() {
           mailTags={mailTags}
           onToggleTag={onToggleTag}
           {...(source === "store" ? { onCleanupSender } : {})}
+          focusMode={focusMode}
+          onToggleFocusMode={() => setFocusMode((v) => !v)}
+          {...(source === "store"
+            ? {
+                onSetThreadRead: (ids: readonly number[], read: boolean) => {
+                  void setMessagesFlags(ids, null, { seen: read })
+                    .then(() => refreshAfterAction())
+                    .catch((e) => setActionError(String(e)));
+                },
+              }
+            : {})}
         />
           </>
         )}
@@ -5673,6 +5736,22 @@ export function App() {
               { id: "act-tasks", group: "View", label: "Open Tasks & Reminders", hint: "Ctrl+4", run: () => setMode("tasks") },
               { id: "act-attachments", group: "View", label: "Open Attachments Browser", run: () => onSelectAttachments() },
               {
+                id: "act-insights",
+                group: "View",
+                label: "Open Mail Insights & Hygiene",
+                run: () => {
+                  setMode("mail");
+                  setScheduledOpen(false);
+                  setSnoozedOpen(false);
+                  setFollowUpsOpen(false);
+                  setSubscriptionsOpen(false);
+                  setDraftsOpen(false);
+                  setAttachmentsOpen(false);
+                  setMentionsOpen(false);
+                  setInsightsOpen(true);
+                },
+              },
+              {
                 id: "act-inbox-cats",
                 group: "View",
                 label: inboxCatsEnabled ? "Disable Inbox Categories" : "Enable Inbox Categories",
@@ -5791,8 +5870,28 @@ export function App() {
             aria-label={rawSourceOpen.messageId === 0 ? "EML Message Preview" : "Raw Message Source"}
           >
             <div className="sheet-head">
-              <h2>{rawSourceOpen.messageId === 0 ? "EML Message Preview" : "Raw Message Source"}</h2>
+              <h2>{rawSourceOpen.messageId === 0 ? "EML Message Preview" : "Headers & Source"}</h2>
               <span className="raw-source-acts">
+                <button
+                  type="button"
+                  className={`btn${(rawSourceOpen.viewTab ?? "headers") === "headers" ? " primary" : ""}`}
+                  disabled={rawSourceOpen.loading || !!rawSourceOpen.error}
+                  onClick={() =>
+                    setRawSourceOpen((cur) => (cur ? { ...cur, viewTab: "headers" } : cur))
+                  }
+                >
+                  Headers
+                </button>
+                <button
+                  type="button"
+                  className={`btn${rawSourceOpen.viewTab === "raw" ? " primary" : ""}`}
+                  disabled={rawSourceOpen.loading || !!rawSourceOpen.error}
+                  onClick={() =>
+                    setRawSourceOpen((cur) => (cur ? { ...cur, viewTab: "raw" } : cur))
+                  }
+                >
+                  Raw Source
+                </button>
                 <button
                   type="button"
                   className="btn"
@@ -5803,7 +5902,7 @@ export function App() {
                     });
                   }}
                 >
-                  {rawSourceOpen.copied ? "Copied" : "Copy"}
+                  {rawSourceOpen.copied ? "Copied" : "Copy All"}
                 </button>
                 <button type="button" className="btn primary" onClick={() => setRawSourceOpen(null)}>
                   Close
@@ -5814,7 +5913,42 @@ export function App() {
               <div className="raw-source-status">Loading source…</div>
             ) : rawSourceOpen.error ? (
               <div className="raw-source-status raw-source-err">{rawSourceOpen.error}</div>
-            ) : (
+            ) : (rawSourceOpen.viewTab ?? "headers") === "headers" ? (() => {
+              const parsed = parseRawHeaders(rawSourceOpen.text);
+              return (
+                <div className="hdr-inspector">
+                  <table className="hdr-table">
+                    <tbody>
+                      {parsed.summary.map((h, i) => (
+                        <tr key={`${h.name}-${i}`}>
+                          <th>{h.name}</th>
+                          <td>{h.value}</td>
+                          <td>
+                            <button
+                              type="button"
+                              className="task-pill task-pill-btn"
+                              onClick={() => void navigator.clipboard?.writeText(h.value)}
+                            >
+                              Copy
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {parsed.receivedHops.length > 0 && (
+                    <div className="hdr-hops">
+                      <h4>Routing Hops ({parsed.receivedHops.length})</h4>
+                      <ol>
+                        {parsed.receivedHops.map((hop, i) => (
+                          <li key={i}>{hop}</li>
+                        ))}
+                      </ol>
+                    </div>
+                  )}
+                </div>
+              );
+            })() : (
               <pre className="raw-source-pre">{rawSourceOpen.text}</pre>
             )}
           </div>

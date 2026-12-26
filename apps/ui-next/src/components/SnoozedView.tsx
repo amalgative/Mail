@@ -1,21 +1,31 @@
 import { useState } from "react";
 import type { SnoozedItem } from "../ipc/SnoozedItem";
+import { getSnoozePresetsPref } from "../lib/prefs";
 import { Icon } from "./Icon";
 
 export function snoozePresets(now = new Date()): readonly { readonly label: string; readonly unix: number }[] {
-  const later = Math.floor((now.getTime() + 3 * 3600 * 1000) / 1000);
+  const pref = getSnoozePresetsPref();
+  const later = Math.floor((now.getTime() + pref.laterHours * 3600 * 1000) / 1000);
+  const eve = new Date(now);
+  eve.setHours(pref.eveningHour, 0, 0, 0);
+  if (eve.getTime() <= now.getTime() + 15 * 60 * 1000) {
+    eve.setDate(eve.getDate() + 1);
+  }
   const tom = new Date(now);
   tom.setDate(tom.getDate() + 1);
-  tom.setHours(9, 0, 0, 0);
+  tom.setHours(pref.morningHour, 0, 0, 0);
   const nextWeek = new Date(now);
   const dow = nextWeek.getDay();
   const daysToMon = dow === 0 ? 1 : 8 - dow;
   nextWeek.setDate(nextWeek.getDate() + daysToMon);
-  nextWeek.setHours(9, 0, 0, 0);
+  nextWeek.setHours(pref.morningHour, 0, 0, 0);
+  const fmtHour = (h: number) =>
+    new Date(2000, 0, 1, h, 0).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   return [
-    { label: "Later today (+3h)", unix: later },
-    { label: "Tomorrow (9:00 AM)", unix: Math.floor(tom.getTime() / 1000) },
-    { label: "Next week (Mon 9 AM)", unix: Math.floor(nextWeek.getTime() / 1000) },
+    { label: `Later today (+${pref.laterHours}h)`, unix: later },
+    { label: `Evening (${fmtHour(pref.eveningHour)})`, unix: Math.floor(eve.getTime() / 1000) },
+    { label: `Tomorrow (${fmtHour(pref.morningHour)})`, unix: Math.floor(tom.getTime() / 1000) },
+    { label: `Next week (Mon ${fmtHour(pref.morningHour)})`, unix: Math.floor(nextWeek.getTime() / 1000) },
   ];
 }
 

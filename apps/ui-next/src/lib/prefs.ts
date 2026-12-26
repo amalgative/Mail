@@ -5,6 +5,7 @@ import {
   setSenderCategoryOverride,
   type ConcreteInboxCategory,
 } from "./categories";
+import { getFlagLabelsPref, setFlagLabelsPref } from "./flags";
 
 const UNDO_KEY = "lm-mail:undo-send-secs";
 const ACCENT_KEY = "lm-mail:accent";
@@ -818,6 +819,13 @@ export interface AppPrefsSnapshot {
   showDateGroups?: boolean;
   collapsedSections?: string[];
   pinnedFolders?: number[];
+  shortcuts?: ShortcutPrefs;
+  flagLabels?: Record<number, string>;
+  quickReplyChips?: string[];
+  readerTypography?: ReaderTypographyPref;
+  snoozePresets?: SnoozePresetsPref;
+  calendarEventTemplates?: CalendarEventTemplate[];
+  messageNotes?: Record<string, string>;
 }
 
 export function exportAppPrefsSnapshot(): AppPrefsSnapshot {
@@ -857,6 +865,13 @@ export function exportAppPrefsSnapshot(): AppPrefsSnapshot {
     showDateGroups: getDateGroupsPref(),
     collapsedSections: getCollapsedSectionsPref(),
     pinnedFolders: getPinnedFoldersPref(),
+    shortcuts: getShortcutPrefs(),
+    flagLabels: getFlagLabelsPref(),
+    quickReplyChips: getQuickReplyChipsPref(),
+    readerTypography: getReaderTypographyPref(),
+    snoozePresets: getSnoozePresetsPref(),
+    calendarEventTemplates: getCalendarEventTemplatesPref(),
+    messageNotes: getMessageNotesMap(),
   };
 }
 
@@ -968,6 +983,39 @@ export function importAppPrefsSnapshot(snap: Partial<AppPrefsSnapshot>): void {
   if (Array.isArray(snap.pinnedFolders)) {
     const clean = snap.pinnedFolders.filter((n): n is number => typeof n === "number" && Number.isFinite(n));
     setPinnedFoldersPref(clean);
+  }
+  if (snap.shortcuts && typeof snap.shortcuts === "object") {
+    const p = snap.shortcuts.preset;
+    setShortcutPrefs({
+      preset: p === "gmail" || p === "custom" ? p : "default",
+      overrides:
+        snap.shortcuts.overrides && typeof snap.shortcuts.overrides === "object"
+          ? snap.shortcuts.overrides
+          : {},
+    });
+  }
+  if (snap.flagLabels && typeof snap.flagLabels === "object") {
+    setFlagLabelsPref(snap.flagLabels);
+  }
+  if (Array.isArray(snap.quickReplyChips)) {
+    setQuickReplyChipsPref(snap.quickReplyChips);
+  }
+  if (snap.readerTypography && typeof snap.readerTypography === "object") {
+    setReaderTypographyPref(snap.readerTypography);
+  }
+  if (snap.snoozePresets && typeof snap.snoozePresets === "object") {
+    setSnoozePresetsPref(snap.snoozePresets);
+  }
+  if (Array.isArray(snap.calendarEventTemplates)) {
+    setCalendarEventTemplatesPref(snap.calendarEventTemplates);
+  }
+  if (snap.messageNotes && typeof snap.messageNotes === "object") {
+    try {
+      localStorage.setItem(MSG_NOTES_KEY, JSON.stringify(snap.messageNotes));
+      window.dispatchEvent(new Event("lm-msg-notes-changed"));
+    } catch {
+      // ignore
+    }
   }
   applyAppearancePrefs();
 }
@@ -1386,6 +1434,173 @@ export function setShortcutPrefs(next: ShortcutPrefs): void {
   try {
     localStorage.setItem(SHORTCUTS_KEY, JSON.stringify(next));
     window.dispatchEvent(new Event("lm-shortcuts-changed"));
+  } catch {
+    // ignore
+  }
+}
+
+export interface ReaderTypographyPref {
+  readonly fontFamily: "system" | "sans" | "serif" | "mono";
+  readonly lineHeight: "compact" | "normal" | "relaxed";
+  readonly width: "full" | "reading";
+}
+
+const READER_TYPO_KEY = "lm-mail:reader-typo:v1";
+
+export function getReaderTypographyPref(): ReaderTypographyPref {
+  try {
+    const raw = localStorage.getItem(READER_TYPO_KEY);
+    if (!raw) return { fontFamily: "system", lineHeight: "normal", width: "full" };
+    const p = JSON.parse(raw) as Partial<ReaderTypographyPref>;
+    return {
+      fontFamily:
+        p.fontFamily === "sans" || p.fontFamily === "serif" || p.fontFamily === "mono"
+          ? p.fontFamily
+          : "system",
+      lineHeight:
+        p.lineHeight === "compact" || p.lineHeight === "relaxed" ? p.lineHeight : "normal",
+      width: p.width === "reading" ? "reading" : "full",
+    };
+  } catch {
+    return { fontFamily: "system", lineHeight: "normal", width: "full" };
+  }
+}
+
+export function setReaderTypographyPref(next: ReaderTypographyPref): void {
+  try {
+    localStorage.setItem(READER_TYPO_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+}
+
+const QUICK_REPLY_CHIPS_KEY = "lm-mail:quick-reply-chips:v1";
+export const DEFAULT_QUICK_REPLY_CHIPS = [
+  "Thanks, got it!",
+  "Sounds good!",
+  "Will follow up shortly.",
+  "Thank you!",
+] as const;
+
+export function getQuickReplyChipsPref(): string[] {
+  try {
+    const raw = localStorage.getItem(QUICK_REPLY_CHIPS_KEY);
+    if (!raw) return [...DEFAULT_QUICK_REPLY_CHIPS];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [...DEFAULT_QUICK_REPLY_CHIPS];
+    const clean = parsed.filter((x): x is string => typeof x === "string" && x.trim().length > 0);
+    return clean.length > 0 ? clean : [...DEFAULT_QUICK_REPLY_CHIPS];
+  } catch {
+    return [...DEFAULT_QUICK_REPLY_CHIPS];
+  }
+}
+
+export function setQuickReplyChipsPref(chips: readonly string[]): void {
+  try {
+    localStorage.setItem(
+      QUICK_REPLY_CHIPS_KEY,
+      JSON.stringify(chips.map((c) => c.trim()).filter(Boolean).slice(0, 8)),
+    );
+    window.dispatchEvent(new Event("lm-qr-chips-changed"));
+  } catch {
+    // ignore
+  }
+}
+
+const MSG_NOTES_KEY = "lm-mail:msg-notes:v1";
+
+export function getMessageNotesMap(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(MSG_NOTES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function getMessageNote(messageId: number): string {
+  return getMessageNotesMap()[String(messageId)] ?? "";
+}
+
+export function setMessageNote(messageId: number, text: string): void {
+  const map = getMessageNotesMap();
+  const clean = text.trim();
+  if (clean) map[String(messageId)] = clean;
+  else delete map[String(messageId)];
+  try {
+    localStorage.setItem(MSG_NOTES_KEY, JSON.stringify(map));
+    window.dispatchEvent(new Event("lm-msg-notes-changed"));
+  } catch {
+    // ignore
+  }
+}
+
+export interface SnoozePresetsPref {
+  readonly laterHours: number;
+  readonly eveningHour: number;
+  readonly morningHour: number;
+  readonly followUpDays: number;
+}
+
+const SNOOZE_PRESETS_KEY = "lm-mail:snooze-presets:v1";
+
+export function getSnoozePresetsPref(): SnoozePresetsPref {
+  try {
+    const raw = localStorage.getItem(SNOOZE_PRESETS_KEY);
+    if (!raw) return { laterHours: 3, eveningHour: 18, morningHour: 9, followUpDays: 3 };
+    const p = JSON.parse(raw) as Partial<SnoozePresetsPref>;
+    return {
+      laterHours: Math.max(1, Math.min(12, Number(p.laterHours) || 3)),
+      eveningHour: Math.max(12, Math.min(23, Number(p.eveningHour) || 18)),
+      morningHour: Math.max(5, Math.min(12, Number(p.morningHour) || 9)),
+      followUpDays: Math.max(1, Math.min(30, Number(p.followUpDays) || 3)),
+    };
+  } catch {
+    return { laterHours: 3, eveningHour: 18, morningHour: 9, followUpDays: 3 };
+  }
+}
+
+export function setSnoozePresetsPref(next: SnoozePresetsPref): void {
+  try {
+    localStorage.setItem(SNOOZE_PRESETS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+}
+
+export interface CalendarEventTemplate {
+  readonly id: string;
+  readonly name: string;
+  readonly durationMins: number;
+  readonly location: string;
+  readonly alarmOffsetSecs: number | null;
+}
+
+const CAL_TPL_KEY = "lm-mail:cal-event-templates:v1";
+const DEFAULT_CAL_TPLS: readonly CalendarEventTemplate[] = [
+  { id: "tpl-1on1", name: "1:1 Check-In (30m)", durationMins: 30, location: "", alarmOffsetSecs: 600 },
+  { id: "tpl-focus", name: "Focus Block (90m)", durationMins: 90, location: "", alarmOffsetSecs: 300 },
+  { id: "tpl-call", name: "Client Call (45m)", durationMins: 45, location: "Video Call", alarmOffsetSecs: 900 },
+];
+
+export function getCalendarEventTemplatesPref(): CalendarEventTemplate[] {
+  try {
+    const raw = localStorage.getItem(CAL_TPL_KEY);
+    if (!raw) return [...DEFAULT_CAL_TPLS];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) && parsed.length > 0
+      ? (parsed as CalendarEventTemplate[])
+      : [...DEFAULT_CAL_TPLS];
+  } catch {
+    return [...DEFAULT_CAL_TPLS];
+  }
+}
+
+export function setCalendarEventTemplatesPref(list: readonly CalendarEventTemplate[]): void {
+  try {
+    localStorage.setItem(CAL_TPL_KEY, JSON.stringify(list));
   } catch {
     // ignore
   }

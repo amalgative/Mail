@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { LOCALE_OPTIONS, t, type AppLocale } from "../i18n";
 import { modLabel, type MenuState, type Theme } from "../lib/menus";
 import { resolveSingleKeyMap, SINGLE_KEY_LABELS } from "../lib/shortcuts";
+import { FLAG_COLOURS, getFlagLabelsPref, setFlagLabelsPref } from "../lib/flags";
 import type { HeaderAddressMode } from "../lib/format";
 import {
   ACCENT_SWATCHES,
@@ -23,10 +24,12 @@ import {
   getAutoCheckUpdatesPref,
   getAutoDownloadUpdatesPref,
   getQuietHoursPref,
+  getQuickReplyChipsPref,
   getSettingsSizePref,
   getShortcutPrefs,
   getShowAvatarsPref,
   getSkippedUpdateVersionPref,
+  getSnoozePresetsPref,
   getUndoHoldSecs,
   MARK_READ_DELAY_OPTIONS,
   MAX_UNDO_HOLD_SECS,
@@ -40,13 +43,16 @@ import {
   setDateGroupsPref,
   setInboxCategoriesPref,
   setQuietHoursPref,
+  setQuickReplyChipsPref,
   setSettingsSizePref,
   setShortcutPrefs,
   setShowAvatarsPref,
   setSkippedUpdateVersionPref,
+  setSnoozePresetsPref,
   type QuietHoursPref,
   type CryptoPrefs,
   type ShortcutPreset,
+  type SnoozePresetsPref,
   type EmailTemplate,
   type NamedSignature,
   exportAppPrefsSnapshot,
@@ -320,6 +326,10 @@ export function Settings({
     getSettingsSizePref(),
   );
   const [shortcutPrefs, setShortcutPrefsState] = useState(() => getShortcutPrefs());
+  const [flagLabels, setFlagLabelsState] = useState<Record<number, string>>(() => getFlagLabelsPref());
+  const [quickChipsText, setQuickChipsText] = useState<string>(() => getQuickReplyChipsPref().join("\n"));
+  const [snoozePref, setSnoozePrefState] = useState<SnoozePresetsPref>(() => getSnoozePresetsPref());
+  const rulesImportRef = useRef<HTMLInputElement | null>(null);
   const startResize = (edge: "e" | "s" | "se", e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
     e.stopPropagation();
@@ -1401,6 +1411,106 @@ export function Settings({
                   );
                 })()}
               </div>
+
+              <div className="prefs-card">
+                <h3 className="prefs-card-title" style={{ marginBottom: 8 }}>Flag Color Labels</h3>
+                <div className="shortcut-grid">
+                  {FLAG_COLOURS.map((fc) => (
+                    <label key={fc.mask} className="shortcut-edit-row">
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                        <span className="tasks-dot" style={{ background: fc.hex }} />
+                        {fc.name}
+                      </span>
+                      <input
+                        type="text"
+                        className="shortcut-key-input"
+                        style={{ width: 112, textAlign: "left" }}
+                        placeholder={fc.name}
+                        value={flagLabels[fc.mask] ?? ""}
+                        onChange={(e) => {
+                          const next = { ...flagLabels, [fc.mask]: e.currentTarget.value };
+                          setFlagLabelsState(next);
+                          setFlagLabelsPref(next);
+                        }}
+                      />
+                    </label>
+                  ))}
+                </div>
+                <h3 className="prefs-card-title" style={{ margin: "14px 0 6px" }}>Quick-Reply Chips (one per line)</h3>
+                <textarea
+                  rows={3}
+                  style={{ width: "100%", boxSizing: "border-box" }}
+                  value={quickChipsText}
+                  onChange={(e) => {
+                    const val = e.currentTarget.value;
+                    setQuickChipsText(val);
+                    setQuickReplyChipsPref(val.split(/\r?\n/));
+                  }}
+                />
+                <h3 className="prefs-card-title" style={{ margin: "14px 0 8px" }}>Snooze &amp; Follow-Up Presets</h3>
+                <div className="shortcut-grid">
+                  <label className="shortcut-edit-row">
+                    <span>Later today (+hours)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={12}
+                      className="shortcut-key-input"
+                      value={snoozePref.laterHours}
+                      onChange={(e) => {
+                        const next = { ...snoozePref, laterHours: Number(e.currentTarget.value) || 3 };
+                        setSnoozePrefState(next);
+                        setSnoozePresetsPref(next);
+                      }}
+                    />
+                  </label>
+                  <label className="shortcut-edit-row">
+                    <span>Evening hour (12–23)</span>
+                    <input
+                      type="number"
+                      min={12}
+                      max={23}
+                      className="shortcut-key-input"
+                      value={snoozePref.eveningHour}
+                      onChange={(e) => {
+                        const next = { ...snoozePref, eveningHour: Number(e.currentTarget.value) || 18 };
+                        setSnoozePrefState(next);
+                        setSnoozePresetsPref(next);
+                      }}
+                    />
+                  </label>
+                  <label className="shortcut-edit-row">
+                    <span>Morning hour (5–12)</span>
+                    <input
+                      type="number"
+                      min={5}
+                      max={12}
+                      className="shortcut-key-input"
+                      value={snoozePref.morningHour}
+                      onChange={(e) => {
+                        const next = { ...snoozePref, morningHour: Number(e.currentTarget.value) || 9 };
+                        setSnoozePrefState(next);
+                        setSnoozePresetsPref(next);
+                      }}
+                    />
+                  </label>
+                  <label className="shortcut-edit-row">
+                    <span>Follow-up default (days)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={30}
+                      className="shortcut-key-input"
+                      value={snoozePref.followUpDays}
+                      onChange={(e) => {
+                        const next = { ...snoozePref, followUpDays: Number(e.currentTarget.value) || 3 };
+                        setSnoozePrefState(next);
+                        setSnoozePresetsPref(next);
+                      }}
+                    />
+                  </label>
+                </div>
+              </div>
             </div>
           )}
 
@@ -2192,28 +2302,172 @@ export function Settings({
           {tab === "rules" && (
             <div className="prefs-section-stack">
               <div className="prefs-card">
-                <h3 className="prefs-card-title" style={{ marginBottom: 8 }}>Active Rules</h3>
-              {rules.length === 0 ? (
-                <p className="prefs-note">No mail rules yet.</p>
-              ) : (
-                rules.map((r) => (
-                  <div key={String(r.id)} className="prefs-list-row">
-                    <span>{r.name}</span>
-                    <button
-                      type="button"
-                      className="btn danger"
-                      onClick={() => {
-                        void callHost<boolean>("delete_rule", {
-                          ruleId: Number(r.id),
-                        }).then((ok) => {
-                          if (ok) {
-                            setRules((prev) => prev.filter((x) => x.id !== r.id));
+                <div className="ar-header-row" style={{ marginBottom: 8 }}>
+                  <h3 className="prefs-card-title" style={{ margin: 0 }}>Active Rules</h3>
+                  <div style={{ display: "inline-flex", gap: 6, flexWrap: "wrap" }}>
+                    <input
+                      ref={rulesImportRef}
+                      type="file"
+                      accept=".json,application/json"
+                      hidden
+                      onChange={(e) => {
+                        const file = e.currentTarget.files?.[0];
+                        e.currentTarget.value = "";
+                        if (!file) return;
+                        void file.text().then(async (txt) => {
+                          try {
+                            const parsed = JSON.parse(txt) as unknown;
+                            if (!Array.isArray(parsed)) throw new Error("Expected a JSON array of rules.");
+                            let count = 0;
+                            for (const raw of parsed) {
+                              const r = raw as Record<string, unknown>;
+                              if (!r.name || !Array.isArray(r.conditions) || !Array.isArray(r.actions)) continue;
+                              await callHost("save_rule", {
+                                rule: {
+                                  id: null,
+                                  name: String(r.name),
+                                  enabled: r.enabled !== false,
+                                  sortOrder: Number(r.sortOrder ?? count),
+                                  matchMode: r.matchMode === "any" ? "any" : "all",
+                                  conditions: r.conditions,
+                                  actions: r.actions,
+                                },
+                              });
+                              count += 1;
+                            }
+                            const refreshed = await callHost<Rule[]>("list_rules");
+                            if (refreshed) setRules(refreshed);
+                            setRuleStatus(`Imported ${count} rule(s).`);
+                          } catch (err) {
+                            setRuleStatus(`Import failed: ${String(err)}`);
                           }
                         });
                       }}
+                    />
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => rulesImportRef.current?.click()}
                     >
-                      Delete
+                      Import .json
                     </button>
+                    {rules.length > 0 && (
+                      <>
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => {
+                            const blob = new Blob([JSON.stringify(rules, null, 2)], { type: "application/json" });
+                            const url = URL.createObjectURL(blob);
+                            const a = document.createElement("a");
+                            a.href = url;
+                            a.download = "amalgative-mail-rules.json";
+                            a.click();
+                            URL.revokeObjectURL(url);
+                            setRuleStatus(`Exported ${rules.length} rule(s).`);
+                          }}
+                        >
+                          Export .json
+                        </button>
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => {
+                            const allOn = rules.every((r) => r.enabled);
+                            void Promise.all(
+                              rules.map((r) =>
+                                callHost("save_rule", {
+                                  rule: { ...r, id: Number(r.id), enabled: !allOn },
+                                }),
+                              ),
+                            ).then(async () => {
+                              const refreshed = await callHost<Rule[]>("list_rules");
+                              if (refreshed) setRules(refreshed);
+                              setRuleStatus(allOn ? "Disabled all rules." : "Enabled all rules.");
+                            });
+                          }}
+                        >
+                          {rules.every((r) => r.enabled) ? "Disable All" : "Enable All"}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              {rules.length === 0 ? (
+                <p className="prefs-note">No mail rules yet.</p>
+              ) : (
+                rules.map((r, idx) => (
+                  <div key={String(r.id)} className="prefs-list-row">
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: 7, flex: "1 1 auto", minWidth: 0 }}>
+                      <input
+                        type="checkbox"
+                        checked={r.enabled}
+                        onChange={(e) => {
+                          const on = e.currentTarget.checked;
+                          void callHost("save_rule", {
+                            rule: { ...r, id: Number(r.id), enabled: on },
+                          }).then(() => {
+                            setRules((prev) =>
+                              prev.map((x) => (x.id === r.id ? { ...x, enabled: on } : x)),
+                            );
+                          });
+                        }}
+                      />
+                      <span style={{ opacity: r.enabled ? 1 : 0.55 }}>{r.name}</span>
+                    </label>
+                    <div style={{ display: "inline-flex", gap: 4 }}>
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={idx === 0}
+                        title="Move up"
+                        onClick={() => {
+                          const prev = rules[idx - 1]!;
+                          void Promise.all([
+                            callHost("save_rule", { rule: { ...r, id: Number(r.id), sortOrder: prev.sortOrder } }),
+                            callHost("save_rule", { rule: { ...prev, id: Number(prev.id), sortOrder: r.sortOrder } }),
+                          ]).then(async () => {
+                            const refreshed = await callHost<Rule[]>("list_rules");
+                            if (refreshed) setRules(refreshed);
+                          });
+                        }}
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={idx === rules.length - 1}
+                        title="Move down"
+                        onClick={() => {
+                          const next = rules[idx + 1]!;
+                          void Promise.all([
+                            callHost("save_rule", { rule: { ...r, id: Number(r.id), sortOrder: next.sortOrder } }),
+                            callHost("save_rule", { rule: { ...next, id: Number(next.id), sortOrder: r.sortOrder } }),
+                          ]).then(async () => {
+                            const refreshed = await callHost<Rule[]>("list_rules");
+                            if (refreshed) setRules(refreshed);
+                          });
+                        }}
+                      >
+                        ↓
+                      </button>
+                      <button
+                        type="button"
+                        className="btn danger"
+                        onClick={() => {
+                          void callHost<boolean>("delete_rule", {
+                            ruleId: Number(r.id),
+                          }).then((ok) => {
+                            if (ok) {
+                              setRules((prev) => prev.filter((x) => x.id !== r.id));
+                            }
+                          });
+                        }}
+                      >
+                        Delete
+                      </button>
+                    </div>
                   </div>
                 ))
               )}

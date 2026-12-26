@@ -57,6 +57,7 @@ export interface MenuActions {
   readonly openSettings: () => void;
   readonly openProfilesSettings?: () => void;
   readonly openAttachments?: () => void;
+  readonly openInsights?: () => void;
   readonly openTasks?: () => void;
   readonly setInboxCategories?: (on: boolean) => void;
   readonly syncAllDav?: () => void;
@@ -210,6 +211,9 @@ export function buildMenus(s: MenuState, a: MenuActions): Menu[] {
         },
         ...(a.openAttachments
           ? [{ kind: "item" as const, label: "Attachments Browser", run: a.openAttachments }]
+          : []),
+        ...(a.openInsights
+          ? [{ kind: "item" as const, label: "Mail Insights & Hygiene", run: a.openInsights }]
           : []),
         { kind: "separator" },
         {

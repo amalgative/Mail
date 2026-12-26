@@ -12,6 +12,7 @@ import {
   DEFAULT_LIST_W,
   getAccountColour,
   getDensityPref,
+  getMessageNotesMap,
   setListWidthPref,
   type ListDensity,
   type MailTag,
@@ -304,6 +305,12 @@ export function MessageList(p: Props) {
     });
   };
   const [density, setDensity] = useState<ListDensity>(() => getDensityPref());
+  const [msgNotes, setMsgNotes] = useState<Record<string, string>>(() => getMessageNotesMap());
+  useEffect(() => {
+    const syncNotes = () => setMsgNotes(getMessageNotesMap());
+    window.addEventListener("lm-msg-notes-changed", syncNotes);
+    return () => window.removeEventListener("lm-msg-notes-changed", syncNotes);
+  }, []);
   useEffect(() => {
     const sync = () => setDensity(getDensityPref());
     window.addEventListener("lm-density-changed", sync);
@@ -554,7 +561,7 @@ export function MessageList(p: Props) {
                 style={{ transform: `translateY(${item.start}px)`, height: `${rowH}px` }}
               >
                 {m ? (
-                  <Row m={m} index={item.index} now={now} p={p} onContextMenu={onRowContextMenu} />
+                  <Row m={m} index={item.index} now={now} p={p} onContextMenu={onRowContextMenu} noteText={msgNotes[String(m.id)]} />
                 ) : (
                   // ⚠ A placeholder of the SAME HEIGHT, and it says what it is.
                   // A row that renders nothing would let the scrollbar lie
@@ -630,7 +637,7 @@ export function MessageList(p: Props) {
                         {grp}
                       </div>
                     )}
-                    <Row m={m} index={i} now={now} p={p} onContextMenu={onRowContextMenu} />
+                    <Row m={m} index={i} now={now} p={p} onContextMenu={onRowContextMenu} noteText={msgNotes[String(m.id)]} />
                   </div>
                 );
               })}
@@ -1059,8 +1066,9 @@ function Row(props: {
   now: number;
   p: Props;
   onContextMenu: (e: React.MouseEvent, m: Message) => void;
+  noteText?: string | undefined;
 }) {
-  const { m, index, now, p, onContextMenu } = props;
+  const { m, index, now, p, onContextMenu, noteText } = props;
   const senderKey = m.from.addr?.trim().toLowerCase() ?? "";
   const contactId = senderKey ? p.contactLookup?.get(senderKey)?.id ?? null : null;
   const [photoUrl, setPhotoUrl] = useState<string | null>(() =>
@@ -1216,6 +1224,11 @@ function Row(props: {
         {m.files?.length ? (
           <span className="ind ind-attach" title="Has attachment">
             <Icon name="paperclip" size={12} />
+          </span>
+        ) : null}
+        {noteText ? (
+          <span className="ind ind-note" title={`Note: ${noteText}`}>
+            <Icon name="drafts" size={11} />
           </span>
         ) : null}
       </div>

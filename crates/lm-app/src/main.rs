@@ -6968,6 +6968,18 @@ async fn preview_sender_cleanup(
 }
 
 #[tauri::command]
+async fn get_mail_insights(
+    state: tauri::State<'_, StoreHandles>,
+) -> Result<body::MailInsightsDto, String> {
+    let token = tokio_util::sync::CancellationToken::new();
+    state
+        .reader
+        .read(&token, |conn| Ok(body::get_mail_insights(conn)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn get_message_eml_attachment(
     state: tauri::State<'_, StoreHandles>,
     message_id: i64,
@@ -8730,6 +8742,7 @@ fn main() {
             export_messages_print_html,
             build_printable_messages_html,
             preview_sender_cleanup,
+            get_mail_insights,
             send_read_receipt,
             export_calendar_ics,
             run_rules_on_mailbox,

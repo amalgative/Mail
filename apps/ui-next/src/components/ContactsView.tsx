@@ -254,6 +254,14 @@ export function ContactsView({
     () => findDuplicateContactGroups(contacts).map((g) => [...g.contacts]),
     [contacts],
   );
+  const duplicateContactIds = useMemo(() => {
+    const s = new Set<number>();
+    for (const cl of duplicateClusters) {
+      for (const c of cl) s.add(Number(c.id));
+    }
+    return s;
+  }, [duplicateClusters]);
+  const contactListRef = useRef<HTMLDivElement | null>(null);
 
   const updateGroups = useCallback((next: ContactGroup[]) => {
     setGroups(next);
@@ -368,6 +376,69 @@ export function ContactsView({
       return hay.includes(q);
     });
   }, [contacts, query, activeScope, groups]);
+
+  const jumpToLetter = useCallback(
+    (letter: string) => {
+      const idx = filtered.findIndex((c) => {
+        const ch = (c.displayName || "").trim()[0]?.toUpperCase() ?? "#";
+        return letter === "#" ? !/[A-Z]/.test(ch) : ch === letter;
+      });
+      if (idx >= 0) {
+        const target = filtered[idx]!;
+        setSelectedId(Number(target.id));
+        const btn = contactListRef.current?.querySelector<HTMLElement>(
+          `[data-contact-id="${String(target.id)}"]`,
+        );
+        btn?.scrollIntoView({ block: "nearest" });
+      }
+    },
+    [filtered],
+  );
+  const exportCsvFiltered = useCallback(() => {
+    const esc = (v: string) => `"${v.replace(/"/g, '""')}"`;
+    const rows = [
+      ["Display Name", "Emails", "Phones", "Organization", "Title", "Birthday", "VIP"].join(","),
+      ...filtered.map((c) =>
+        [
+          esc(c.displayName),
+          esc(c.emails.join("; ")),
+          esc(c.phones.join("; ")),
+          esc(c.organization ?? ""),
+          esc(c.title ?? ""),
+          esc(c.birthday ?? ""),
+          c.isVip ? "Yes" : "No",
+        ].join(","),
+      ),
+    ];
+    const blob = new Blob([rows.join("\r\n")], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "amalgative-mail-contacts.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+    setStatusInfo(`Exported ${String(filtered.length)} contact(s) to CSV.`);
+  }, [filtered]);
+  const exportFilteredVcard = useCallback(() => {
+    const lines: string[] = [];
+    for (const c of filtered) {
+      lines.push("BEGIN:VCARD", "VERSION:3.0", `FN:${c.displayName}`);
+      for (const em of c.emails) lines.push(`EMAIL:${em}`);
+      for (const ph of c.phones) lines.push(`TEL:${ph}`);
+      if (c.organization) lines.push(`ORG:${c.organization}`);
+      if (c.title) lines.push(`TITLE:${c.title}`);
+      if (c.birthday) lines.push(`BDAY:${c.birthday}`);
+      lines.push("END:VCARD");
+    }
+    const blob = new Blob([lines.join("\r\n") + "\r\n"], { type: "text/vcard;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `contacts-${activeScopeLabel.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "export"}.vcf`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setStatusInfo(`Exported ${String(filtered.length)} contact(s) to vCard.`);
+  }, [filtered, activeScopeLabel]);
 
   const selected = useMemo(
     () => contacts.find((c) => Number(c.id) === selectedId) ?? null,
@@ -790,6 +861,26 @@ export function ContactsView({
             >
               Export vCard
             </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={filtered.length === 0}
+              title="Export current view/group as CSV"
+              onClick={exportCsvFiltered}
+            >
+              Export CSV
+            </button>
+            {activeScope.kind !== "all" && (
+              <button
+                type="button"
+                className="btn"
+                disabled={filtered.length === 0}
+                title="Export current filtered group as .vcf"
+                onClick={exportFilteredVcard}
+              >
+                Export Group .vcf
+              </button>
+            )}
           </div>
           {statusInfo && (
             <div className="contacts-rail-note" role="status">
@@ -829,7 +920,9 @@ export function ContactsView({
             </button>
           </div>
         )}
+        <div className="contacts-list-shell">
         <div
+          ref={contactListRef}
           className="contacts-list"
           role="listbox"
           tabIndex={0}
@@ -873,6 +966,7 @@ export function ContactsView({
               return (
                 <button
                   key={id}
+                  data-contact-id={String(id)}
                   ref={(el) => {
                     rowRefs.current[id] = el;
                   }}
@@ -904,6 +998,11 @@ export function ContactsView({
                     <span className="contacts-row-name">
                       {c.displayName}
                       {c.isVip ? " ★" : ""}
+                      {duplicateContactIds.has(id) && (
+                        <span className="contacts-dup-chip" title="Possible duplicate contact">
+                          dup
+                        </span>
+                      )}
                     </span>
                     <span className="contacts-row-sub">
                       {c.emails[0] ?? c.organization ?? c.phones[0] ?? "No email"}
@@ -913,6 +1012,21 @@ export function ContactsView({
               );
             })
           )}
+        </div>
+        {filtered.length > 8 && (
+          <nav className="contacts-az-rail" aria-label="Jump to letter">
+            {[..."ABCDEFGHIJKLMNOPQRSTUVWXYZ#"].map((ch) => (
+              <button
+                key={ch}
+                type="button"
+                className="contacts-az-btn"
+                onClick={() => jumpToLetter(ch)}
+              >
+                {ch}
+              </button>
+            ))}
+          </nav>
+        )}
         </div>
       </aside>
 

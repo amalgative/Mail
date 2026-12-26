@@ -18,21 +18,26 @@ import {
   parseNaturalEventText,
   pickLocalPath,
   saveCalendarEvent,
+  saveDavSource,
   saveTask,
   sendEventInvites,
   setCalendarVisible,
   suggestRecipients,
   syncAllDavSources,
+  syncDavSourceNow,
   toggleTaskComplete,
   updateCalendar,
   type TaskDto,
 } from "../lib/store";
 import {
   COMMON_TIMEZONES,
+  getCalendarEventTemplatesPref,
   getSecondaryTzPref,
   getShowCalendarTasksPref,
+  setCalendarEventTemplatesPref,
   setSecondaryTzPref,
   setShowCalendarTasksPref,
+  type CalendarEventTemplate,
 } from "../lib/prefs";
 import type { RecipientSuggestion } from "../ipc/RecipientSuggestion";
 import { Icon } from "./Icon";
@@ -365,6 +370,15 @@ export function CalendarView({
   const [calTasks, setCalTasks] = useState<readonly TaskDto[]>([]);
   const [showCalTasks, setShowCalTasks] = useState<boolean>(() => getShowCalendarTasksPref());
   const [addingCal, setAddingCal] = useState(false);
+  const [subscribingCal, setSubscribingCal] = useState(false);
+  const [subCalUrl, setSubCalUrl] = useState("");
+  const [subCalName, setSubCalName] = useState("");
+  const [subCalBusy, setSubCalBusy] = useState(false);
+  const [copyCalId, setCopyCalId] = useState("");
+  const [calTemplates, setCalTemplates] = useState<CalendarEventTemplate[]>(() =>
+    getCalendarEventTemplatesPref(),
+  );
+  const [manageTplsOpen, setManageTplsOpen] = useState(false);
   const [newCalName, setNewCalName] = useState("");
   const [newCalColour, setNewCalColour] = useState<string>(CAL_COLOURS[0]);
   const [editingCalId, setEditingCalId] = useState<number | null>(null);
@@ -1241,6 +1255,17 @@ export function CalendarView({
               <button
                 type="button"
                 className="cal-import-btn"
+                title="Subscribe to a webcal:// or .ics calendar feed URL"
+                onClick={() => {
+                  setAddingCal(false);
+                  setSubscribingCal((v) => !v);
+                }}
+              >
+                Subscribe
+              </button>
+              <button
+                type="button"
+                className="cal-import-btn"
                 title="Import .ics calendar file"
                 onClick={() => void onClickImportIcs()}
               >
@@ -1258,6 +1283,67 @@ export function CalendarView({
             </div>
           </div>
           {calNotice && <div className="cal-notice">{calNotice}</div>}
+          {subscribingCal && (
+            <form
+              className="cal-new-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const url = subCalUrl.trim();
+                if (!url) return;
+                if (!/^(https?|webcal):\/\//i.test(url)) {
+                  setStatusError("Enter a valid https://, http://, or webcal:// URL.");
+                  return;
+                }
+                setSubCalBusy(true);
+                setStatusError(null);
+                setCalNotice("Subscribing & syncing feed…");
+                void saveDavSource({
+                  id: null,
+                  kind: "caldav",
+                  name: subCalName.trim() || "Subscribed Calendar",
+                  url,
+                  username: "",
+                  password: null,
+                  intervalSecs: 3600,
+                  enabled: true,
+                })
+                  .then(async (src) => {
+                    await syncDavSourceNow(Number(src.id));
+                    setSubCalUrl("");
+                    setSubCalName("");
+                    setSubscribingCal(false);
+                    setCalNotice("Subscribed to calendar feed.");
+                    await reload();
+                  })
+                  .catch((err) => setStatusError(String(err)))
+                  .finally(() => setSubCalBusy(false));
+              }}
+            >
+              <input
+                type="url"
+                placeholder="webcal:// or https://…/cal.ics"
+                aria-label="Subscription calendar URL"
+                autoFocus
+                value={subCalUrl}
+                onChange={(e) => setSubCalUrl(e.currentTarget.value)}
+              />
+              <input
+                type="text"
+                placeholder="Name (optional)"
+                aria-label="Subscription calendar name"
+                value={subCalName}
+                onChange={(e) => setSubCalName(e.currentTarget.value)}
+              />
+              <div className="cal-new-actions">
+                <button type="button" className="btn" onClick={() => setSubscribingCal(false)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn primary" disabled={subCalBusy || !subCalUrl.trim()}>
+                  {subCalBusy ? "Adding…" : "Subscribe"}
+                </button>
+              </div>
+            </form>
+          )}
           {addingCal && (
             <div className="cal-new-form">
               <input
@@ -2610,6 +2696,108 @@ export function CalendarView({
                 onChange={(e) => setEventDraft({ ...eventDraft, summary: e.target.value })}
               />
             </label>
+            {!eventDraft.readOnly && (
+              <div className="cal-tpl-row">
+                <select
+                  className="tasks-select"
+                  aria-label="Apply event template"
+                  defaultValue=""
+                  onChange={(e) => {
+                    const tpl = calTemplates.find((t) => t.id === e.currentTarget.value);
+                    e.currentTarget.value = "";
+                    if (!tpl) return;
+                    const sDt = new Date(eventDraft.startLocal);
+                    const startMs = Number.isFinite(sDt.getTime()) ? sDt.getTime() : Date.now();
+                    const endSec = Math.floor((startMs + tpl.durationMins * 60 * 1000) / 1000);
+                    setEventDraft({
+                      ...eventDraft,
+                      summary: eventDraft.summary || tpl.name.replace(/\s*\(\d+m\)$/, ""),
+                      location: tpl.location || eventDraft.location,
+                      endLocal: toLocalInputValue(endSec),
+                      alarmOffsetSecs: tpl.alarmOffsetSecs,
+                    });
+                  }}
+                >
+                  <option value="">Apply template…</option>
+                  {calTemplates.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name}
+                    </option>
+                  ))}
+                </select>
+                {eventDraft.summary.trim() && (
+                  <button
+                    type="button"
+                    className="btn"
+                    title="Save current duration, location, and reminder as a reusable template"
+                    onClick={() => {
+                      const sSec = Math.floor(new Date(eventDraft.startLocal).getTime() / 1000);
+                      const eSec = Math.floor(new Date(eventDraft.endLocal).getTime() / 1000);
+                      const dur = Math.max(15, Math.round(((eSec - sSec) || 1800) / 60));
+                      const next: CalendarEventTemplate[] = [
+                        ...calTemplates,
+                        {
+                          id: `tpl-${Date.now()}`,
+                          name: `${eventDraft.summary.trim()} (${dur}m)`,
+                          durationMins: dur,
+                          location: eventDraft.location,
+                          alarmOffsetSecs: eventDraft.alarmOffsetSecs,
+                        },
+                      ];
+                      setCalTemplates(next);
+                      setCalendarEventTemplatesPref(next);
+                      setCalNotice(`Saved template "${eventDraft.summary.trim()}".`);
+                    }}
+                  >
+                    Save Template
+                  </button>
+                )}
+                {calTemplates.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn"
+                    aria-expanded={manageTplsOpen}
+                    onClick={() => setManageTplsOpen((v) => !v)}
+                  >
+                    Manage
+                  </button>
+                )}
+              </div>
+            )}
+            {!eventDraft.readOnly && manageTplsOpen && calTemplates.length > 0 && (
+              <div className="cal-tpl-manage" aria-label="Manage event templates">
+                {calTemplates.map((t) => (
+                  <div key={t.id} className="cal-tpl-manage-row">
+                    <input
+                      type="text"
+                      className="tasks-input-sm"
+                      style={{ flex: "1 1 auto", minWidth: 0 }}
+                      value={t.name}
+                      aria-label="Template name"
+                      onChange={(e) => {
+                        const next = calTemplates.map((x) =>
+                          x.id === t.id ? { ...x, name: e.currentTarget.value } : x,
+                        );
+                        setCalTemplates(next);
+                        setCalendarEventTemplatesPref(next);
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="btn danger"
+                      aria-label={`Delete template ${t.name}`}
+                      onClick={() => {
+                        const next = calTemplates.filter((x) => x.id !== t.id);
+                        setCalTemplates(next);
+                        setCalendarEventTemplatesPref(next);
+                      }}
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
             <label className="cal-f">
               <span>Start</span>
               <input
@@ -2952,6 +3140,58 @@ export function CalendarView({
                     Delete
                   </button>
                 )
+              )}
+              <button
+                type="button"
+                className="btn"
+                title="Create a copy of this event"
+                onClick={() => {
+                  const targetCal =
+                    Number(copyCalId) > 0 ? Number(copyCalId) : eventDraft.calendarId;
+                  const sSec = Math.floor(new Date(eventDraft.startLocal).getTime() / 1000);
+                  const eSec = Math.floor(new Date(eventDraft.endLocal).getTime() / 1000);
+                  if (!Number.isFinite(sSec) || !Number.isFinite(eSec)) return;
+                  void saveCalendarEvent({
+                    id: null,
+                    calendarId: targetCal,
+                    summary: eventDraft.summary.trim() || "Untitled event",
+                    description: eventDraft.description || null,
+                    location: eventDraft.location || null,
+                    startUtc: sSec,
+                    endUtc: eSec,
+                    tzid: eventDraft.tzid || "UTC",
+                    isAllDay: eventDraft.isAllDay,
+                    rrule: eventDraft.rrule || null,
+                    alarmOffsetSecs: eventDraft.alarmOffsetSecs,
+                  })
+                    .then(async () => {
+                      setCalNotice(
+                        targetCal !== eventDraft.calendarId
+                          ? "Copied event to selected calendar."
+                          : "Duplicated event.",
+                      );
+                      await reload();
+                    })
+                    .catch((e) => setStatusError(String(e)));
+                }}
+              >
+                Duplicate
+              </button>
+              {calendars.filter((c) => !c.readOnly).length > 1 && (
+                <select
+                  className="tasks-select"
+                  aria-label="Copy to calendar"
+                  value={copyCalId || String(eventDraft.calendarId)}
+                  onChange={(e) => setCopyCalId(e.currentTarget.value)}
+                >
+                  {calendars
+                    .filter((c) => !c.readOnly)
+                    .map((c) => (
+                      <option key={String(c.id)} value={String(c.id)}>
+                        {c.name}
+                      </option>
+                    ))}
+                </select>
               )}
               <button
                 type="button"

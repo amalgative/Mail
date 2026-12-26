@@ -1,6 +1,8 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { SubscriptionSenderDto } from "../lib/store";
 import { Icon } from "./Icon";
+
+type SubSort = "recent" | "count" | "unread";
 
 export function SubscriptionsView({
   items,
@@ -14,8 +16,41 @@ export function SubscriptionsView({
   readonly onAutoArchive: (senderAddr: string, senderName: string) => Promise<void>;
 }) {
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [sortBy, setSortBy] = useState<SubSort>("recent");
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
+
+  const keyOf = (item: SubscriptionSenderDto) => item.listId || item.senderAddr;
+
+  const sortedItems = useMemo(() => {
+    const copy = [...items];
+    if (sortBy === "count") {
+      copy.sort((a, b) => b.messageCount - a.messageCount || Number(b.latestDate) - Number(a.latestDate));
+    } else if (sortBy === "unread") {
+      copy.sort((a, b) => b.unreadCount - a.unreadCount || b.messageCount - a.messageCount);
+    } else {
+      copy.sort((a, b) => Number(b.latestDate) - Number(a.latestDate));
+    }
+    return copy;
+  }, [items, sortBy]);
+
+  const toggleOne = (key: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const toggleAll = () => {
+    if (selected.size === sortedItems.length) {
+      setSelected(new Set());
+    } else {
+      setSelected(new Set(sortedItems.map(keyOf)));
+    }
+  };
 
   const run = async (key: string, fn: () => Promise<void>, okMsg: string) => {
     setBusyKey(key);
@@ -31,6 +66,9 @@ export function SubscriptionsView({
     }
   };
 
+  const selectedItems = sortedItems.filter((it) => selected.has(keyOf(it)));
+  const selectedOneClick = selectedItems.filter((it) => it.oneClick && it.unsubscribeUrl);
+
   return (
     <div className="outbox-pane" role="region" aria-label="Subscriptions and newsletters">
       <div className="outbox-head">
@@ -40,7 +78,80 @@ export function SubscriptionsView({
             Recurring newsletters and mailing lists detected from List-Unsubscribe and List-Id headers.
           </p>
         </div>
+        {items.length > 0 && (
+          <div className="subs-controls">
+            <select
+              className="tasks-select"
+              aria-label="Sort subscriptions"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.currentTarget.value as SubSort)}
+            >
+              <option value="recent">Most recent</option>
+              <option value="count">Most emails</option>
+              <option value="unread">Most unread</option>
+            </select>
+          </div>
+        )}
       </div>
+
+      {items.length > 0 && (
+        <div className="subs-bulk-bar">
+          <label className="subs-select-all">
+            <input
+              type="checkbox"
+              checked={sortedItems.length > 0 && selected.size === sortedItems.length}
+              onChange={toggleAll}
+            />
+            <span>
+              {selected.size > 0 ? `${selected.size} selected` : `Select all (${sortedItems.length})`}
+            </span>
+          </label>
+          {selected.size > 0 && (
+            <div className="subs-bulk-actions">
+              {selectedOneClick.length > 0 && (
+                <button
+                  type="button"
+                  className="btn primary"
+                  disabled={busyKey !== null}
+                  onClick={() =>
+                    void run(
+                      "bulk-unsub",
+                      async () => {
+                        for (const it of selectedOneClick) {
+                          await onUnsubscribe(it);
+                        }
+                        setSelected(new Set());
+                      },
+                      `Sent one-click unsubscribe to ${selectedOneClick.length} sender(s).`,
+                    )
+                  }
+                >
+                  Unsubscribe Selected ({selectedOneClick.length})
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn"
+                disabled={busyKey !== null}
+                onClick={() =>
+                  void run(
+                    "bulk-archive",
+                    async () => {
+                      for (const it of selectedItems) {
+                        await onArchiveAll(it.senderAddr);
+                      }
+                      setSelected(new Set());
+                    },
+                    `Archived inbox messages from ${selectedItems.length} sender(s).`,
+                  )
+                }
+              >
+                Archive All from Selected
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {note && <p className="prefs-note" role="status">{note}</p>}
       {error && <p className="onboarding-error" role="alert">{error}</p>}
@@ -53,8 +164,9 @@ export function SubscriptionsView({
         </div>
       ) : (
         <div className="outbox-list">
-          {items.map((item) => {
-            const key = item.listId || item.senderAddr;
+          {sortedItems.map((item) => {
+            const key = keyOf(item);
+            const isSel = selected.has(key);
             const last = new Date(Number(item.latestDate) * 1000).toLocaleDateString([], {
               month: "short",
               day: "numeric",
@@ -62,7 +174,14 @@ export function SubscriptionsView({
             });
             const hasUnsub = Boolean(item.unsubscribeUrl || item.unsubscribeMailto);
             return (
-              <div key={key} className="outbox-row">
+              <div key={key} className={`outbox-row${isSel ? " is-selected" : ""}`}>
+                <input
+                  type="checkbox"
+                  className="subs-row-chk"
+                  checked={isSel}
+                  aria-label={`Select ${item.senderName || item.senderAddr}`}
+                  onChange={() => toggleOne(key)}
+                />
                 <div className="outbox-row-main">
                   <div className="outbox-row-title">{item.senderName || item.senderAddr}</div>
                   <div className="outbox-row-to">
