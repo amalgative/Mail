@@ -2816,6 +2816,43 @@ export function CalendarView({
                 type="button"
                 className="btn"
                 style={{ marginInlineStart: "auto" }}
+                onClick={() => {
+                  const rangeStart = startOfDay(anchor);
+                  const rangeEnd = addDays(rangeStart, agendaDays);
+                  const rs = Math.floor(rangeStart.getTime() / 1000);
+                  const re = Math.floor(rangeEnd.getTime() / 1000);
+                  const evs = [...visibleOccurrences]
+                    .filter((o) => {
+                      const [s, e] = effectiveRangeSec(o);
+                      return e > rs && s < re;
+                    })
+                    .sort((a, b) => Number(a.startUtc) - Number(b.startUtc));
+                  const lines = [
+                    `# Agenda — Next ${agendaDays} Days`,
+                    "",
+                    ...(evs.length === 0
+                      ? ["_No events scheduled._"]
+                      : evs.map((o) => {
+                          const d = new Date(Number(o.startUtc) * 1000);
+                          const dateStr = d.toLocaleDateString([], {
+                            weekday: "short",
+                            month: "short",
+                            day: "numeric",
+                          });
+                          const timeStr = o.isAllDay ? "All day" : formatTimeShort(Number(o.startUtc));
+                          return `- **${dateStr} · ${timeStr}** — ${o.summary}${o.location ? ` (${o.location})` : ""}`;
+                        })),
+                  ];
+                  void navigator.clipboard
+                    ?.writeText(lines.join("\n"))
+                    .then(() => setCalNotice(`Copied ${evs.length} agenda event(s) as Markdown.`));
+                }}
+              >
+                Copy Agenda (.md)
+              </button>
+              <button
+                type="button"
+                className="btn"
                 onClick={() => setAnchor(startOfDay(new Date()))}
               >
                 Today

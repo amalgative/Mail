@@ -301,6 +301,28 @@ export function AmalgativeSettingsTab({ onSettingsRestored, onConnectionChanged 
           <button type="button" className="btn" disabled={busy || !cfg?.hasToken} onClick={() => void testConn()}>
             Test Connection
           </button>
+          <button
+            type="button"
+            className="btn"
+            title="Copy non-secret integration status summary for troubleshooting"
+            onClick={() => {
+              const lines = [
+                "Amalgative Integration Diagnostics (secrets omitted)",
+                `Connected: ${cfg?.connected ? "Yes" : "No"}`,
+                `Server URL: ${serverUrl.trim() || "(unset)"}`,
+                `Cloud URL: ${cloudUrl.trim() || "(unset)"}`,
+                `Has Token: ${cfg?.hasToken ? "Yes" : "No"}`,
+                `CalDAV: ${caldavEnabled ? "on" : "off"} | CardDAV: ${carddavEnabled ? "on" : "off"}`,
+                `Remote MCP: ${mcpEnabled ? "on" : "off"} | Mentions SSE: ${mentionsSseEnabled ? "on" : "off"}`,
+                `E2EE Sync: ${e2eeSyncEnabled ? "on" : "off"} | Auto Sync: ${autoE2eeSync ? "on" : "off"}`,
+              ];
+              void navigator.clipboard
+                ?.writeText(lines.join("\n"))
+                .then(() => setStatus("Copied non-secret diagnostics summary."));
+            }}
+          >
+            Copy Diagnostics
+          </button>
           {cfg?.connected && (
             <button type="button" className="btn danger" disabled={busy} onClick={() => void disconnectNow()}>
               Disconnect

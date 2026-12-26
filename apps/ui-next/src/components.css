@@ -9907,3 +9907,135 @@ button.acct-backoff-btn:hover {
   border-bottom: 1px solid var(--separator);
   background: var(--bg-chrome);
 }
+
+/* v0.2.47: auto-replies quick templates & live preview */
+.ar-preset-card {
+  padding: 10px 14px;
+}
+.ar-preset-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ar-preview-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-selection);
+  border: 1px solid var(--separator);
+  background: var(--bg-content);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.ar-preview-subj {
+  color: var(--text-primary);
+  margin-bottom: 4px;
+}
+.ar-preview-body {
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+}
+
+/* v0.2.47: assistant starter prompts & card footer */
+.asst-prompt-chips {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin: 4px 0;
+}
+.asst-card-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+/* v0.2.47: connection doctor filter row */
+.doctor-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0 8px;
+}
+
+/* v0.2.47: message list filtered count pill */
+.ml-view-count {
+  font-size: 11px;
+  color: var(--text-secondary);
+  padding: 2px 6px;
+  white-space: nowrap;
+}
+
+/* v0.2.47: settings live appearance preview */
+.settings-appearance-preview {
+  margin-bottom: 12px;
+  border-radius: var(--radius-selection);
+  border: 1px solid var(--separator);
+  background: var(--bg-list);
+  overflow: hidden;
+}
+.sap-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+}
+.sap-row.is-compact {
+  padding: 6px 12px;
+}
+.sap-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+.sap-av {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.sap-body {
+  min-width: 0;
+  flex: 1;
+}
+.sap-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+.sap-time {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.sap-subj {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.sap-prev {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* v0.2.47: insights filter & rank bar */
+.insights-filter-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}

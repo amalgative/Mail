@@ -81,6 +81,17 @@ export function AssistantPanel({
   const [auditFilter, setAuditFilter] = useState("");
   const [expandedAuditId, setExpandedAuditId] = useState<number | null>(null);
   const [exportedAudit, setExportedAudit] = useState<string | null>(null);
+  const [exportedAuditFmt, setExportedAuditFmt] = useState<"jsonl" | "csv">("jsonl");
+
+  const downloadTextFile = (filename: string, mime: string, content: string) => {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const [mcpTools, setMcpTools] = useState<readonly AmalgativeMcpToolDto[]>([]);
   const [selectedMcpTool, setSelectedMcpTool] = useState("");
@@ -355,6 +366,26 @@ export function AssistantPanel({
                     <strong>Asked of you:</strong> {summary.askedOfYou.join(" · ")}
                   </div>
                 )}
+                <div className="asst-card-foot">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      const lines = [
+                        summary.gist,
+                        ...summary.bullets.map((b) => `- ${b.text}`),
+                        ...(summary.openQuestions.length > 0
+                          ? ["", `Open questions: ${summary.openQuestions.join("; ")}`]
+                          : []),
+                      ];
+                      void navigator.clipboard
+                        ?.writeText(lines.join("\n"))
+                        .then(() => setNotice("Copied summary to clipboard."));
+                    }}
+                  >
+                    Copy Summary
+                  </button>
+                </div>
               </div>
             )}
           </>
@@ -369,6 +400,23 @@ export function AssistantPanel({
               value={intent}
               onChange={(e) => setIntent(e.target.value)}
             />
+            <div className="asst-prompt-chips" role="group" aria-label="Starter prompts">
+              {[
+                "Acknowledge & follow up next week",
+                "Politely decline",
+                "Ask for timeline & next steps",
+                "Confirm & thank sender",
+              ].map((chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  className="qf-pill"
+                  onClick={() => setIntent(chip)}
+                >
+                  {chip}
+                </button>
+              ))}
+            </div>
             <button
               type="button"
               className="btn primary"
@@ -383,6 +431,19 @@ export function AssistantPanel({
                   <strong>Subject:</strong> {draft.subject}
                 </div>
                 <pre className="asst-pre">{draft.body}</pre>
+                <div className="asst-card-foot">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      void navigator.clipboard
+                        ?.writeText(`Subject: ${draft.subject}\n\n${draft.body}`)
+                        .then(() => setNotice("Copied draft to clipboard."));
+                    }}
+                  >
+                    Copy Draft
+                  </button>
+                </div>
               </div>
             )}
           </>
@@ -424,6 +485,22 @@ export function AssistantPanel({
                 {extract.commitments.length > 0 && (
                   <div className="asst-sub">
                     <strong>Commitments:</strong> {extract.commitments.join(" · ")}
+                  </div>
+                )}
+                {extract.actionItems.length > 0 && (
+                  <div className="asst-card-foot">
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        const text = extract.actionItems.map((it) => `- [ ] ${it.text}`).join("\n");
+                        void navigator.clipboard
+                          ?.writeText(text)
+                          .then(() => setNotice("Copied action items to clipboard."));
+                      }}
+                    >
+                      Copy Action Items
+                    </button>
                   </div>
                 )}
               </div>
@@ -797,20 +874,57 @@ export function AssistantPanel({
               <button
                 type="button"
                 className="btn"
-                onClick={() => void exportAuditLog("jsonl").then((txt) => setExportedAudit(txt))}
+                onClick={() =>
+                  void exportAuditLog("jsonl").then((txt) => {
+                    setExportedAuditFmt("jsonl");
+                    setExportedAudit(txt);
+                  })
+                }
               >
                 Export JSONL
               </button>
               <button
                 type="button"
                 className="btn"
-                onClick={() => void exportAuditLog("csv").then((txt) => setExportedAudit(txt))}
+                onClick={() =>
+                  void exportAuditLog("csv").then((txt) => {
+                    setExportedAuditFmt("csv");
+                    setExportedAudit(txt);
+                  })
+                }
               >
                 Export CSV
               </button>
             </div>
             {exportedAudit !== null && (
-              <pre className="approval-pre">{exportedAudit || "(empty audit log)"}</pre>
+              <>
+                <div className="asst-card-foot" style={{ marginBottom: 6 }}>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      void navigator.clipboard
+                        ?.writeText(exportedAudit)
+                        .then(() => setNotice("Copied audit log to clipboard."));
+                    }}
+                  >
+                    Copy Log
+                  </button>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={() => {
+                      const ext = exportedAuditFmt;
+                      const mime = ext === "csv" ? "text/csv;charset=utf-8" : "application/x-ndjson;charset=utf-8";
+                      downloadTextFile(`amalgative-mail-audit.${ext}`, mime, exportedAudit);
+                      setNotice(`Downloaded amalgative-mail-audit.${ext}.`);
+                    }}
+                  >
+                    Download .{exportedAuditFmt}
+                  </button>
+                </div>
+                <pre className="approval-pre">{exportedAudit || "(empty audit log)"}</pre>
+              </>
             )}
             <div className="asst-list">
               {auditRows.map((row) => (

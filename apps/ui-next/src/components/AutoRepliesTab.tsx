@@ -28,6 +28,33 @@ import {
 
 type Mode = "exchange" | "gmail" | "jmap" | "sieve" | "server" | "client";
 
+const AUTO_REPLY_PRESETS: readonly { readonly id: string; readonly label: string; readonly subject: string; readonly body: string }[] = [
+  {
+    id: "vacation",
+    label: "Vacation / OOO",
+    subject: "Out of Office",
+    body: "Thanks for your email. I am currently out of the office with limited access to email and will reply when I return. For urgent matters, please contact our team.",
+  },
+  {
+    id: "travel",
+    label: "Travel / Conference",
+    subject: "Traveling — Delayed Reply",
+    body: "Thanks for reaching out. I am traveling for a conference this week and may be slow to respond. I will follow up as soon as I am back online.",
+  },
+  {
+    id: "limited",
+    label: "Limited Access",
+    subject: "Limited Email Access",
+    body: "Thank you for your message. I am checking email periodically and will get back to you within 2 business days.",
+  },
+  {
+    id: "afterhours",
+    label: "After Hours",
+    subject: "Received — Out of Working Hours",
+    body: "Thanks for writing. Your message was received outside normal business hours and I will respond on the next business day.",
+  },
+];
+
 function epochToLocalInput(sec: number | null): string {
   if (!sec || !Number.isFinite(sec)) return "";
   const d = new Date(sec * 1000);
@@ -75,6 +102,7 @@ export function AutoRepliesTab({
 
   const [caps, setCaps] = useState<AutoReplyCapabilitiesDto | null>(null);
   const [mode, setMode] = useState<Mode>("client");
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
 
@@ -266,6 +294,86 @@ export function AutoRepliesTab({
           ))}
         </div>
       </div>
+
+      {(() => {
+        const applyPreset = (subject: string, body: string) => {
+          if (mode === "exchange") {
+            setExCfg((prev) => ({ ...prev, internalReplyMessage: body, externalReplyMessage: body }));
+          } else if (mode === "gmail") {
+            setGmCfg((prev) => ({ ...prev, responseSubject: subject, responseBodyPlainText: body }));
+          } else if (mode === "jmap") {
+            setJmapCfg((prev) => ({ ...prev, subject, textBody: body }));
+          } else if (mode === "sieve") {
+            setSieveCfg((prev) => ({ ...prev, subject, body }));
+          } else if (mode === "server") {
+            setSrvSubject(subject);
+            setSrvBody(body);
+          } else {
+            setCliCfg((prev) => ({ ...prev, subject, body }));
+          }
+          setStatus("Applied preset template — remember to save.");
+        };
+        const previewSubject =
+          mode === "exchange"
+            ? "Re: <Original Subject>"
+            : mode === "gmail"
+              ? gmCfg.responseSubject
+              : mode === "jmap"
+                ? jmapCfg.subject
+                : mode === "sieve"
+                  ? sieveCfg.subject
+                  : mode === "server"
+                    ? srvSubject
+                    : cliCfg.subject;
+        const previewBody =
+          mode === "exchange"
+            ? exCfg.externalReplyMessage || exCfg.internalReplyMessage
+            : mode === "gmail"
+              ? gmCfg.responseBodyPlainText
+              : mode === "jmap"
+                ? jmapCfg.textBody
+                : mode === "sieve"
+                  ? sieveCfg.body
+                  : mode === "server"
+                    ? srvBody
+                    : cliCfg.body;
+        return (
+          <div className="prefs-card ar-preset-card">
+            <div className="ar-preset-row">
+              <span className="prefs-label" style={{ width: "auto", marginRight: 4 }}>Quick Templates:</span>
+              {AUTO_REPLY_PRESETS.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  className="qf-pill"
+                  onClick={() => applyPreset(p.subject, p.body)}
+                >
+                  {p.label}
+                </button>
+              ))}
+              <button
+                type="button"
+                className={`btn${previewOpen ? " primary" : ""}`}
+                style={{ marginLeft: "auto" }}
+                aria-expanded={previewOpen}
+                onClick={() => setPreviewOpen((v) => !v)}
+              >
+                {previewOpen ? "Hide Preview" : "Preview Reply"}
+              </button>
+            </div>
+            {previewOpen && (
+              <div className="ar-preview-box" role="region" aria-label="Auto-reply preview">
+                <div className="ar-preview-subj">
+                  <strong>Subject:</strong> {previewSubject?.trim() || "Re: <Original Subject>"}
+                </div>
+                <div className="ar-preview-body">
+                  {previewBody?.trim() || "No message body entered yet — pick a quick template above or write your reply below."}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {mode === "exchange" && (
         <div className="prefs-card">

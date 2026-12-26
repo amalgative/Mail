@@ -739,8 +739,23 @@ export function Settings({
       setMarkReadDelay(getMarkReadDelayMs());
       setMinimizeOnClose(getMinimizeOnClosePref());
       onSettingsRestored?.();
+      const restoredGroups = parsed.prefs ? Object.keys(parsed.prefs).length : 0;
+      const details: string[] = [];
+      if (Array.isArray(parsed.prefs?.templates) && parsed.prefs.templates.length > 0) {
+        details.push(`${parsed.prefs.templates.length} template(s)`);
+      }
+      if (Array.isArray(parsed.prefs?.tags) && parsed.prefs.tags.length > 0) {
+        details.push(`${parsed.prefs.tags.length} tag(s)`);
+      }
+      if (Array.isArray(parsed.prefs?.savedSearches) && parsed.prefs.savedSearches.length > 0) {
+        details.push(`${parsed.prefs.savedSearches.length} saved search(es)`);
+      }
+      if (Array.isArray(parsed.prefs?.pinnedMessages) && parsed.prefs.pinnedMessages.length > 0) {
+        details.push(`${parsed.prefs.pinnedMessages.length} pinned msg(s)`);
+      }
+      const detailStr = details.length > 0 ? ` (${details.join(", ")})` : "";
       setBackupStatus(
-        `Restored preferences, ${String(addedRules)} new rule(s), and ${String(addedSmart)} new smart mailbox(es).`,
+        `Restored ${String(restoredGroups)} preference group(s)${detailStr}, ${String(addedRules)} new rule(s), and ${String(addedSmart)} new smart mailbox(es).`,
       );
     } catch (e) {
       setBackupStatus(`Failed to import settings: ${String(e)}`);
@@ -867,6 +882,28 @@ export function Settings({
                       Reset Appearance
                     </button>
                   )}
+                </div>
+                <div className="settings-appearance-preview" aria-label="Live appearance preview">
+                  <div className={`sap-row${density === "compact" ? " is-compact" : ""}`}>
+                    <span className="sap-dot" style={{ background: accent }} aria-hidden="true" />
+                    {showAvatars && (
+                      <span className="sap-av" style={{ background: accent }} aria-hidden="true">
+                        AL
+                      </span>
+                    )}
+                    <div className="sap-body">
+                      <div className="sap-top">
+                        <strong>Alex Rivera</strong>
+                        <span className="sap-time">10:42 AM</span>
+                      </div>
+                      <div className="sap-subj">Live Appearance Preview</div>
+                      {density !== "compact" && (
+                        <div className="sap-prev">
+                          Accent, theme, density, and avatar choices update right here instantly.
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 </div>
                 <div className="prefs-form">
               <label className="prefs-label" htmlFor="pref-theme">

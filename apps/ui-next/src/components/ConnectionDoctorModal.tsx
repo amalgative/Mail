@@ -10,6 +10,7 @@ export function ConnectionDoctorModal({ onClose }: { readonly onClose: () => voi
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const [checkedAt, setCheckedAt] = useState<Date | null>(null);
+  const [issuesOnly, setIssuesOnly] = useState(false);
 
   const refresh = useCallback(async () => {
     setBusy(true);
@@ -38,6 +39,35 @@ export function ConnectionDoctorModal({ onClose }: { readonly onClose: () => voi
       () => setNote("Clipboard unavailable."),
     );
   };
+
+  const downloadReport = () => {
+    if (!report) return;
+    const payload = JSON.stringify(
+      {
+        checkedAt: (checkedAt ?? new Date()).toISOString(),
+        totalPendingOps: report.totalPendingOps,
+        totalFailedOps: report.totalFailedOps,
+        items: report.items,
+      },
+      null,
+      2,
+    );
+    const blob = new Blob([payload], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "amalgative-mail-connection-doctor.json";
+    a.click();
+    URL.revokeObjectURL(url);
+    setNote("Downloaded diagnostic report.");
+  };
+
+  const issueCount = report ? report.items.filter((it) => it.status !== "ok").length : 0;
+  const visibleItems = report
+    ? issuesOnly
+      ? report.items.filter((it) => it.status !== "ok")
+      : report.items
+    : [];
 
   useEffect(() => {
     void refresh();
@@ -95,25 +125,52 @@ export function ConnectionDoctorModal({ onClose }: { readonly onClose: () => voi
 
           {note && <p className="prefs-note" role="status">{note}</p>}
 
+          {report && report.items.length > 0 && (
+            <div className="doctor-filter-row" role="tablist" aria-label="Filter diagnostics">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={!issuesOnly}
+                className={`qf-pill${!issuesOnly ? " active" : ""}`}
+                onClick={() => setIssuesOnly(false)}
+              >
+                All ({report.items.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={issuesOnly}
+                className={`qf-pill${issuesOnly ? " active" : ""}`}
+                onClick={() => setIssuesOnly(true)}
+              >
+                Issues Only ({issueCount})
+              </button>
+            </div>
+          )}
+
           <div className="doctor-list">
             {report && report.items.length > 0 ? (
-              report.items.map((item, idx) => (
-                <div key={`${item.kind}-${idx}`} className="doctor-row">
-                  <span className={`status ${statusClass(item.status)}`} aria-hidden="true" />
-                  <div className="doctor-row-main">
-                    <div className="doctor-row-title">{item.label}</div>
-                    <div className="doctor-row-detail">{item.detail}</div>
+              visibleItems.length > 0 ? (
+                visibleItems.map((item, idx) => (
+                  <div key={`${item.kind}-${idx}`} className="doctor-row">
+                    <span className={`status ${statusClass(item.status)}`} aria-hidden="true" />
+                    <div className="doctor-row-main">
+                      <div className="doctor-row-title">{item.label}</div>
+                      <div className="doctor-row-detail">{item.detail}</div>
+                    </div>
+                    <div className="doctor-row-meta">
+                      {item.lastSyncAt
+                        ? new Date(Number(item.lastSyncAt) * 1000).toLocaleTimeString([], {
+                            hour: "numeric",
+                            minute: "2-digit",
+                          })
+                        : item.kind}
+                    </div>
                   </div>
-                  <div className="doctor-row-meta">
-                    {item.lastSyncAt
-                      ? new Date(Number(item.lastSyncAt) * 1000).toLocaleTimeString([], {
-                          hour: "numeric",
-                          minute: "2-digit",
-                        })
-                      : item.kind}
-                  </div>
-                </div>
-              ))
+                ))
+              ) : (
+                <p className="prefs-note">All connections look healthy!</p>
+              )
             ) : (
               <p className="prefs-note">{busy ? "Checking connections…" : "No diagnostics available."}</p>
             )}
@@ -126,6 +183,9 @@ export function ConnectionDoctorModal({ onClose }: { readonly onClose: () => voi
             </button>
             <button type="button" className="btn" disabled={!report} onClick={copyReport}>
               Copy Report
+            </button>
+            <button type="button" className="btn" disabled={!report} onClick={downloadReport}>
+              Download JSON
             </button>
             {report && report.totalFailedOps > 0 && (
               <button

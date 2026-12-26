@@ -32,6 +32,8 @@ export function InsightsView({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
+  const [filterText, setFilterText] = useState("");
+  const [rankBy, setRankBy] = useState<"volume" | "unread">("volume");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -54,8 +56,35 @@ export function InsightsView({
     void load();
   }, [load]);
 
-  const maxFolder = data?.folders[0]?.count || 1;
-  const maxSender = data?.topSenders[0]?.count || 1;
+  const fq = filterText.trim().toLowerCase();
+  const filteredSenders = (data?.topSenders ?? [])
+    .filter(
+      (s) =>
+        !fq ||
+        s.senderAddr.toLowerCase().includes(fq) ||
+        (s.senderName || "").toLowerCase().includes(fq),
+    )
+    .sort((a, b) =>
+      rankBy === "unread" ? b.unreadCount - a.unreadCount || b.count - a.count : b.count - a.count,
+    );
+  const filteredFolders = (data?.folders ?? [])
+    .filter(
+      (f) =>
+        !fq ||
+        f.mailboxName.toLowerCase().includes(fq) ||
+        (f.accountEmail || "").toLowerCase().includes(fq),
+    )
+    .sort((a, b) =>
+      rankBy === "unread" ? b.unreadCount - a.unreadCount || b.count - a.count : b.count - a.count,
+    );
+  const maxFolder = Math.max(
+    1,
+    ...filteredFolders.map((f) => (rankBy === "unread" ? f.unreadCount : f.count)),
+  );
+  const maxSender = Math.max(
+    1,
+    ...filteredSenders.map((s) => (rankBy === "unread" ? s.unreadCount : s.count)),
+  );
 
   const exportCsv = () => {
     if (!data) return;
@@ -169,14 +198,43 @@ export function InsightsView({
             </div>
           </div>
 
+          <div className="insights-filter-row" role="region" aria-label="Filter insights">
+            <input
+              type="search"
+              className="prefs-search-input"
+              aria-label="Filter senders and folders"
+              placeholder="Filter senders or folders…"
+              value={filterText}
+              onChange={(e) => setFilterText(e.currentTarget.value)}
+            />
+            <div className="att-browser-sort" role="group" aria-label="Rank by">
+              <button
+                type="button"
+                className={`qf-pill${rankBy === "volume" ? " active" : ""}`}
+                aria-pressed={rankBy === "volume"}
+                onClick={() => setRankBy("volume")}
+              >
+                By Volume
+              </button>
+              <button
+                type="button"
+                className={`qf-pill${rankBy === "unread" ? " active" : ""}`}
+                aria-pressed={rankBy === "unread"}
+                onClick={() => setRankBy("unread")}
+              >
+                By Unread
+              </button>
+            </div>
+          </div>
+
           <div className="insights-cols">
             <section className="insights-card">
-              <h3>Top Senders by Volume</h3>
-              {data.topSenders.length === 0 ? (
-                <p className="prefs-note">No messages stored yet.</p>
+              <h3>{rankBy === "unread" ? "Top Senders by Unread" : "Top Senders by Volume"}</h3>
+              {filteredSenders.length === 0 ? (
+                <p className="prefs-note">{fq ? `No senders match “${filterText}”.` : "No messages stored yet."}</p>
               ) : (
                 <div className="insights-bars">
-                  {data.topSenders.map((s) => (
+                  {filteredSenders.map((s) => (
                     <div key={s.senderAddr} className="insights-bar-row">
                       <div className="insights-bar-top">
                         <span className="insights-bar-name" title={s.senderAddr}>
@@ -220,7 +278,12 @@ export function InsightsView({
                       <div className="insights-bar-track">
                         <div
                           className="insights-bar-fill"
-                          style={{ width: `${Math.max(4, Math.round((s.count / maxSender) * 100))}%` }}
+                          style={{
+                            width: `${Math.max(
+                              (rankBy === "unread" ? s.unreadCount : s.count) > 0 ? 4 : 0,
+                              Math.round(((rankBy === "unread" ? s.unreadCount : s.count) / maxSender) * 100),
+                            )}%`,
+                          }}
                         />
                       </div>
                     </div>
@@ -230,12 +293,12 @@ export function InsightsView({
             </section>
 
             <section className="insights-card">
-              <h3>Messages by Folder</h3>
-              {data.folders.length === 0 ? (
-                <p className="prefs-note">No folders with messages yet.</p>
+              <h3>{rankBy === "unread" ? "Unread by Folder" : "Messages by Folder"}</h3>
+              {filteredFolders.length === 0 ? (
+                <p className="prefs-note">{fq ? `No folders match “${filterText}”.` : "No folders with messages yet."}</p>
               ) : (
                 <div className="insights-bars">
-                  {data.folders.map((f) => (
+                  {filteredFolders.map((f) => (
                     <div key={f.mailboxId} className="insights-bar-row">
                       <div className="insights-bar-top">
                         <span className="insights-bar-name" title={f.accountEmail}>
@@ -250,7 +313,12 @@ export function InsightsView({
                       <div className="insights-bar-track">
                         <div
                           className="insights-bar-fill is-secondary"
-                          style={{ width: `${Math.max(4, Math.round((f.count / maxFolder) * 100))}%` }}
+                          style={{
+                            width: `${Math.max(
+                              (rankBy === "unread" ? f.unreadCount : f.count) > 0 ? 4 : 0,
+                              Math.round(((rankBy === "unread" ? f.unreadCount : f.count) / maxFolder) * 100),
+                            )}%`,
+                          }}
                         />
                       </div>
                     </div>

@@ -4876,6 +4876,17 @@ export function App() {
           showDateGroups={showDateGroups}
           contactLookup={contactLookup}
           {...(source === "store" ? { onOpenPopout } : {})}
+          {...(source === "store"
+            ? {
+                onMarkIdsRead: (ids: readonly number[]) => {
+                  if (ids.length === 0) return;
+                  void setMessagesFlags([...ids], activeMailboxId, { seen: true }).then((res) => {
+                    if (!res.ok && res.error) setActionError(res.error);
+                    void reloadStore();
+                  });
+                },
+              }
+            : {})}
           {...(searchUsedIndex !== undefined ? { searchUsedIndex } : {})}
           onSelect={select}
           onContextAction={onContextAction}

@@ -98,6 +98,7 @@ interface Props {
     action: "markRead" | "archive" | "move" | "tag" | "delete" | "clear" | "notJunk",
   ) => void;
   readonly onRowAction?: (messageId: number, action: RowHoverAction) => void;
+  readonly onMarkIdsRead?: (ids: readonly number[]) => void;
   /**
    * 03 §5's virtualised path — the store's row count and a sparse accessor.
    *
@@ -173,7 +174,11 @@ export function MessageList(p: Props) {
   const [accountFilterId, setAccountFilterId] = useState<number | null>(null);
   const [pinnedIds, setPinnedIds] = useState<Set<number>>(() => new Set(getPinnedMessageIds()));
   const [pinnedOnly, setPinnedOnly] = useState(false);
+  const [confirmMarkVisible, setConfirmMarkVisible] = useState(false);
   const [, setAccountColourTick] = useState(0);
+  useEffect(() => {
+    setConfirmMarkVisible(false);
+  }, [qf, accountFilterId, icat, pinnedOnly, p.query]);
   useEffect(() => {
     if (!p.accountFilterOptions || p.accountFilterOptions.length <= 1) {
       setAccountFilterId(null);
@@ -581,6 +586,55 @@ export function MessageList(p: Props) {
               Next Unread
             </button>
           )}
+          {(() => {
+            const isFilteredView =
+              searching ||
+              qf !== "all" ||
+              accountFilterId !== null ||
+              pinnedOnly ||
+              (p.showInboxCategories && icat !== "all");
+            if (!isFilteredView) return null;
+            const visibleUnreadIds = rows.filter((m) => m.unread).map((m) => m.id);
+            return (
+              <>
+                <span className="ml-view-count">
+                  {rows.length} shown{visibleUnreadIds.length > 0 ? ` · ${visibleUnreadIds.length} unread` : ""}
+                </span>
+                {visibleUnreadIds.length > 0 && p.onMarkIdsRead && (
+                  confirmMarkVisible ? (
+                    <>
+                      <button
+                        type="button"
+                        className="list-filter-pill active"
+                        onClick={() => {
+                          p.onMarkIdsRead!(visibleUnreadIds);
+                          setConfirmMarkVisible(false);
+                        }}
+                      >
+                        Confirm ({visibleUnreadIds.length})
+                      </button>
+                      <button
+                        type="button"
+                        className="list-filter-pill"
+                        onClick={() => setConfirmMarkVisible(false)}
+                      >
+                        Cancel
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="list-filter-pill"
+                      title="Mark all unread messages in this filtered view as read"
+                      onClick={() => setConfirmMarkVisible(true)}
+                    >
+                      Mark Visible Read
+                    </button>
+                  )
+                )}
+              </>
+            );
+          })()}
         </div>
       )}
       {p.accountFilterOptions && p.accountFilterOptions.length > 1 && (

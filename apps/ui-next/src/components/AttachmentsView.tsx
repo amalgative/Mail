@@ -273,7 +273,10 @@ export function AttachmentsView({
         <div className="att-browser-title-row">
           <h2>
             Attachments ({sortedItems.length}
-            {minSizeBytes > 0 ? ` / ${items.length}` : ""})
+            {minSizeBytes > 0 ? ` / ${items.length}` : ""}
+            {sortedItems.length > 0
+              ? ` · ${formatBytes(sortedItems.reduce((sum, it) => sum + Number(it.sizeBytes), 0))}`
+              : ""})
           </h2>
           <div className="att-browser-cats" role="tablist" aria-label="Attachment type filter">
             {CATS.map((c) => (
@@ -391,16 +394,23 @@ export function AttachmentsView({
               </button>
             </>
           )}
-          {selectedIds.size > 0 && (
-            <button
-              type="button"
-              className="btn primary"
-              disabled={bulkBusy}
-              onClick={() => void handleSaveSelected()}
-            >
-              {bulkBusy ? "Saving…" : `Save Selected (${selectedIds.size})`}
-            </button>
-          )}
+          {selectedIds.size > 0 && (() => {
+            const selBytes = sortedItems
+              .filter((it) => selectedIds.has(Number(it.partId)))
+              .reduce((sum, it) => sum + Number(it.sizeBytes), 0);
+            return (
+              <button
+                type="button"
+                className="btn primary"
+                disabled={bulkBusy}
+                onClick={() => void handleSaveSelected()}
+              >
+                {bulkBusy
+                  ? "Saving…"
+                  : `Save Selected (${selectedIds.size} · ${formatBytes(selBytes)})`}
+              </button>
+            );
+          })()}
           <button
             type="button"
             className="btn"
