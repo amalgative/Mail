@@ -666,6 +666,7 @@ export function getMessageTagsMap(): Record<string, string[]> {
 export function saveMessageTagsMap(map: Record<string, string[]>): void {
   try {
     localStorage.setItem(MSG_TAGS_KEY, JSON.stringify(map));
+    window.dispatchEvent(new CustomEvent("lm-msg-tags-changed"));
   } catch {
     // ignore
   }
@@ -865,6 +866,8 @@ export interface AppPrefsSnapshot {
   accountColours?: Record<string, string>;
   pastePlain?: boolean;
   savedSearches?: SavedSearchEntry[];
+  subscriptionFlags?: SubscriptionFlagsPref;
+  contactNotes?: Record<string, string>;
 }
 
 export function exportAppPrefsSnapshot(): AppPrefsSnapshot {
@@ -918,6 +921,8 @@ export function exportAppPrefsSnapshot(): AppPrefsSnapshot {
     accountColours: getAccountColoursMap(),
     pastePlain: getPastePlainPref(),
     savedSearches: getSavedSearches(),
+    subscriptionFlags: getSubscriptionFlagsPref(),
+    contactNotes: getContactNotesMap(),
   };
 }
 
@@ -1099,6 +1104,25 @@ export function importAppPrefsSnapshot(snap: Partial<AppPrefsSnapshot>): void {
   }
   if (Array.isArray(snap.savedSearches)) {
     saveSavedSearches(snap.savedSearches);
+  }
+  if (snap.subscriptionFlags && typeof snap.subscriptionFlags === "object") {
+    const f = snap.subscriptionFlags;
+    setSubscriptionFlagsPref({
+      favorites: Array.isArray(f.favorites)
+        ? f.favorites.filter((s): s is string => typeof s === "string")
+        : [],
+      muted: Array.isArray(f.muted)
+        ? f.muted.filter((s): s is string => typeof s === "string")
+        : [],
+    });
+  }
+  if (snap.contactNotes && typeof snap.contactNotes === "object") {
+    try {
+      localStorage.setItem(CONTACT_NOTES_KEY, JSON.stringify(snap.contactNotes));
+      window.dispatchEvent(new CustomEvent("lm-contact-notes-changed"));
+    } catch {
+      // ignore
+    }
   }
   applyAppearancePrefs();
 }
@@ -1757,6 +1781,72 @@ export function saveSavedSearches(list: readonly SavedSearchEntry[]): void {
   try {
     localStorage.setItem(SAVED_SEARCHES_KEY, JSON.stringify(list));
     window.dispatchEvent(new CustomEvent("lm-saved-searches-changed"));
+  } catch {
+    // ignore
+  }
+}
+
+export interface SubscriptionFlagsPref {
+  readonly favorites: readonly string[];
+  readonly muted: readonly string[];
+}
+
+const SUB_FLAGS_KEY = "lm-mail:subscription-flags:v1";
+
+export function getSubscriptionFlagsPref(): SubscriptionFlagsPref {
+  try {
+    const raw = localStorage.getItem(SUB_FLAGS_KEY);
+    if (!raw) return { favorites: [], muted: [] };
+    const p = JSON.parse(raw) as Partial<SubscriptionFlagsPref>;
+    return {
+      favorites: Array.isArray(p.favorites)
+        ? p.favorites.filter((s): s is string => typeof s === "string" && s.length > 0)
+        : [],
+      muted: Array.isArray(p.muted)
+        ? p.muted.filter((s): s is string => typeof s === "string" && s.length > 0)
+        : [],
+    };
+  } catch {
+    return { favorites: [], muted: [] };
+  }
+}
+
+export function setSubscriptionFlagsPref(pref: SubscriptionFlagsPref): void {
+  try {
+    localStorage.setItem(
+      SUB_FLAGS_KEY,
+      JSON.stringify({
+        favorites: [...new Set(pref.favorites)],
+        muted: [...new Set(pref.muted)],
+      }),
+    );
+    window.dispatchEvent(new CustomEvent("lm-sub-flags-changed"));
+  } catch {
+    // ignore
+  }
+}
+
+const CONTACT_NOTES_KEY = "lm-mail:contact-notes:v1";
+
+export function getContactNotesMap(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(CONTACT_NOTES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function setContactNote(contactId: number, text: string): void {
+  const map = { ...getContactNotesMap() };
+  const clean = text.trim();
+  if (clean) map[String(contactId)] = clean;
+  else delete map[String(contactId)];
+  try {
+    localStorage.setItem(CONTACT_NOTES_KEY, JSON.stringify(map));
+    window.dispatchEvent(new CustomEvent("lm-contact-notes-changed"));
   } catch {
     // ignore
   }

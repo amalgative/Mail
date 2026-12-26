@@ -21,7 +21,16 @@ import {
 import { printHtmlDocument } from "../lib/printMessages";
 import type { ImipInvite } from "../ipc/ImipInvite";
 import type { MessageBody } from "../ipc/MessageBody";
-import { getMailTags, getMessageTagsMap, toggleMessageTag, type MailTag } from "../lib/prefs";
+import {
+  getMailTags,
+  getMessageNote,
+  getMessageTagsMap,
+  isMessagePinned,
+  setMessageNote,
+  toggleMessageTag,
+  togglePinnedMessage,
+  type MailTag,
+} from "../lib/prefs";
 import { callHost } from "../lib/host";
 import type { Message, Party } from "../lib/types";
 
@@ -68,6 +77,35 @@ export function PopoutReader({ messageId }: { readonly messageId: number }) {
   const [mailTags] = useState<MailTag[]>(() => getMailTags());
   const [msgTagsMap, setMsgTagsMap] = useState<Record<string, string[]>>(() => getMessageTagsMap());
   const [zoomPct, setZoomPct] = useState(100);
+  const [pinned, setPinned] = useState<boolean>(() => isMessagePinned(messageId));
+  const [noteOpen, setNoteOpen] = useState(false);
+  const [noteDraft, setNoteDraft] = useState<string>(() => getMessageNote(messageId));
+  const [noteSaved, setNoteSaved] = useState<string>(() => getMessageNote(messageId));
+
+  useEffect(() => {
+    const syncPin = () => setPinned(isMessagePinned(messageId));
+    const syncTags = () => setMsgTagsMap(getMessageTagsMap());
+    const syncNote = () => {
+      const n = getMessageNote(messageId);
+      setNoteSaved(n);
+      setNoteDraft(n);
+    };
+    window.addEventListener("lm-pinned-msgs-changed", syncPin);
+    window.addEventListener("lm-msg-tags-changed", syncTags);
+    window.addEventListener("lm-msg-notes-changed", syncNote);
+    const onStorage = () => {
+      syncPin();
+      syncTags();
+      syncNote();
+    };
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener("lm-pinned-msgs-changed", syncPin);
+      window.removeEventListener("lm-msg-tags-changed", syncTags);
+      window.removeEventListener("lm-msg-notes-changed", syncNote);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [messageId]);
 
   const dark =
     typeof document !== "undefined" &&
@@ -176,6 +214,31 @@ export function PopoutReader({ messageId }: { readonly messageId: number }) {
           </button>
           <button
             type="button"
+            className={`icon-btn${pinned ? " is-active" : ""}`}
+            title={pinned ? "Unpin message" : "Pin to top"}
+            aria-label={pinned ? "Unpin message" : "Pin to top"}
+            aria-pressed={pinned}
+            onClick={() => {
+              togglePinnedMessage(messageId);
+              setNotice(pinned ? "Unpinned message." : "Pinned message to top.");
+            }}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <path d="M9.828.722a.5.5 0 0 1 .354.146l4.95 4.95a.5.5 0 0 1 0 .707c-.48.48-1.072.588-1.503.588-.177 0-.335-.018-.46-.039l-3.134 3.134a6 6 0 0 1 .16 1.013c.046.702-.032 1.687-.72 2.375a.5.5 0 0 1-.707 0l-2.829-2.828-3.182 3.182a.5.5 0 0 1-.707-.708l3.182-3.182-2.828-2.829a.5.5 0 0 1 0-.707c.688-.688 1.673-.767 2.375-.72a6 6 0 0 1 1.013.16l3.134-3.133a3 3 0 0 1-.04-.461c0-.43.108-1.022.589-1.503a.5.5 0 0 1 .353-.146" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className={`icon-btn${noteOpen || noteSaved ? " is-active" : ""}`}
+            title={noteSaved ? "Edit private note" : "Add private note"}
+            aria-label={noteSaved ? "Edit private note" : "Add private note"}
+            aria-expanded={noteOpen}
+            onClick={() => setNoteOpen((v) => !v)}
+          >
+            <span style={{ fontSize: 11, fontWeight: 600 }}>Note</span>
+          </button>
+          <button
+            type="button"
             className="icon-btn"
             title="Decrease font size"
             aria-label="Decrease font size"
@@ -227,6 +290,53 @@ export function PopoutReader({ messageId }: { readonly messageId: number }) {
         </div>
       </header>
       {notice && <div className="popout-reader-notice">{notice}</div>}
+      {noteOpen && (
+        <div className="popout-note-bar" role="region" aria-label="Private note">
+          <input
+            type="text"
+            className="popout-note-input"
+            placeholder="Add a local private note for this message…"
+            value={noteDraft}
+            onChange={(e) => setNoteDraft(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                setMessageNote(messageId, noteDraft);
+                setNoteOpen(false);
+                setNotice(noteDraft.trim() ? "Saved private note." : "Cleared private note.");
+              } else if (e.key === "Escape") {
+                setNoteDraft(noteSaved);
+                setNoteOpen(false);
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="btn primary"
+            onClick={() => {
+              setMessageNote(messageId, noteDraft);
+              setNoteOpen(false);
+              setNotice(noteDraft.trim() ? "Saved private note." : "Cleared private note.");
+            }}
+          >
+            Save
+          </button>
+          {noteSaved && (
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                setMessageNote(messageId, "");
+                setNoteDraft("");
+                setNoteOpen(false);
+                setNotice("Cleared private note.");
+              }}
+            >
+              Clear
+            </button>
+          )}
+        </div>
+      )}
       <div className="popout-reader-body" style={{ fontSize: `${zoomPct}%` }}>
         {message ? (
           <ReadingPane

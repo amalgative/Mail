@@ -32,11 +32,17 @@ export function OutboxView({
   const [reschedVal, setReschedVal] = useState("");
   const [reschedErr, setReschedErr] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<"all" | "pending" | "failed" | "inflight">("all");
+  const [query, setQuery] = useState("");
   const [batchBusy, setBatchBusy] = useState(false);
 
-  const pendingEntries = entries.filter((e) => e.state === "Pending");
-  const failedEntries = entries.filter((e) => e.state === "Failed");
-  const inflightEntries = entries.filter((e) => e.state === "InFlight");
+  const q = query.trim().toLowerCase();
+  const matchQuery = (e: OutboxEntry) =>
+    !q ||
+    (e.subject || "").toLowerCase().includes(q) ||
+    e.to.join(" ").toLowerCase().includes(q);
+  const pendingEntries = entries.filter((e) => e.state === "Pending" && matchQuery(e));
+  const failedEntries = entries.filter((e) => e.state === "Failed" && matchQuery(e));
+  const inflightEntries = entries.filter((e) => e.state === "InFlight" && matchQuery(e));
   const visibleEntries =
     statusFilter === "pending"
       ? pendingEntries
@@ -44,7 +50,7 @@ export function OutboxView({
         ? failedEntries
         : statusFilter === "inflight"
           ? inflightEntries
-          : entries;
+          : entries.filter(matchQuery);
 
   return (
     <div className="outbox-pane" role="region" aria-label="Scheduled and Outbox">
@@ -56,6 +62,16 @@ export function OutboxView({
           </p>
         </div>
         <div className="subs-controls">
+          {entries.length > 0 && (
+            <input
+              type="search"
+              className="prefs-search-input"
+              aria-label="Filter outbox"
+              placeholder="Filter recipient or subject…"
+              value={query}
+              onChange={(e) => setQuery(e.currentTarget.value)}
+            />
+          )}
           {failedEntries.length > 0 && (
             <button
               type="button"
@@ -72,19 +88,34 @@ export function OutboxView({
             </button>
           )}
           {pendingEntries.length > 0 && (
-            <button
-              type="button"
-              className="btn"
-              disabled={batchBusy}
-              onClick={() => {
-                setBatchBusy(true);
-                void Promise.all(pendingEntries.map((e) => onRecall(Number(e.id)))).finally(() =>
-                  setBatchBusy(false),
-                );
-              }}
-            >
-              Recall All ({pendingEntries.length})
-            </button>
+            <>
+              <button
+                type="button"
+                className="btn primary"
+                disabled={batchBusy}
+                onClick={() => {
+                  setBatchBusy(true);
+                  void Promise.all(pendingEntries.map((e) => onSendNow(Number(e.id)))).finally(() =>
+                    setBatchBusy(false),
+                  );
+                }}
+              >
+                Send All Now ({pendingEntries.length})
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={batchBusy}
+                onClick={() => {
+                  setBatchBusy(true);
+                  void Promise.all(pendingEntries.map((e) => onRecall(Number(e.id)))).finally(() =>
+                    setBatchBusy(false),
+                  );
+                }}
+              >
+                Recall All ({pendingEntries.length})
+              </button>
+            </>
           )}
           <button type="button" className="btn" onClick={onOpenCompose}>
             <Icon name="compose" size={14} />
@@ -161,7 +192,7 @@ export function OutboxView({
                 minute: "2-digit",
               });
               badgeClass = "outbox-badge is-scheduled";
-              badgeText = `Scheduled · ${when}`;
+              badgeText = `Scheduled · sends in ${formatHoldDuration(remaining)} · ${when}`;
             }
 
             return (

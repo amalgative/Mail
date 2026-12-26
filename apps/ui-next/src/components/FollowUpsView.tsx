@@ -1,5 +1,8 @@
+import { useMemo, useState } from "react";
 import type { FollowUpItemDto } from "../lib/store";
 import { Icon } from "./Icon";
+
+type FollowUpSort = "overdue" | "soonest" | "latest";
 
 export function FollowUpsView({
   items,
@@ -14,7 +17,76 @@ export function FollowUpsView({
   readonly onSnooze: (messageId: number, remindAt: number) => Promise<void>;
   readonly onDismiss: (messageId: number) => Promise<void>;
 }) {
+  const [query, setQuery] = useState("");
+  const [sortBy, setSortBy] = useState<FollowUpSort>("overdue");
+  const [note, setNote] = useState("");
   const dueItems = items.filter((it) => it.isDue);
+
+  const visibleItems = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const copy = q
+      ? items.filter(
+          (it) =>
+            (it.subject || "").toLowerCase().includes(q) ||
+            (it.senderDisplay || "").toLowerCase().includes(q) ||
+            (it.note || "").toLowerCase().includes(q),
+        )
+      : [...items];
+    if (sortBy === "soonest") {
+      copy.sort((a, b) => Number(a.remindAt) - Number(b.remindAt));
+    } else if (sortBy === "latest") {
+      copy.sort((a, b) => Number(b.remindAt) - Number(a.remindAt));
+    } else {
+      copy.sort((a, b) => {
+        if (a.isDue !== b.isDue) return a.isDue ? -1 : 1;
+        return Number(a.remindAt) - Number(b.remindAt);
+      });
+    }
+    return copy;
+  }, [items, query, sortBy]);
+
+  const exportCsv = () => {
+    const esc = (v: string) => `"${v.replace(/"/g, '""')}"`;
+    const rows = [
+      ["Subject", "Sender", "Due", "Overdue", "Note"].join(","),
+      ...visibleItems.map((it) =>
+        [
+          esc(it.subject || "(No subject)"),
+          esc(it.senderDisplay || "Unknown"),
+          esc(new Date(Number(it.remindAt) * 1000).toISOString()),
+          it.isDue ? "Yes" : "No",
+          esc(it.note || ""),
+        ].join(","),
+      ),
+    ];
+    const blob = new Blob([rows.join("\r\n")], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "amalgative-mail-follow-ups.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+    setNote(`Exported ${visibleItems.length} follow-up(s) to CSV.`);
+  };
+
+  const exportMarkdown = () => {
+    const lines = [
+      "# Follow-Up Reminders",
+      "",
+      ...visibleItems.map((it) => {
+        const when = new Date(Number(it.remindAt) * 1000).toLocaleString();
+        return `- [${it.isDue ? "OVERDUE" : "PENDING"}] **${it.subject || "(No subject)"}** — ${it.senderDisplay || "Unknown"} (${when})${it.note ? ` — ${it.note}` : ""}`;
+      }),
+    ];
+    const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "amalgative-mail-follow-ups.md";
+    a.click();
+    URL.revokeObjectURL(url);
+    setNote(`Exported ${visibleItems.length} follow-up(s) to Markdown.`);
+  };
   const tomorrowUnix = () => {
     const d = new Date();
     d.setDate(d.getDate() + 1);
@@ -37,18 +109,49 @@ export function FollowUpsView({
             {dueItems.length > 0 ? ` · ${dueItems.length} overdue` : ""}
           </p>
         </div>
-        {dueItems.length > 0 && (
-          <button
-            type="button"
-            className="btn"
-            onClick={() => {
-              void Promise.all(dueItems.map((it) => onDismiss(Number(it.messageId))));
-            }}
-          >
-            Clear All Overdue
-          </button>
-        )}
+        <div className="subs-controls">
+          {items.length > 0 && (
+            <>
+              <input
+                type="search"
+                className="prefs-search-input"
+                aria-label="Filter follow-ups"
+                placeholder="Filter sender or subject…"
+                value={query}
+                onChange={(e) => setQuery(e.currentTarget.value)}
+              />
+              <select
+                className="tasks-select"
+                aria-label="Sort follow-ups"
+                value={sortBy}
+                onChange={(e) => setSortBy(e.currentTarget.value as FollowUpSort)}
+              >
+                <option value="overdue">Overdue first</option>
+                <option value="soonest">Soonest first</option>
+                <option value="latest">Latest first</option>
+              </select>
+              <button type="button" className="btn" onClick={exportCsv}>
+                Export CSV
+              </button>
+              <button type="button" className="btn" onClick={exportMarkdown}>
+                Export .md
+              </button>
+            </>
+          )}
+          {dueItems.length > 0 && (
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                void Promise.all(dueItems.map((it) => onDismiss(Number(it.messageId))));
+              }}
+            >
+              Clear All Overdue
+            </button>
+          )}
+        </div>
       </div>
+      {note && <p className="prefs-note" role="status">{note}</p>}
 
       {items.length === 0 ? (
         <div className="outbox-empty">
@@ -56,9 +159,13 @@ export function FollowUpsView({
           <p>No follow-up reminders</p>
           <span>Use Follow Up in the reading pane or Compose options to get reminded if no one replies.</span>
         </div>
+      ) : visibleItems.length === 0 ? (
+        <div className="outbox-empty">
+          <p>No follow-ups match “{query}”</p>
+        </div>
       ) : (
         <div className="outbox-list">
-          {items.map((item) => {
+          {visibleItems.map((item) => {
             const id = Number(item.messageId);
             const isPendingOutbound = id < 0;
             const remindAt = Number(item.remindAt);

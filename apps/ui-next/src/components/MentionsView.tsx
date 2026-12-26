@@ -17,6 +17,7 @@ export function MentionsView({ onUnreadChange }: Props) {
   const [items, setItems] = useState<readonly AmalgativeMentionDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string>("");
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -71,6 +72,45 @@ export function MentionsView({ onUnreadChange }: Props) {
     }
   };
 
+  const exportCsv = () => {
+    const esc = (v: string) => `"${v.replace(/"/g, '""')}"`;
+    const rows = [
+      ["Actor", "Kind", "Status", "Time", "Excerpt", "Link"].join(","),
+      ...shownItems.map((m) =>
+        [
+          esc(m.actor),
+          esc(m.resourceKind ?? ""),
+          m.readAt ? "Read" : "Unread",
+          m.createdAt > 0
+            ? esc(new Date(m.createdAt > 1e12 ? m.createdAt : m.createdAt * 1000).toISOString())
+            : "",
+          esc(m.excerpt),
+          esc(m.openUri ?? ""),
+        ].join(","),
+      ),
+    ];
+    const blob = new Blob([rows.join("\r\n")], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "amalgative-mail-mentions.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+    setNote(`Exported ${shownItems.length} mention(s) to CSV.`);
+  };
+
+  const copySummary = () => {
+    const text = shownItems
+      .map(
+        (m) =>
+          `@${m.actor}${m.resourceKind ? ` (${m.resourceKind.replace("_", " ")})` : ""}: ${m.excerpt}`,
+      )
+      .join("\n");
+    void navigator.clipboard
+      ?.writeText(text)
+      .then(() => setNote(`Copied ${shownItems.length} mention(s) to clipboard.`));
+  };
+
   const openItem = async (item: AmalgativeMentionDto) => {
     if (item.openUri) {
       try {
@@ -115,9 +155,19 @@ export function MentionsView({ onUnreadChange }: Props) {
               All
             </button>
           </div>
+          {shownItems.length > 0 && (
+            <>
+              <button type="button" className="btn" onClick={copySummary}>
+                Copy Summary
+              </button>
+              <button type="button" className="btn" onClick={exportCsv}>
+                Export CSV
+              </button>
+            </>
+          )}
           {unreadItems.length > 0 && (
             <button type="button" className="btn" onClick={() => void markAllRead()}>
-              Mark All Read
+              Mark All Read ({unreadItems.length})
             </button>
           )}
           <button type="button" className="btn" onClick={() => void refresh()}>
@@ -125,6 +175,8 @@ export function MentionsView({ onUnreadChange }: Props) {
           </button>
         </div>
       </div>
+
+      {note && <p className="prefs-note" role="status">{note}</p>}
 
       {error && (
         <p className="onboarding-error" role="alert">

@@ -43,8 +43,16 @@ export function CommandPalette({
 }) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
-  const [recentIds] = useState<string[]>(() => loadRecentCmdIds());
+  const [recentIds, setRecentIds] = useState<string[]>(() => loadRecentCmdIds());
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const clearRecents = () => {
+    setRecentIds([]);
+    try {
+      localStorage.removeItem(RECENT_CMDS_KEY);
+    } catch {
+      // ignore
+    }
+  };
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -139,6 +147,21 @@ export function CommandPalette({
             Esc
           </button>
         </div>
+        {!query.trim() && recentIds.length > 0 && (
+          <div className="cmd-palette-meta">
+            <span>Recent ({Math.min(recentIds.length, filtered.length)})</span>
+            <button type="button" className="tasks-link-btn" onClick={clearRecents}>
+              Clear
+            </button>
+          </div>
+        )}
+        {query.trim() && filtered.length > 0 && (
+          <div className="cmd-palette-meta">
+            <span>
+              {filtered.length} matching {filtered.length === 1 ? "command" : "commands"}
+            </span>
+          </div>
+        )}
         <div className="cmd-palette-list" role="listbox" aria-label="Commands">
           {filtered.length === 0 ? (
             <div className="cmd-palette-empty">No matching commands</div>

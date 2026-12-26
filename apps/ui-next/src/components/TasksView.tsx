@@ -174,6 +174,25 @@ export function TasksView({
   const [lists, setLists] = useState<TaskListDto[]>([]);
   const [scope, setScope] = useState<TasksScope>({ kind: "smart", filter: "active" });
   const [sortBy, setSortBy] = useState<TaskSort>("due");
+  const [viewMode, setViewMode] = useState<"list" | "board">("list");
+  const [focusSecsLeft, setFocusSecsLeft] = useState<number>(25 * 60);
+  const [focusRunning, setFocusRunning] = useState(false);
+  useEffect(() => {
+    if (!focusRunning) return;
+    const t = window.setInterval(() => {
+      setFocusSecsLeft((prev) => {
+        if (prev <= 1) {
+          setFocusRunning(false);
+          setStatus("Focus session complete — take a short break!");
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(t);
+  }, [focusRunning]);
+  const formatFocusClock = (secs: number) =>
+    `${String(Math.floor(secs / 60)).padStart(2, "0")}:${String(secs % 60).padStart(2, "0")}`;
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
@@ -1027,6 +1046,72 @@ export function TasksView({
             <span className="tasks-main-count">{visibleTasks.length}</span>
           </div>
           <div className="tasks-main-acts">
+            <div className="tasks-focus-pill" role="group" aria-label="Task focus timer">
+              <span className={`tasks-focus-clock${focusRunning ? " is-running" : ""}`}>
+                {formatFocusClock(focusSecsLeft)}
+              </span>
+              <button
+                type="button"
+                className="qf-pill"
+                onClick={() => {
+                  if (focusSecsLeft <= 0) setFocusSecsLeft(25 * 60);
+                  setFocusRunning((r) => !r);
+                }}
+              >
+                {focusRunning ? "Pause" : "Focus"}
+              </button>
+              <button
+                type="button"
+                className="qf-pill"
+                title="Set 25 min timer"
+                onClick={() => {
+                  setFocusRunning(false);
+                  setFocusSecsLeft(25 * 60);
+                }}
+              >
+                25m
+              </button>
+              <button
+                type="button"
+                className="qf-pill"
+                title="Set 15 min timer"
+                onClick={() => {
+                  setFocusRunning(false);
+                  setFocusSecsLeft(15 * 60);
+                }}
+              >
+                15m
+              </button>
+              <button
+                type="button"
+                className="qf-pill"
+                title="Set 5 min break"
+                onClick={() => {
+                  setFocusRunning(false);
+                  setFocusSecsLeft(5 * 60);
+                }}
+              >
+                5m
+              </button>
+            </div>
+            <div className="att-browser-sort" role="group" aria-label="Tasks view mode">
+              <button
+                type="button"
+                className={`qf-pill${viewMode === "list" ? " active" : ""}`}
+                aria-pressed={viewMode === "list"}
+                onClick={() => setViewMode("list")}
+              >
+                List
+              </button>
+              <button
+                type="button"
+                className={`qf-pill${viewMode === "board" ? " active" : ""}`}
+                aria-pressed={viewMode === "board"}
+                onClick={() => setViewMode("board")}
+              >
+                Board
+              </button>
+            </div>
             <select
               className="tasks-select"
               aria-label="Sort tasks"
@@ -1240,6 +1325,95 @@ export function TasksView({
           </div>
         )}
 
+        {viewMode === "board" ? (
+          <div className="tasks-board" role="region" aria-label="Tasks board">
+            {(() => {
+              const buckets: { id: string; title: string; items: TaskDto[] }[] = [
+                { id: "overdue", title: "Overdue", items: [] },
+                { id: "today", title: "Today", items: [] },
+                { id: "upcoming", title: "Upcoming", items: [] },
+                { id: "later", title: "No Date", items: [] },
+                { id: "done", title: "Done", items: [] },
+              ];
+              const byId = new Map(buckets.map((b) => [b.id, b]));
+              for (const task of visibleTasks) {
+                if (task.status === "COMPLETED" || task.status === "CANCELLED") {
+                  byId.get("done")!.items.push(task);
+                } else if (isTaskOverdue(task, todayIso, nowSec)) {
+                  byId.get("overdue")!.items.push(task);
+                } else if (task.dueUtc === null) {
+                  byId.get("later")!.items.push(task);
+                } else {
+                  const dIso = new Date(task.dueUtc * 1000).toISOString().slice(0, 10);
+                  if (dIso <= todayIso) byId.get("today")!.items.push(task);
+                  else byId.get("upcoming")!.items.push(task);
+                }
+              }
+              return buckets.map((b) => (
+                <section key={b.id} className="tasks-board-col" aria-label={b.title}>
+                  <header className="tasks-board-hdr">
+                    <span>{b.title}</span>
+                    <span className="tasks-main-count">{b.items.length}</span>
+                  </header>
+                  <div className="tasks-board-cards">
+                    {b.items.length === 0 ? (
+                      <div className="tasks-board-empty">None</div>
+                    ) : (
+                      b.items.map((task) => {
+                        const done = task.status === "COMPLETED";
+                        const isSel = task.id === selectedId;
+                        const due = formatDue(task.dueUtc, task.isAllDay, todayIso, nowSec);
+                        const prio = priorityLabel(task.priority);
+                        return (
+                          <div
+                            key={task.id}
+                            className={`tasks-board-card${isSel ? " active" : ""}${done ? " is-done" : ""}`}
+                            onClick={() => setSelectedId(task.id)}
+                          >
+                            <div className="tasks-board-card-top">
+                              <button
+                                type="button"
+                                className={`task-check${done ? " checked" : ""}${
+                                  !done && task.priority >= 1 && task.priority <= 4 ? " high" : ""
+                                }`}
+                                aria-label={`Mark "${task.summary}" ${done ? "incomplete" : "complete"}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleToggle(task);
+                                }}
+                              >
+                                {done && (
+                                  <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M2.5 6.2L5 8.7L9.5 3.5" />
+                                  </svg>
+                                )}
+                              </button>
+                              <span className="task-row-title">{task.summary}</span>
+                            </div>
+                            {(due || prio) && (
+                              <div className="task-row-meta" style={{ marginTop: 4 }}>
+                                {due && (
+                                  <span className={`task-pill${!done && due.overdue ? " is-overdue" : ""}`}>
+                                    {due.text}
+                                  </span>
+                                )}
+                                {prio && (
+                                  <span className={`task-pill${prio === "High" ? " is-high" : ""}`}>
+                                    {prio}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </section>
+              ));
+            })()}
+          </div>
+        ) : (
         <div className="tasks-list" role="listbox" aria-label="Tasks">
           {visibleTasks.length === 0 ? (
             <div className="empty">
@@ -1339,6 +1513,7 @@ export function TasksView({
             })
           )}
         </div>
+        )}
       </main>
 
       <aside className="tasks-inspector" aria-label="Task details">

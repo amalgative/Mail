@@ -1699,6 +1699,31 @@ export function App() {
     [refreshDrafts],
   );
 
+  const onDuplicateDraft = useCallback(
+    (d: SavedDraft) => {
+      const acct = statuses?.find((a) => Number(a.id) === Number(d.accountId)) ?? statuses?.[0];
+      if (!acct) return;
+      void callHost<number>("save_draft", {
+        draftId: null,
+        accountId: Number(acct.id),
+        from: acct.email,
+        to: d.to,
+        cc: d.cc,
+        bcc: d.bcc,
+        subject: d.subject.trim() ? `${d.subject.trim()} (Copy)` : "(Copy)",
+        bodyPlain: d.bodyPlain,
+        bodyHtml: d.bodyHtml,
+        richText: d.richText,
+        inReplyTo: null,
+        references: [],
+        syncRemote: false,
+      })
+        .then(() => refreshDrafts())
+        .catch(() => {});
+    },
+    [statuses, refreshDrafts],
+  );
+
   const onPreviewAttachment = useCallback(
     (messageId: number, partId: number, partsOverride?: readonly number[]) => {
       const derived =
@@ -4795,6 +4820,7 @@ export function App() {
             drafts={savedDrafts}
             onResume={onResumeDraft}
             onDiscard={onDiscardDraft}
+            onDuplicate={onDuplicateDraft}
             onNewMessage={() => openCompose()}
           />
           </Suspense>

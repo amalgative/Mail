@@ -24,7 +24,13 @@ import {
   loadContactPhotoUrl,
   setContactPhotoUrl,
 } from "../lib/avatar";
-import { getContactGroups, saveContactGroups, type ContactGroup } from "../lib/prefs";
+import {
+  getContactGroups,
+  getContactNotesMap,
+  saveContactGroups,
+  setContactNote,
+  type ContactGroup,
+} from "../lib/prefs";
 import { Icon } from "./Icon";
 
 interface Draft {
@@ -103,6 +109,50 @@ export function ContactsView({
 }) {
   const [contacts, setContacts] = useState<readonly ContactInfo[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [contactNotes, setContactNotes] = useState<Record<string, string>>(() => getContactNotesMap());
+  const [noteDraft, setNoteDraft] = useState("");
+  useEffect(() => {
+    const sync = () => setContactNotes(getContactNotesMap());
+    window.addEventListener("lm-contact-notes-changed", sync);
+    return () => window.removeEventListener("lm-contact-notes-changed", sync);
+  }, []);
+  useEffect(() => {
+    setNoteDraft(selectedId !== null ? (contactNotes[String(selectedId)] ?? "") : "");
+  }, [selectedId, contactNotes]);
+
+  const upcomingBirthdays = useMemo(() => {
+    const today = new Date();
+    const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+    const out: { contact: ContactInfo; daysUntil: number; label: string }[] = [];
+    for (const c of contacts) {
+      const raw = (c.birthday ?? "").trim();
+      if (!raw) continue;
+      const m = /(?:^|\D)(?:(\d{4})[-/])?(\d{1,2})[-/](\d{1,2})(?:\D|$)/.exec(raw);
+      if (!m) continue;
+      const month = Number(m[2]);
+      const day = Number(m[3]);
+      if (!month || !day || month > 12 || day > 31) continue;
+      let next = new Date(todayStart.getFullYear(), month - 1, day);
+      if (next.getTime() < todayStart.getTime()) {
+        next = new Date(todayStart.getFullYear() + 1, month - 1, day);
+      }
+      const daysUntil = Math.round((next.getTime() - todayStart.getTime()) / 86400000);
+      if (daysUntil >= 0 && daysUntil <= 30) {
+        out.push({
+          contact: c,
+          daysUntil,
+          label:
+            daysUntil === 0
+              ? "Today!"
+              : daysUntil === 1
+                ? "Tomorrow"
+                : next.toLocaleDateString([], { month: "short", day: "numeric" }),
+        });
+      }
+    }
+    out.sort((a, b) => a.daysUntil - b.daysUntil);
+    return out;
+  }, [contacts]);
   const [sortBy, setSortBy] = useState<"name" | "last" | "org" | "vip">("name");
   const [bulkMode, setBulkMode] = useState(false);
   const [checkedIds, setCheckedIds] = useState<ReadonlySet<number>>(new Set());
@@ -1064,6 +1114,35 @@ export function ContactsView({
         </aside>
       )}
       <aside className="contacts-rail">
+        {upcomingBirthdays.length > 0 && (
+          <div className="contacts-bday-strip" role="region" aria-label="Upcoming birthdays">
+            <div className="contacts-bday-hdr">Upcoming Birthdays (30d)</div>
+            <div className="contacts-bday-list">
+              {upcomingBirthdays.slice(0, 4).map(({ contact, label }) => (
+                <div key={String(contact.id)} className="contacts-bday-row">
+                  <button
+                    type="button"
+                    className="contacts-bday-name"
+                    onClick={() => setSelectedId(Number(contact.id))}
+                  >
+                    <span>{contact.displayName}</span>
+                    <span className="contacts-bday-when">{label}</span>
+                  </button>
+                  {contact.emails.length > 0 && (
+                    <button
+                      type="button"
+                      className="contacts-grp-act"
+                      title={`Send birthday wish to ${contact.displayName}`}
+                      onClick={() => onComposeTo(contact.emails[0]!)}
+                    >
+                      Wish
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
         <div className="contacts-list-hdr">
           <span className="contacts-list-hdr-title">
             {activeScopeLabel} ({filtered.length})
@@ -1781,6 +1860,37 @@ export function ContactsView({
                 </>
               )}
             </dl>
+
+            <section className="contact-notes-box" aria-label="Private contact note">
+              <div className="contact-recent-hdr">
+                <h3>Private Note</h3>
+                {noteDraft.trim() !== (contactNotes[String(selected.id)] ?? "") && (
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={() => {
+                      setContactNote(Number(selected.id), noteDraft);
+                      setStatusInfo("Saved private contact note.");
+                    }}
+                  >
+                    Save Note
+                  </button>
+                )}
+              </div>
+              <textarea
+                className="contact-note-input"
+                rows={2}
+                placeholder="Add a local-only note for this contact…"
+                value={noteDraft}
+                onChange={(e) => setNoteDraft(e.currentTarget.value)}
+                onBlur={() => {
+                  const saved = contactNotes[String(selected.id)] ?? "";
+                  if (noteDraft.trim() !== saved) {
+                    setContactNote(Number(selected.id), noteDraft);
+                  }
+                }}
+              />
+            </section>
 
             {selected.emails.length > 0 && (
               <section className="contact-recent-msgs" aria-label="Recent messages">

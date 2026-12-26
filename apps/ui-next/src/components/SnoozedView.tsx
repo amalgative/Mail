@@ -1,7 +1,21 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { SnoozedItem } from "../ipc/SnoozedItem";
 import { getSnoozePresetsPref } from "../lib/prefs";
 import { Icon } from "./Icon";
+
+function formatWakeCountdown(untilUtc: number, nowSec: number): string {
+  const diff = untilUtc - nowSec;
+  if (diff <= 0) return "Due now";
+  if (diff < 3600) return `Wakes in ${Math.max(1, Math.round(diff / 60))}m`;
+  if (diff < 86400) {
+    const h = Math.floor(diff / 3600);
+    const m = Math.round((diff % 3600) / 60);
+    return m > 0 ? `Wakes in ${h}h ${m}m` : `Wakes in ${h}h`;
+  }
+  const d = Math.floor(diff / 86400);
+  const h = Math.floor((diff % 86400) / 3600);
+  return h > 0 ? `Wakes in ${d}d ${h}h` : `Wakes in ${d}d`;
+}
 
 export function snoozePresets(now = new Date()): readonly { readonly label: string; readonly unix: number }[] {
   const pref = getSnoozePresetsPref();
@@ -48,20 +62,35 @@ export function SnoozedView({
   const [reschedVal, setReschedVal] = useState("");
   const [reschedErr, setReschedErr] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  const [sortBy, setSortBy] = useState<"soonest" | "latest" | "subject">("soonest");
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+  useEffect(() => {
+    const t = window.setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 30000);
+    return () => window.clearInterval(t);
+  }, []);
   const presets = snoozePresets();
   const tomorrowPreset = presets[2];
   const nextWeekPreset = presets[3];
-  const visibleItems = query.trim()
-    ? items.filter((item) => {
-        const q = query.trim().toLowerCase();
-        return (
-          (item.subject || "").toLowerCase().includes(q) ||
-          (item.senderDisplay || "").toLowerCase().includes(q) ||
-          (item.senderAddr || "").toLowerCase().includes(q)
-        );
-      })
-    : items;
+  const visibleItems = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const copy = q
+      ? items.filter(
+          (item) =>
+            (item.subject || "").toLowerCase().includes(q) ||
+            (item.senderDisplay || "").toLowerCase().includes(q) ||
+            (item.senderAddr || "").toLowerCase().includes(q),
+        )
+      : [...items];
+    if (sortBy === "latest") {
+      copy.sort((a, b) => Number(b.untilUtc) - Number(a.untilUtc));
+    } else if (sortBy === "subject") {
+      copy.sort((a, b) => (a.subject || "").localeCompare(b.subject || ""));
+    } else {
+      copy.sort((a, b) => Number(a.untilUtc) - Number(b.untilUtc));
+    }
+    return copy;
+  }, [items, query, sortBy]);
 
   return (
     <div className="outbox-pane" role="region" aria-label="Snoozed messages">
@@ -82,6 +111,16 @@ export function SnoozedView({
               value={query}
               onChange={(e) => setQuery(e.currentTarget.value)}
             />
+            <select
+              className="tasks-select"
+              aria-label="Sort snoozed messages"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.currentTarget.value as "soonest" | "latest" | "subject")}
+            >
+              <option value="soonest">Soonest first</option>
+              <option value="latest">Latest first</option>
+              <option value="subject">Subject A–Z</option>
+            </select>
             <button
               type="button"
               className="btn"
@@ -128,7 +167,9 @@ export function SnoozedView({
                   <div className="outbox-row-to">
                     From: {item.senderDisplay || item.senderAddr || "Unknown"}
                   </div>
-                  <div className="outbox-badge is-scheduled">Returns · {when}</div>
+                  <div className={`outbox-badge ${untilUtc <= nowSec ? "is-failed" : "is-scheduled"}`}>
+                    {formatWakeCountdown(untilUtc, nowSec)} · {when}
+                  </div>
                 </div>
                 <div className="outbox-row-actions">
                   <button

@@ -3607,26 +3607,48 @@ export function CalendarView({
                 </button>
               )}
               {eventDraft.id !== null && (
-                <button
-                  type="button"
-                  className="btn"
-                  title="Clone this event into a new draft"
-                  onClick={() => {
-                    setEventDraft({
-                      ...eventDraft,
-                      id: null,
-                      calendarId: eventDraft.readOnly ? defaultWritableCalId : eventDraft.calendarId,
-                      summary: eventDraft.summary ? `${eventDraft.summary} (Copy)` : "New Event",
-                      readOnly: false,
-                      isRecurringSeries: false,
-                      isOverride: false,
-                    });
-                    setSeriesScope("all");
-                    setConfirmRecurringDelete(false);
-                  }}
-                >
-                  Duplicate
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="btn"
+                    title="Copy formatted event details to clipboard"
+                    onClick={() => {
+                      const lines = [
+                        eventDraft.summary || "(Untitled event)",
+                        eventDraft.isAllDay
+                          ? `${eventDraft.startLocal.slice(0, 10)} (All day)`
+                          : `${eventDraft.startLocal.replace("T", " ")} → ${eventDraft.endLocal.replace("T", " ")}`,
+                      ];
+                      if (eventDraft.location.trim()) lines.push(`Location: ${eventDraft.location.trim()}`);
+                      if (eventDraft.description.trim()) lines.push("", eventDraft.description.trim());
+                      void navigator.clipboard
+                        ?.writeText(lines.join("\n"))
+                        .then(() => setCalNotice("Copied event details to clipboard."));
+                    }}
+                  >
+                    Copy Details
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    title="Clone this event into a new draft"
+                    onClick={() => {
+                      setEventDraft({
+                        ...eventDraft,
+                        id: null,
+                        calendarId: eventDraft.readOnly ? defaultWritableCalId : eventDraft.calendarId,
+                        summary: eventDraft.summary ? `${eventDraft.summary} (Copy)` : "New Event",
+                        readOnly: false,
+                        isRecurringSeries: false,
+                        isOverride: false,
+                      });
+                      setSeriesScope("all");
+                      setConfirmRecurringDelete(false);
+                    }}
+                  >
+                    Duplicate
+                  </button>
+                </>
               )}
               {!eventDraft.readOnly && eventDraft.id !== null && (
                 eventDraft.isRecurringSeries ? (

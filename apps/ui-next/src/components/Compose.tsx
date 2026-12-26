@@ -539,6 +539,12 @@ export function Compose() {
   const [showTextBar, setShowTextBar] = useState(() => composeUiInit.showTextBar);
   const [pastePlain, setPastePlain] = useState<boolean>(() => getPastePlainPref());
   const forcePlainPasteRef = useRef(false);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [replaceQuery, setReplaceQuery] = useState("");
+  const [findCaseSensitive, setFindCaseSensitive] = useState(false);
+  const [findMatchIdx, setFindMatchIdx] = useState(0);
+  const findInputRef = useRef<HTMLInputElement | null>(null);
   const [subject, setSubject] = useState("");
   const [inReplyTo, setInReplyTo] = useState<string | null>(null);
   const [references, setReferences] = useState<readonly string[]>([]);
@@ -1896,12 +1902,25 @@ export function Compose() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
+        if (findOpen) {
+          setFindOpen(false);
+          return;
+        }
         if (openPopover !== null || linkOpen) {
           setOpenPopover(null);
           setLinkOpen(false);
           return;
         }
         void windowCommand("close");
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key.toLowerCase() === "f" || e.key.toLowerCase() === "h")) {
+        e.preventDefault();
+        setFindOpen(true);
+        requestAnimationFrame(() => {
+          findInputRef.current?.focus();
+          findInputRef.current?.select();
+        });
         return;
       }
       const cmd = matchShortcut(e, modifier);
@@ -1915,7 +1934,7 @@ export function Compose() {
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [modifier, send, openPopover, linkOpen]);
+  }, [modifier, send, openPopover, linkOpen, findOpen]);
 
   const activeEmojiList = emojiQuery.trim()
     ? EMOJI_CATEGORIES.flatMap((c) => c.items)
@@ -3385,6 +3404,203 @@ export function Compose() {
           </div>
         </div>
       )}
+
+      {findOpen && (() => {
+        const needle = findQuery;
+        const flags = findCaseSensitive ? "g" : "gi";
+        const escRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const getPlainText = () => (markdownMode ? mdText : (bodyRef.current?.innerText ?? ""));
+        const matches: number[] = [];
+        if (needle) {
+          const re = new RegExp(escRe(needle), flags);
+          const src = getPlainText();
+          let m: RegExpExecArray | null;
+          while ((m = re.exec(src)) !== null) {
+            matches.push(m.index);
+            if (matches.length >= 500) break;
+          }
+        }
+        const safeIdx = matches.length > 0 ? ((findMatchIdx % matches.length) + matches.length) % matches.length : 0;
+        const selectMatchAt = (idx: number) => {
+          if (!needle || matches.length === 0) return;
+          const wrapped = ((idx % matches.length) + matches.length) % matches.length;
+          setFindMatchIdx(wrapped);
+          const pos = matches[wrapped]!;
+          if (markdownMode && mdAreaRef.current) {
+            mdAreaRef.current.focus();
+            mdAreaRef.current.setSelectionRange(pos, pos + needle.length);
+            return;
+          }
+          if (bodyRef.current) {
+            const walker = document.createTreeWalker(bodyRef.current, NodeFilter.SHOW_TEXT);
+            let seen = 0;
+            let node: Node | null;
+            while ((node = walker.nextNode())) {
+              const len = node.textContent?.length ?? 0;
+              if (seen + len >= pos + needle.length) {
+                const startOff = Math.max(0, pos - seen);
+                const endOff = Math.min(len, pos - seen + needle.length);
+                const range = document.createRange();
+                range.setStart(node, startOff);
+                range.setEnd(node, endOff);
+                const sel = window.getSelection();
+                sel?.removeAllRanges();
+                sel?.addRange(range);
+                const el = node.parentElement;
+                el?.scrollIntoView({ block: "nearest" });
+                break;
+              }
+              seen += len;
+            }
+          }
+        };
+        const replaceOne = () => {
+          if (!needle || matches.length === 0) return;
+          if (markdownMode) {
+            const pos = matches[safeIdx]!;
+            const next = mdText.slice(0, pos) + replaceQuery + mdText.slice(pos + needle.length);
+            setMdText(next);
+            markDirty();
+            setStatus("Replaced 1 occurrence");
+            return;
+          }
+          if (bodyRef.current) {
+            const walker = document.createTreeWalker(bodyRef.current, NodeFilter.SHOW_TEXT);
+            const target = findCaseSensitive ? needle : needle.toLowerCase();
+            let node: Node | null;
+            let count = 0;
+            while ((node = walker.nextNode())) {
+              const txt = node.textContent ?? "";
+              const hay = findCaseSensitive ? txt : txt.toLowerCase();
+              let from = 0;
+              let hit: number;
+              while ((hit = hay.indexOf(target, from)) >= 0) {
+                if (count === safeIdx) {
+                  node.textContent = txt.slice(0, hit) + replaceQuery + txt.slice(hit + needle.length);
+                  markDirty();
+                  setStatus("Replaced 1 occurrence");
+                  return;
+                }
+                count += 1;
+                from = hit + needle.length;
+              }
+            }
+          }
+        };
+        const replaceAll = () => {
+          if (!needle || matches.length === 0) return;
+          const re = new RegExp(escRe(needle), flags);
+          if (markdownMode) {
+            const next = mdText.replace(re, () => replaceQuery);
+            setMdText(next);
+            markDirty();
+            setStatus(`Replaced ${matches.length} occurrence(s)`);
+            setFindMatchIdx(0);
+            return;
+          }
+          if (bodyRef.current) {
+            const walker = document.createTreeWalker(bodyRef.current, NodeFilter.SHOW_TEXT);
+            let replaced = 0;
+            let node: Node | null;
+            while ((node = walker.nextNode())) {
+              const txt = node.textContent ?? "";
+              const next = txt.replace(re, () => {
+                replaced += 1;
+                return replaceQuery;
+              });
+              if (next !== txt) node.textContent = next;
+            }
+            if (replaced > 0) {
+              markDirty();
+              setStatus(`Replaced ${replaced} occurrence(s)`);
+              setFindMatchIdx(0);
+            }
+          }
+        };
+        return (
+          <div className="compose-find-bar" role="region" aria-label="Find and replace">
+            <input
+              ref={findInputRef}
+              type="text"
+              className="compose-find-input"
+              placeholder="Find…"
+              aria-label="Find in draft"
+              value={findQuery}
+              onChange={(e) => {
+                setFindQuery(e.currentTarget.value);
+                setFindMatchIdx(0);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  selectMatchAt(e.shiftKey ? safeIdx - 1 : safeIdx + 1);
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  setFindOpen(false);
+                }
+              }}
+            />
+            <span className="compose-find-count">
+              {findQuery ? (matches.length > 0 ? `${safeIdx + 1}/${matches.length}` : "0 matches") : ""}
+            </span>
+            <button
+              type="button"
+              className={`qf-pill${findCaseSensitive ? " active" : ""}`}
+              title="Match case"
+              aria-pressed={findCaseSensitive}
+              onClick={() => setFindCaseSensitive((v) => !v)}
+            >
+              Aa
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={matches.length === 0}
+              title="Previous match (Shift+Enter)"
+              onClick={() => selectMatchAt(safeIdx - 1)}
+            >
+              ↑
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={matches.length === 0}
+              title="Next match (Enter)"
+              onClick={() => selectMatchAt(safeIdx + 1)}
+            >
+              ↓
+            </button>
+            <input
+              type="text"
+              className="compose-find-input"
+              placeholder="Replace with…"
+              aria-label="Replace with"
+              value={replaceQuery}
+              onChange={(e) => setReplaceQuery(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  replaceOne();
+                }
+              }}
+            />
+            <button type="button" className="btn" disabled={matches.length === 0} onClick={replaceOne}>
+              Replace
+            </button>
+            <button type="button" className="btn" disabled={matches.length === 0} onClick={replaceAll}>
+              All
+            </button>
+            <button
+              type="button"
+              className="btn"
+              aria-label="Close find and replace"
+              onClick={() => setFindOpen(false)}
+            >
+              ×
+            </button>
+          </div>
+        );
+      })()}
 
       {markdownMode ? (
         mdPreview ? (

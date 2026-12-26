@@ -68,6 +68,8 @@ export function ShortcutsModal({
       { group: "Compose", keys: `${mod}+I`, desc: "Italic text" },
       { group: "Compose", keys: `${mod}+U`, desc: "Underline text" },
       { group: "Compose", keys: `${mod}+V`, desc: "Paste screenshot or file attachment" },
+      { group: "Compose", keys: `${mod}+Shift+V`, desc: "Paste as plain text (unformatted)" },
+      { group: "Compose", keys: `${mod}+F / ${mod}+H`, desc: "Find & replace in draft" },
       { group: "Compose", keys: "Esc", desc: "Close open popover" },
 
       { group: "Calendar", keys: "T / G", desc: "Jump to Today / Go to Date" },

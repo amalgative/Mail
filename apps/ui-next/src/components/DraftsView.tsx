@@ -8,16 +8,19 @@ export function DraftsView({
   drafts,
   onResume,
   onDiscard,
+  onDuplicate,
   onNewMessage,
 }: {
   readonly drafts: readonly SavedDraft[];
   readonly onResume: (draft: SavedDraft) => void;
   readonly onDiscard: (draftId: number) => void;
+  readonly onDuplicate?: (draft: SavedDraft) => void;
   readonly onNewMessage: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [sortBy, setSortBy] = useState<DraftSort>("newest");
   const [confirmDiscardAll, setConfirmDiscardAll] = useState(false);
+  const [expandedId, setExpandedId] = useState<number | null>(null);
 
   const visibleDrafts = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -119,6 +122,9 @@ export function DraftsView({
             const toText = d.to.length > 0 ? d.to.join(", ") : "(No recipient)";
             const subj = d.subject.trim() || "(No subject)";
             const snippet = d.bodyPlain.trim().slice(0, 140);
+            const fullBody = d.bodyPlain.trim();
+            const wordCount = fullBody ? fullBody.split(/\s+/).length : 0;
+            const isExpanded = expandedId === idNum;
             const updated = new Date(Number(d.updatedAt) * 1000).toLocaleString([], {
               month: "short",
               day: "numeric",
@@ -130,13 +136,42 @@ export function DraftsView({
                 <div className="outbox-row-main">
                   <div className="outbox-subj">
                     <Icon name="drafts" size={14} /> {subj}
+                    {wordCount > 0 && (
+                      <span className="draft-wc-pill">
+                        {wordCount.toLocaleString()} {wordCount === 1 ? "word" : "words"}
+                      </span>
+                    )}
                   </div>
                   <div className="outbox-meta">
                     To: {toText} · Updated {updated}
                   </div>
-                  {snippet && <div className="draft-snippet">{snippet}</div>}
+                  {fullBody && (
+                    <div className={isExpanded ? "draft-preview-full" : "draft-snippet"}>
+                      {isExpanded ? fullBody : snippet}
+                    </div>
+                  )}
                 </div>
                 <div className="outbox-acts">
+                  {fullBody.length > 140 && (
+                    <button
+                      type="button"
+                      className="btn"
+                      aria-expanded={isExpanded}
+                      onClick={() => setExpandedId(isExpanded ? null : idNum)}
+                    >
+                      {isExpanded ? "Hide" : "Preview"}
+                    </button>
+                  )}
+                  {onDuplicate && (
+                    <button
+                      type="button"
+                      className="btn"
+                      title="Create a copy of this draft"
+                      onClick={() => onDuplicate(d)}
+                    >
+                      Duplicate
+                    </button>
+                  )}
                   <button type="button" className="btn primary" onClick={() => onResume(d)}>
                     Resume
                   </button>

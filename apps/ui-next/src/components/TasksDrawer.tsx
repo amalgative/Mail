@@ -335,6 +335,55 @@ export function TasksDrawer({
           {focusCount > 0 && <span className="tasks-drawer-badge">{focusCount}</span>}
         </div>
         <div className="tasks-drawer-hdr-actions">
+          {overdue.length > 0 && (
+            <button
+              type="button"
+              className="tasks-link-btn"
+              title="Reschedule all overdue tasks to today"
+              onClick={() => {
+                void (async () => {
+                  const dueToday = todayDueUtc();
+                  for (const t of overdue) {
+                    await saveTask({
+                      id: t.id,
+                      calendarId: t.calendarId,
+                      summary: t.summary,
+                      description: t.description,
+                      priority: t.priority,
+                      dueUtc: dueToday,
+                      isAllDay: true,
+                      rrule: t.rrule,
+                    });
+                  }
+                  setNotice(`Moved ${overdue.length} overdue task(s) to today.`);
+                  window.setTimeout(() => setNotice(""), 2400);
+                  await reload();
+                  onTasksChanged?.();
+                })();
+              }}
+            >
+              Overdue → Today
+            </button>
+          )}
+          {(overdue.length > 0 || today.length > 0) && (
+            <button
+              type="button"
+              className="tasks-link-btn"
+              title="Copy today's checklist as Markdown"
+              onClick={() => {
+                const lines = [
+                  `# Tasks — ${todayIso}`,
+                  ...[...overdue, ...today].map((t) => `- [ ] ${t.summary}`),
+                ];
+                void navigator.clipboard?.writeText(lines.join("\n")).then(() => {
+                  setNotice("Copied today's checklist (.md).");
+                  window.setTimeout(() => setNotice(""), 2400);
+                });
+              }}
+            >
+              Copy (.md)
+            </button>
+          )}
           <button
             type="button"
             className="tasks-link-btn"
