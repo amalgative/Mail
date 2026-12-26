@@ -443,6 +443,7 @@ export function CalendarView({
   const dragTaskRef = useRef<TaskDto | null>(null);
   const [dragOverKey, setDragOverKey] = useState<string | null>(null);
   const [upcomingOccs, setUpcomingOccs] = useState<readonly EventOccurrence[]>([]);
+  const [miniMonthOccs, setMiniMonthOccs] = useState<readonly EventOccurrence[]>([]);
   const timeScrollRef = useRef<HTMLDivElement | null>(null);
   const wheelLockRef = useRef(0);
   const [resizingState, setResizingState] = useState<{
@@ -464,23 +465,36 @@ export function CalendarView({
   dragCreateRef.current = dragCreate;
 
   const win = useMemo(() => computeWindow(anchor, span, weekStart), [anchor, span, weekStart]);
+  const miniYear = anchor.getFullYear();
+  const miniMonth = anchor.getMonth();
+  const miniWin = useMemo(() => {
+    const first = new Date(miniYear, miniMonth, 1);
+    const start = addDays(first, -dayOffset(first.getDay(), weekStart));
+    return { start, end: addDays(start, 42) };
+  }, [miniYear, miniMonth, weekStart]);
 
   const reload = useCallback(async () => {
     const startSec = Math.floor(win.start.getTime() / 1000);
     const endSec = Math.floor(win.end.getTime() / 1000);
+    const miniStartSec = Math.floor(miniWin.start.getTime() / 1000);
+    const miniEndSec = Math.floor(miniWin.end.getTime() / 1000);
+    const sameAsMonth = startSec === miniStartSec && endSec === miniEndSec;
     const upStart = Math.floor(startOfDay(new Date()).getTime() / 1000);
     const upEnd = Math.floor(addDays(startOfDay(new Date()), 14).getTime() / 1000);
-    const [cals, occs, up, taskRows] = await Promise.all([
+    const [cals, occs, miniOccs, up, taskRows] = await Promise.all([
       loadCalendars(),
       loadOccurrences(startSec, endSec),
+      sameAsMonth ? Promise.resolve(null) : loadOccurrences(miniStartSec, miniEndSec),
       loadOccurrences(upStart, upEnd),
       listTasks(true).catch(() => null),
     ]);
     if (cals) setCalendars(cals);
     if (occs) setOccurrences(occs);
+    if (sameAsMonth && occs) setMiniMonthOccs(occs);
+    else if (miniOccs) setMiniMonthOccs(miniOccs);
     if (up) setUpcomingOccs(up);
     if (taskRows) setCalTasks(taskRows);
-  }, [win]);
+  }, [win, miniWin]);
 
   const scheduledTasks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -1357,24 +1371,45 @@ export function CalendarView({
   const miniDayDots = useMemo(() => {
     const map = new Map<string, string[]>();
     const seen = new Set<string>();
-    const addOcc = (o: EventOccurrence) => {
-      const uniq = `${o.eventId}:${o.startUtc}`;
-      if (seen.has(uniq)) return;
-      seen.add(uniq);
-      const d = effectiveStartDate(o);
-      const key = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
-      const list = map.get(key) ?? [];
-      if (list.length < 3 && !list.includes(o.calendarColour)) {
-        list.push(o.calendarColour);
-        map.set(key, list);
+    const q = searchQuery.trim().toLowerCase();
+    const calNameById = q
+      ? new Map(calendars.map((c) => [Number(c.id), c.name.toLowerCase()]))
+      : null;
+    const minMs = miniWin.start.getTime();
+    const maxMs = addDays(miniWin.end, -1).getTime();
+    const source = miniMonthOccs.length > 0 ? miniMonthOccs : visibleOccurrences;
+    for (const o of source) {
+      if (
+        q &&
+        !o.summary.toLowerCase().includes(q) &&
+        !(o.location ?? "").toLowerCase().includes(q) &&
+        !(calNameById?.get(Number(o.calendarId)) ?? "").includes(q)
+      ) {
+        continue;
       }
-    };
-    for (const o of visibleOccurrences) addOcc(o);
-    if (span === "day" || span === "week") {
-      for (const o of upcomingOccs) addOcc(o);
+      const uniq = `${o.eventId}:${o.startUtc}`;
+      if (seen.has(uniq)) continue;
+      seen.add(uniq);
+      const [sSec, eSec] = effectiveRangeSec(o);
+      const startDay = startOfDay(new Date(sSec * 1000));
+      const rawEnd = new Date(eSec * 1000);
+      const endDay = o.isAllDay ? addDays(rawEnd, -1) : startOfDay(rawEnd);
+      const lastDay = endDay.getTime() >= startDay.getTime() ? endDay : startDay;
+      for (
+        let cur = new Date(Math.max(startDay.getTime(), minMs));
+        cur.getTime() <= Math.min(lastDay.getTime(), maxMs);
+        cur = addDays(cur, 1)
+      ) {
+        const key = `${cur.getFullYear()}-${cur.getMonth()}-${cur.getDate()}`;
+        const list = map.get(key) ?? [];
+        if (list.length < 3 && !list.includes(o.calendarColour)) {
+          list.push(o.calendarColour);
+          map.set(key, list);
+        }
+      }
     }
     return map;
-  }, [visibleOccurrences, upcomingOccs, span]);
+  }, [miniMonthOccs, visibleOccurrences, miniWin, searchQuery, calendars]);
 
   return (
     <div className="cal-shell">
@@ -1430,13 +1465,11 @@ export function CalendarView({
                   onClick={() => setAnchor(d)}
                 >
                   <span className="cal-mini-num">{d.getDate()}</span>
-                  {dots && dots.length > 0 && (
-                    <span className="cal-mini-dots" aria-hidden="true">
-                      {dots.map((col, idx) => (
-                        <span key={idx} className="cal-mini-dot" style={{ background: col }} />
-                      ))}
-                    </span>
-                  )}
+                  <span className="cal-mini-dots" aria-hidden="true">
+                    {(dots ?? []).map((col, idx) => (
+                      <span key={idx} className="cal-mini-dot" style={{ background: col }} />
+                    ))}
+                  </span>
                 </button>
               );
             })}
@@ -1849,6 +1882,8 @@ export function CalendarView({
               </option>
             ))}
           </select>
+        </div>
+        <div className="cal-sidebar-actions">
           <button
             type="button"
             className="btn cal-print-btn"

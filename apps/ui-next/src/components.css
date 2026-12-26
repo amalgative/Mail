@@ -1,6 +1,25 @@
 /* Chrome and panes. Ported from the M0 spike, with the layout decisions that
    were arrived at empirically there kept intact — see docs/spike/README.md. */
 
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--separator) transparent;
+}
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text-tertiary) 60%, transparent);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-secondary);
+}
+
 .shell { display: grid; grid-template-rows: auto auto 1fr auto; height: 100%; }
 
 /* --- menu bar (03 §3.2) — in-window, because Linux has no global menu bar
@@ -741,9 +760,10 @@
 
 /* --- settings sheet (03 §11) ------------------------------------------------ */
 .sheet-scrim {
-  position: fixed; inset: 0; z-index: 100;
+  position: fixed; inset: 0; z-index: 200;
+  isolation: isolate;
   display: flex; align-items: center; justify-content: center;
-  padding: 24px; background: rgba(0, 0, 0, 0.28);
+  padding: 24px; background: rgba(0, 0, 0, 0.42);
 }
 /* ⚠⚠ `max-height` + scroll added 2026-09-01 WITH the Accounts pane, because
    this sheet stopped being a fixed set of controls the day it began holding a
@@ -1242,6 +1262,10 @@
   flex-direction: column;
   gap: 12px;
   overflow-y: auto;
+  overflow-x: hidden;
+}
+.cal-mini {
+  flex: none;
 }
 .cal-rail-tabs,
 .cal-views {
@@ -1946,6 +1970,8 @@
 /* ── Resizable macOS / Apple Maps-style Settings window (v0.2.29) ───────── */
 .settings-dialog {
   position: relative;
+  z-index: 1;
+  isolation: isolate;
   width: min(820px, 92vw);
   height: min(580px, 86vh);
   min-width: min(580px, 92vw);
@@ -1978,7 +2004,7 @@
   border-inline-end: 1px solid var(--separator);
   padding: 10px 8px 8px;
   gap: 8px;
-  overflow-y: auto;
+  overflow: hidden;
 }
 .settings-search-wrap {
   position: relative;
@@ -5512,14 +5538,32 @@ button.acct-backoff-btn:hover {
 }
 
 .cal-sec-tz-select {
-  flex: 1;
+  flex: 1 1 auto;
   min-width: 0;
+  width: 100%;
   font-size: 0.7rem;
   padding: 2px 4px;
   border: 1px solid var(--separator);
   border-radius: 5px;
   background: var(--bg-raised);
   color: var(--text-primary);
+}
+
+.cal-sidebar-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+  padding: 0 2px;
+}
+
+.cal-sidebar-actions .cal-print-btn {
+  width: 100%;
+  justify-content: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 4px 6px;
+  font-size: 0.72rem;
 }
 
 .cal-print-btn {
@@ -6955,12 +6999,20 @@ button.acct-backoff-btn:hover {
 
 /* ── Tasks Workspace (3-pane native layout using tokens.css variables) ───── */
 .tasks-wrap {
+  grid-column: 1 / -1;
+  grid-row: 1 / -1;
+  width: 100%;
+  height: 100%;
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
   display: flex;
   overflow: hidden;
   background: var(--bg-content);
+}
+
+.shell[data-sidebar="off"] .tasks-rail {
+  display: none;
 }
 
 .tasks-rail {
@@ -7230,6 +7282,7 @@ button.acct-backoff-btn:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
   padding: 14px 18px 10px;
   border-bottom: 1px solid var(--separator);
@@ -7257,6 +7310,7 @@ button.acct-backoff-btn:hover {
 .tasks-main-acts {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -8622,15 +8676,16 @@ button.acct-backoff-btn:hover {
 }
 
 .contacts-az-rail {
-  width: 18px;
-  flex: 0 0 18px;
+  width: 20px;
+  flex: 0 0 20px;
+  height: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: space-between;
   gap: 0;
-  padding: 2px 0;
-  overflow-y: auto;
+  padding: 4px 0;
+  overflow: hidden;
   border-inline-start: 1px solid var(--separator);
   background: var(--bg-sidebar);
 }
@@ -8640,11 +8695,16 @@ button.acct-backoff-btn:hover {
   border: none;
   background: transparent;
   color: var(--text-tertiary);
-  font-size: 9px;
-  line-height: 1.15;
-  padding: 0 2px;
+  font-size: 9.5px;
+  line-height: 1;
+  padding: 0;
   cursor: pointer;
   width: 100%;
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   text-align: center;
 }
 
@@ -9206,6 +9266,8 @@ button.acct-backoff-btn:hover {
   align-items: center;
   justify-content: center;
   gap: 1px;
+  height: 24px;
+  padding: 2px 0;
 }
 .cal-mini-num {
   line-height: 1.1;
