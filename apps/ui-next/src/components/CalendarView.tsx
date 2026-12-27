@@ -429,6 +429,15 @@ export function CalendarView({
   const [calNotice, setCalNotice] = useState<string | null>(null);
   const [nlText, setNlText] = useState("");
   const [nlPreview, setNlPreview] = useState<ParsedEventPreview | null>(null);
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [busyBarOpen, setBusyBarOpen] = useState(false);
+  const [tzPlannerOpen, setTzPlannerOpen] = useState(false);
+  const quickAddInputRef = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    if (quickAddOpen) {
+      window.setTimeout(() => quickAddInputRef.current?.focus(), 0);
+    }
+  }, [quickAddOpen]);
   const [eventDraft, setEventDraft] = useState<EventDraft | null>(null);
   const [eventModalState, setEventModalState] = useState<"normal" | "minimised" | "maximised">(
     "normal",
@@ -2052,8 +2061,52 @@ export function CalendarView({
       <main className="cal-main">
         <div className="cal-content-area">
           {!eventDraft && (
+            <div className="cal-tools-strip" role="toolbar" aria-label="Calendar tools">
+              <button
+                type="button"
+                className={`qf-pill${quickAddOpen ? " active" : ""}`}
+                aria-pressed={quickAddOpen}
+                onClick={() => setQuickAddOpen((v) => !v)}
+              >
+                + Quick Add
+              </button>
+              {(span === "day" || span === "week") && (
+                <button
+                  type="button"
+                  className={`qf-pill${busyBarOpen ? " active" : ""}`}
+                  aria-pressed={busyBarOpen}
+                  onClick={() => setBusyBarOpen((v) => !v)}
+                >
+                  Summary
+                </button>
+              )}
+              {secondaryTz && (span === "day" || span === "week") && (() => {
+                let secLbl = secondaryTz.split("/").pop() ?? secondaryTz;
+                try {
+                  secLbl =
+                    new Intl.DateTimeFormat("en-US", { timeZone: secondaryTz, timeZoneName: "short" })
+                      .formatToParts(anchor)
+                      .find((p) => p.type === "timeZoneName")?.value ?? secLbl;
+                } catch {
+                  // fallback
+                }
+                return (
+                  <button
+                    type="button"
+                    className={`qf-pill${tzPlannerOpen ? " active" : ""}`}
+                    aria-pressed={tzPlannerOpen}
+                    onClick={() => setTzPlannerOpen((v) => !v)}
+                  >
+                    TZ Overlap ({secLbl})
+                  </button>
+                );
+              })()}
+            </div>
+          )}
+          {!eventDraft && quickAddOpen && (
             <div className="cal-quickadd-bar" role="form" aria-label="Quick add calendar event">
               <input
+                ref={quickAddInputRef}
                 type="text"
                 className="cal-quickadd-input"
                 aria-label="Quick add event"
@@ -2068,6 +2121,7 @@ export function CalendarView({
                     e.preventDefault();
                     setNlText("");
                     setNlPreview(null);
+                    setQuickAddOpen(false);
                     e.currentTarget.blur();
                   }
                 }}
@@ -2428,27 +2482,84 @@ export function CalendarView({
                   : `${(totalBookedMins / 60).toFixed(1)}h`;
               return (
             <>
-            <div className="cal-busy-bar" role="status" aria-label="Schedule summary">
-              <span className="cal-busy-label">
-                {span === "day" ? "Day summary:" : "Week summary:"}
-              </span>
-              {totalTimedEvents === 0 ? (
-                <span className="cal-busy-meta">Open schedule · 0 timed events</span>
-              ) : (
-                <span className="cal-busy-meta">
-                  <strong>{bookedHoursStr} booked</strong> · {totalTimedEvents} timed{" "}
-                  {totalTimedEvents === 1 ? "event" : "events"}
+            {secondaryTz && tzPlannerOpen && (() => {
+              const secHourOf = (localHr: number) => {
+                const d = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate(), localHr, 0, 0);
+                try {
+                  const parts = new Intl.DateTimeFormat("en-US", {
+                    timeZone: secondaryTz,
+                    hour: "numeric",
+                    hour12: false,
+                  }).formatToParts(d);
+                  const h = Number(parts.find((p) => p.type === "hour")?.value ?? 0);
+                  return h === 24 ? 0 : h;
+                } catch {
+                  return localHr;
+                }
+              };
+              const overlapHours: number[] = [];
+              const slots = Array.from({ length: 24 }, (_, hr) => {
+                const secHr = secHourOf(hr);
+                const localWork = hr >= workHours.startHour && hr < workHours.endHour;
+                const secWork = secHr >= 9 && secHr < 17;
+                if (localWork && secWork) overlapHours.push(hr);
+                return { hr, secHr, localWork, secWork };
+              });
+              return (
+                <div className="cal-tz-planner" role="region" aria-label={`Timezone overlap with ${secAbbr}`}>
+                  <div className="cal-tz-planner-hdr">
+                    <strong>Meeting Overlap: Local vs. {secAbbr}</strong>
+                    <span>
+                      {overlapHours.length > 0
+                        ? `${overlapHours.length} shared working hour${overlapHours.length === 1 ? "" : "s"}`
+                        : "No shared 9–17 overlap"}
+                    </span>
+                  </div>
+                  <div className="cal-tz-strip">
+                    {slots.map((s) => (
+                      <button
+                        key={s.hr}
+                        type="button"
+                        className={`cal-tz-slot${
+                          s.localWork && s.secWork
+                            ? " is-overlap"
+                            : s.localWork || s.secWork
+                              ? " is-one"
+                              : ""
+                        }`}
+                        title={`Local ${String(s.hr).padStart(2, "0")}:00 / ${secAbbr} ${String(s.secHr).padStart(2, "0")}:00`}
+                        onClick={() => openNewEvent(anchor, s.hr)}
+                      >
+                        {s.hr}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
+            {busyBarOpen && (
+              <div className="cal-busy-bar" role="status" aria-label="Schedule summary">
+                <span className="cal-busy-label">
+                  {span === "day" ? "Day summary:" : "Week summary:"}
                 </span>
-              )}
-              {overlapCount > 0 && (
-                <span
-                  className="cal-busy-conflict"
-                  title={`${overlapCount} overlapping timed event block(s)`}
-                >
-                  {overlapCount} overlapping
-                </span>
-              )}
-            </div>
+                {totalTimedEvents === 0 ? (
+                  <span className="cal-busy-meta">Open schedule · 0 timed events</span>
+                ) : (
+                  <span className="cal-busy-meta">
+                    <strong>{bookedHoursStr} booked</strong> · {totalTimedEvents} timed{" "}
+                    {totalTimedEvents === 1 ? "event" : "events"}
+                  </span>
+                )}
+                {overlapCount > 0 && (
+                  <span
+                    className="cal-busy-conflict"
+                    title={`${overlapCount} overlapping timed event block(s)`}
+                  >
+                    {overlapCount} overlapping
+                  </span>
+                )}
+              </div>
+            )}
             <div
               className="cal-hour-cols-hdr"
               style={{

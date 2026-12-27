@@ -197,7 +197,35 @@ export function TasksView({
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const [syncing, setSyncing] = useState(false);
-  const [exportOpen, setExportOpen] = useState(false);
+  const [focusPopOpen, setFocusPopOpen] = useState(false);
+  const [moreActionsOpen, setMoreActionsOpen] = useState(false);
+  const [qaOptsOpen, setQaOptsOpen] = useState(false);
+  const focusPopRef = useRef<HTMLDivElement | null>(null);
+  const morePopRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!focusPopOpen && !moreActionsOpen) return;
+    const onDown = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (focusPopOpen && focusPopRef.current && !focusPopRef.current.contains(target)) {
+        setFocusPopOpen(false);
+      }
+      if (moreActionsOpen && morePopRef.current && !morePopRef.current.contains(target)) {
+        setMoreActionsOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setFocusPopOpen(false);
+        setMoreActionsOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [focusPopOpen, moreActionsOpen]);
   const [deletedTaskUndo, setDeletedTaskUndo] = useState<TaskDto | null>(null);
   const undoTimerRef = useRef<number | null>(null);
   useEffect(() => {
@@ -412,6 +440,7 @@ export function TasksView({
       setNewTime("");
       setNewPriority(0);
       setNewRepeat("");
+      setQaOptsOpen(false);
       setSelectedId(created.id);
       await reload();
     } catch (err) {
@@ -751,7 +780,7 @@ export function TasksView({
     const slug = headingTitle.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "tasks";
     downloadBlob(lines.join("\r\n") + "\r\n", "text/calendar;charset=utf-8", `${slug}.ics`);
     setStatus(`Exported ${visibleTasks.length} task${visibleTasks.length === 1 ? "" : "s"} to ${slug}.ics.`);
-    setExportOpen(false);
+    setMoreActionsOpen(false);
   };
 
   const handleExportMarkdown = () => {
@@ -781,7 +810,7 @@ export function TasksView({
     const slug = headingTitle.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "tasks";
     downloadBlob(out.join("\n") + "\n", "text/markdown;charset=utf-8", `${slug}.md`);
     setStatus(`Exported ${visibleTasks.length} task${visibleTasks.length === 1 ? "" : "s"} to ${slug}.md.`);
-    setExportOpen(false);
+    setMoreActionsOpen(false);
   };
 
   const handlePrintTasks = () => {
@@ -817,7 +846,7 @@ export function TasksView({
       .join("");
     const html = `<!doctype html><html><head><meta charset="utf-8"><title>${escHtml(headingTitle)}</title></head><body style="font-family:system-ui,-apple-system,sans-serif;max-width:760px;margin:24px auto;padding:0 16px;color:#111827;"><h1 style="font-size:20px;margin:0 0 4px;">${escHtml(headingTitle)}</h1><div style="font-size:12px;color:#6b7280;margin-bottom:16px;">${visibleTasks.length} task${visibleTasks.length === 1 ? "" : "s"} · Printed ${escHtml(new Date().toLocaleDateString())}</div>${rows || `<p style="color:#6b7280;">No tasks in this view.</p>`}</body></html>`;
     printHtmlDocument(html);
-    setExportOpen(false);
+    setMoreActionsOpen(false);
   };
 
   const smartCards: { filter: SmartFilter; label: string; count: number; tone: string }[] = [
@@ -1046,54 +1075,6 @@ export function TasksView({
             <span className="tasks-main-count">{visibleTasks.length}</span>
           </div>
           <div className="tasks-main-acts">
-            <div className="tasks-focus-pill" role="group" aria-label="Task focus timer">
-              <span className={`tasks-focus-clock${focusRunning ? " is-running" : ""}`}>
-                {formatFocusClock(focusSecsLeft)}
-              </span>
-              <button
-                type="button"
-                className="qf-pill"
-                onClick={() => {
-                  if (focusSecsLeft <= 0) setFocusSecsLeft(25 * 60);
-                  setFocusRunning((r) => !r);
-                }}
-              >
-                {focusRunning ? "Pause" : "Focus"}
-              </button>
-              <button
-                type="button"
-                className="qf-pill"
-                title="Set 25 min timer"
-                onClick={() => {
-                  setFocusRunning(false);
-                  setFocusSecsLeft(25 * 60);
-                }}
-              >
-                25m
-              </button>
-              <button
-                type="button"
-                className="qf-pill"
-                title="Set 15 min timer"
-                onClick={() => {
-                  setFocusRunning(false);
-                  setFocusSecsLeft(15 * 60);
-                }}
-              >
-                15m
-              </button>
-              <button
-                type="button"
-                className="qf-pill"
-                title="Set 5 min break"
-                onClick={() => {
-                  setFocusRunning(false);
-                  setFocusSecsLeft(5 * 60);
-                }}
-              >
-                5m
-              </button>
-            </div>
             <div className="att-browser-sort" role="group" aria-label="Tasks view mode">
               <button
                 type="button"
@@ -1112,99 +1093,222 @@ export function TasksView({
                 Board
               </button>
             </div>
-            <select
-              className="tasks-select"
-              aria-label="Sort tasks"
-              value={sortBy}
-              onChange={(e) => setSortBy(e.currentTarget.value as TaskSort)}
-            >
-              <option value="due">Sort: Due Date</option>
-              <option value="priority">Sort: Priority</option>
-              <option value="title">Sort: Title</option>
-              <option value="updated">Sort: Recently Updated</option>
-            </select>
-            <div className="rp-pop-anchor">
+            <div className="rp-pop-anchor" ref={focusPopRef}>
               <button
                 type="button"
-                className="btn"
-                aria-expanded={exportOpen}
-                onClick={() => setExportOpen((v) => !v)}
-                disabled={visibleTasks.length === 0}
+                className={`btn${focusRunning || focusPopOpen ? " active" : ""}`}
+                aria-expanded={focusPopOpen}
+                aria-label="Focus timer"
+                onClick={() => {
+                  setFocusPopOpen((v) => !v);
+                  setMoreActionsOpen(false);
+                }}
               >
-                Export ▾
+                <span className={`tasks-focus-clock${focusRunning ? " is-running" : ""}`}>
+                  {formatFocusClock(focusSecsLeft)}
+                </span>{" "}
+                ▾
               </button>
-              {exportOpen && (
-                <div className="rp-snooze-pop" role="menu" aria-label="Export or print tasks">
-                  <button type="button" className="rp-snooze-item" onClick={handleExportIcs}>
-                    Export .ics (VTODO)
+              {focusPopOpen && (
+                <div className="tasks-hdr-pop" role="dialog" aria-label="Focus timer controls">
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={() => {
+                      if (focusSecsLeft <= 0) setFocusSecsLeft(25 * 60);
+                      setFocusRunning((r) => !r);
+                    }}
+                  >
+                    {focusRunning ? "Pause Focus" : "Start Focus"}
                   </button>
-                  <button type="button" className="rp-snooze-item" onClick={handleExportMarkdown}>
-                    Export Markdown (.md)
-                  </button>
-                  <button type="button" className="rp-snooze-item" onClick={handlePrintTasks}>
-                    Print Task Sheet…
-                  </button>
+                  <div className="tasks-pop-row">
+                    <button
+                      type="button"
+                      className="qf-pill"
+                      onClick={() => {
+                        setFocusRunning(false);
+                        setFocusSecsLeft(25 * 60);
+                      }}
+                    >
+                      25m
+                    </button>
+                    <button
+                      type="button"
+                      className="qf-pill"
+                      onClick={() => {
+                        setFocusRunning(false);
+                        setFocusSecsLeft(15 * 60);
+                      }}
+                    >
+                      15m
+                    </button>
+                    <button
+                      type="button"
+                      className="qf-pill"
+                      onClick={() => {
+                        setFocusRunning(false);
+                        setFocusSecsLeft(5 * 60);
+                      }}
+                    >
+                      5m
+                    </button>
+                    <button
+                      type="button"
+                      className="qf-pill"
+                      onClick={() => {
+                        setFocusRunning(false);
+                        setFocusSecsLeft(25 * 60);
+                      }}
+                    >
+                      Reset
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
-            {scope.kind === "smart" && scope.filter === "overdue" && visibleTasks.length > 0 && (
-              <>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => void handleRescheduleOverdue(0)}
-                >
-                  Move → Today
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => void handleRescheduleOverdue(1)}
-                >
-                  Move → Tomorrow
-                </button>
-              </>
-            )}
-            {scope.kind === "list" &&
-              visibleTasks.some((t) => t.status !== "COMPLETED" && t.status !== "CANCELLED") && (
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => void handleCompleteAllInList()}
-                >
-                  Complete All
-                </button>
-              )}
-            {scope.kind === "list" && visibleTasks.length > 0 && lists.length > 1 && (
-              <select
-                className="tasks-select"
-                aria-label="Move all tasks to list"
-                defaultValue=""
-                onChange={(e) => {
-                  const v = e.currentTarget.value;
-                  e.currentTarget.value = "";
-                  if (v) void handleMoveAllInList(Number(v));
-                }}
-              >
-                <option value="">Move All to…</option>
-                {lists
-                  .filter((l) => l.id !== scope.listId)
-                  .map((l) => (
-                    <option key={l.id} value={l.id}>
-                      {l.name}
-                    </option>
-                  ))}
-              </select>
-            )}
-            {completedInScope > 0 && (
+            <div className="rp-pop-anchor" ref={morePopRef}>
               <button
                 type="button"
-                className="btn"
-                onClick={() => void handleClearCompleted()}
+                className={`btn tasks-more-btn${moreActionsOpen ? " active" : ""}`}
+                aria-label="More task actions"
+                aria-expanded={moreActionsOpen}
+                onClick={() => {
+                  setMoreActionsOpen((v) => !v);
+                  setFocusPopOpen(false);
+                }}
               >
-                Clear Completed
+                •••
               </button>
-            )}
+              {moreActionsOpen && (
+                <div className="tasks-hdr-pop tasks-more-pop" role="menu" aria-label="More task actions">
+                  <label className="ml-pop-lbl" htmlFor="tasks-sort-select">
+                    Sort by
+                  </label>
+                  <select
+                    id="tasks-sort-select"
+                    className="tasks-select"
+                    aria-label="Sort tasks"
+                    value={sortBy}
+                    onChange={(e) => {
+                      setSortBy(e.currentTarget.value as TaskSort);
+                      setMoreActionsOpen(false);
+                    }}
+                  >
+                    <option value="due">Due Date</option>
+                    <option value="priority">Priority</option>
+                    <option value="title">Title</option>
+                    <option value="updated">Recently Updated</option>
+                  </select>
+                  <div className="tasks-pop-div" />
+                  <span className="ml-pop-lbl">Export / Print</span>
+                  <button
+                    type="button"
+                    className="rp-snooze-item"
+                    disabled={visibleTasks.length === 0}
+                    onClick={handleExportIcs}
+                  >
+                    Export .ics (VTODO)
+                  </button>
+                  <button
+                    type="button"
+                    className="rp-snooze-item"
+                    disabled={visibleTasks.length === 0}
+                    onClick={handleExportMarkdown}
+                  >
+                    Export Markdown (.md)
+                  </button>
+                  <button
+                    type="button"
+                    className="rp-snooze-item"
+                    disabled={visibleTasks.length === 0}
+                    onClick={handlePrintTasks}
+                  >
+                    Print Task Sheet…
+                  </button>
+                  {((scope.kind === "smart" && scope.filter === "overdue" && visibleTasks.length > 0) ||
+                    (scope.kind === "list" &&
+                      visibleTasks.some((t) => t.status !== "COMPLETED" && t.status !== "CANCELLED")) ||
+                    (scope.kind === "list" && visibleTasks.length > 0 && lists.length > 1) ||
+                    completedInScope > 0) && (
+                    <>
+                      <div className="tasks-pop-div" />
+                      <span className="ml-pop-lbl">Bulk Actions</span>
+                      {scope.kind === "smart" && scope.filter === "overdue" && visibleTasks.length > 0 && (
+                        <>
+                          <button
+                            type="button"
+                            className="rp-snooze-item"
+                            onClick={() => {
+                              setMoreActionsOpen(false);
+                              void handleRescheduleOverdue(0);
+                            }}
+                          >
+                            Move Overdue → Today
+                          </button>
+                          <button
+                            type="button"
+                            className="rp-snooze-item"
+                            onClick={() => {
+                              setMoreActionsOpen(false);
+                              void handleRescheduleOverdue(1);
+                            }}
+                          >
+                            Move Overdue → Tomorrow
+                          </button>
+                        </>
+                      )}
+                      {scope.kind === "list" &&
+                        visibleTasks.some((t) => t.status !== "COMPLETED" && t.status !== "CANCELLED") && (
+                          <button
+                            type="button"
+                            className="rp-snooze-item"
+                            onClick={() => {
+                              setMoreActionsOpen(false);
+                              void handleCompleteAllInList();
+                            }}
+                          >
+                            Complete All in List
+                          </button>
+                        )}
+                      {scope.kind === "list" && visibleTasks.length > 0 && lists.length > 1 && (
+                        <select
+                          className="tasks-select"
+                          aria-label="Move all tasks to list"
+                          defaultValue=""
+                          onChange={(e) => {
+                            const v = e.currentTarget.value;
+                            e.currentTarget.value = "";
+                            setMoreActionsOpen(false);
+                            if (v) void handleMoveAllInList(Number(v));
+                          }}
+                        >
+                          <option value="">Move All to…</option>
+                          {lists
+                            .filter((l) => l.id !== scope.listId)
+                            .map((l) => (
+                              <option key={l.id} value={l.id}>
+                                {l.name}
+                              </option>
+                            ))}
+                        </select>
+                      )}
+                      {completedInScope > 0 && (
+                        <button
+                          type="button"
+                          className="rp-snooze-item"
+                          onClick={() => {
+                            setMoreActionsOpen(false);
+                            void handleClearCompleted();
+                          }}
+                        >
+                          Clear Completed
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </header>
 
@@ -1217,12 +1321,26 @@ export function TasksView({
               placeholder="New reminder… (press Enter to add)"
               aria-label="New task title"
               value={newTitle}
+              onFocus={() => setQaOptsOpen(true)}
               onChange={(e) => setNewTitle(e.currentTarget.value)}
             />
+            <button
+              type="button"
+              className={`btn tasks-qa-opt-btn${
+                qaOptsOpen || Boolean(newDate) || newPriority > 0 || Boolean(newRepeat) || Boolean(newListId)
+                  ? " active"
+                  : ""
+              }`}
+              aria-expanded={qaOptsOpen}
+              onClick={() => setQaOptsOpen((v) => !v)}
+            >
+              Options
+            </button>
             <button type="submit" className="btn primary" disabled={adding || !newTitle.trim()}>
               {adding ? "Adding…" : "Add"}
             </button>
           </div>
+          {(qaOptsOpen || Boolean(newDate) || newPriority > 0 || Boolean(newRepeat) || Boolean(newListId)) && (
           <div className="tasks-qa-opts">
             <button type="button" className="qf-pill" onClick={() => setNewDate(addDaysIso(0))}>
               Today
@@ -1287,6 +1405,7 @@ export function TasksView({
               </select>
             )}
           </div>
+          )}
         </form>
 
         {deletedTaskUndo && (

@@ -28,6 +28,9 @@ export type Command =
   | "delete"
   | "toggleRead"
   | "toggleFlag"
+  | "togglePin"
+  | "toggleJunk"
+  | "quickFollowUp"
   | "reply"
   | "replyAll"
   | "forward"
@@ -118,6 +121,15 @@ export function matchShortcut(
     case "l":
     case "L":
       return e.shiftKey ? "toggleFlag" : null;
+    case "p":
+    case "P":
+      return e.shiftKey ? "togglePin" : null;
+    case "j":
+    case "J":
+      return e.shiftKey ? "toggleJunk" : null;
+    case "t":
+    case "T":
+      return e.shiftKey ? "quickFollowUp" : null;
     // 03 §12's `⌘⇧S` — save the current search as a smart mailbox (§9 point 5).
     //
     // ⚠⚠ SHIFT IS REQUIRED, and the `⌥` branch above has already returned, so

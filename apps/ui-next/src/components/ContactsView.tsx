@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ContactInfo } from "../ipc/ContactInfo";
+import { HubMoreMenu } from "./HubMoreMenu";
 import {
   createMicrosoftGraphContact,
   deleteContactEntry,
@@ -230,6 +231,7 @@ export function ContactsView({
   const [dupReviewOpen, setDupReviewOpen] = useState(false);
   const [photoUrls, setPhotoUrls] = useState<Record<number, string | null>>({});
   const vcardInputRef = useRef<HTMLInputElement | null>(null);
+  const csvInputRef = useRef<HTMLInputElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const rowRefs = useRef<Record<number, HTMLButtonElement | null>>({});
 
@@ -1011,6 +1013,17 @@ export function ContactsView({
                   .catch((err) => setStatusError(String(err)));
               }}
             />
+            <input
+              ref={csvInputRef}
+              type="file"
+              accept=".csv,text/csv"
+              style={{ display: "none" }}
+              onChange={(e) => {
+                const file = e.currentTarget.files?.[0];
+                e.currentTarget.value = "";
+                if (file) void importCsvFile(file);
+              }}
+            />
             <button
               type="button"
               className="btn"
@@ -1038,73 +1051,86 @@ export function ContactsView({
             >
               {busy ? "Syncing…" : "Sync"}
             </button>
-            <button
-              type="button"
-              className="btn"
-              onClick={() => vcardInputRef.current?.click()}
+            <HubMoreMenu
+              label="Import / Export ▾"
+              ariaLabel="Import or export contacts"
+              align="left"
+              popClassName="contacts-io-pop"
             >
-              Import vCard
-            </button>
-            <button
-              type="button"
-              className="btn"
-              disabled={contacts.length === 0}
-              onClick={() => {
-                setStatusError(null);
-                setStatusInfo(null);
-                void exportContactsVcard()
-                  .then((vc) => {
-                    const blob = new Blob([vc], { type: "text/vcard;charset=utf-8" });
-                    const url = URL.createObjectURL(blob);
-                    const a = document.createElement("a");
-                    a.href = url;
-                    a.download = "amalgative-mail-contacts.vcf";
-                    a.click();
-                    URL.revokeObjectURL(url);
-                    setStatusInfo(`Exported ${String(contacts.length)} contact(s).`);
-                  })
-                  .catch((err) => setStatusError(String(err)));
-              }}
-            >
-              Export vCard
-            </button>
-            <button
-              type="button"
-              className="btn"
-              disabled={filtered.length === 0}
-              title="Export current view/group as CSV"
-              onClick={exportCsvFiltered}
-            >
-              Export CSV
-            </button>
-            <label
-              className="btn"
-              title="Import contacts from a CSV file (skips duplicates)"
-              style={{ cursor: "pointer", textAlign: "center" }}
-            >
-              Import CSV
-              <input
-                type="file"
-                accept=".csv,text/csv"
-                style={{ display: "none" }}
-                onChange={(e) => {
-                  const file = e.currentTarget.files?.[0];
-                  e.currentTarget.value = "";
-                  if (file) void importCsvFile(file);
-                }}
-              />
-            </label>
-            {activeScope.kind !== "all" && (
-              <button
-                type="button"
-                className="btn"
-                disabled={filtered.length === 0}
-                title="Export current filtered group as .vcf"
-                onClick={exportFilteredVcard}
-              >
-                Export Group .vcf
-              </button>
-            )}
+              {(close) => (
+                <>
+                  <button
+                    type="button"
+                    className="rp-snooze-item"
+                    onClick={() => {
+                      close();
+                      vcardInputRef.current?.click();
+                    }}
+                  >
+                    Import vCard (.vcf)
+                  </button>
+                  <button
+                    type="button"
+                    className="rp-snooze-item"
+                    onClick={() => {
+                      close();
+                      csvInputRef.current?.click();
+                    }}
+                  >
+                    Import CSV…
+                  </button>
+                  <div className="tasks-pop-div" />
+                  <button
+                    type="button"
+                    className="rp-snooze-item"
+                    disabled={contacts.length === 0}
+                    onClick={() => {
+                      close();
+                      setStatusError(null);
+                      setStatusInfo(null);
+                      void exportContactsVcard()
+                        .then((vc) => {
+                          const blob = new Blob([vc], { type: "text/vcard;charset=utf-8" });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement("a");
+                          a.href = url;
+                          a.download = "amalgative-mail-contacts.vcf";
+                          a.click();
+                          URL.revokeObjectURL(url);
+                          setStatusInfo(`Exported ${String(contacts.length)} contact(s).`);
+                        })
+                        .catch((err) => setStatusError(String(err)));
+                    }}
+                  >
+                    Export vCard (.vcf)
+                  </button>
+                  <button
+                    type="button"
+                    className="rp-snooze-item"
+                    disabled={filtered.length === 0}
+                    onClick={() => {
+                      close();
+                      exportCsvFiltered();
+                    }}
+                  >
+                    Export CSV
+                  </button>
+                  {activeScope.kind !== "all" && (
+                    <button
+                      type="button"
+                      className="rp-snooze-item"
+                      disabled={filtered.length === 0}
+                      onClick={() => {
+                        close();
+                        exportFilteredVcard();
+                      }}
+                    >
+                      Export Group .vcf
+                    </button>
+                  )}
+                </>
+              )}
+            </HubMoreMenu>
           </div>
           {statusInfo && (
             <div className="contacts-rail-note" role="status">
@@ -1147,40 +1173,70 @@ export function ContactsView({
           <span className="contacts-list-hdr-title">
             {activeScopeLabel} ({filtered.length})
           </span>
-          <select
-            className="contacts-sort-select"
-            aria-label="Sort contacts"
-            value={sortBy}
-            onChange={(e) => setSortBy(e.currentTarget.value as "name" | "last" | "org" | "vip")}
-          >
-            <option value="name">Name</option>
-            <option value="last">Last Name</option>
-            <option value="org">Org</option>
-            <option value="vip">VIP First</option>
-          </select>
-          <button
-            type="button"
-            className="contacts-grp-act"
-            title="Select multiple contacts"
-            onClick={() => {
-              setBulkMode((v) => {
-                if (v) setCheckedIds(new Set());
-                return !v;
-              });
-            }}
-          >
-            {bulkMode ? "Done" : "Select"}
-          </button>
-          {activeScope.kind !== "all" && (
-            <button
-              type="button"
-              className="contacts-grp-act"
-              title="Show all contacts"
-              onClick={() => setActiveScope({ kind: "all" })}
-            >
-              Clear
-            </button>
-          )}
+          <div className="contacts-list-hdr-acts">
+            {bulkMode && (
+              <button
+                type="button"
+                className="contacts-grp-act"
+                onClick={() => {
+                  setBulkMode(false);
+                  setCheckedIds(new Set());
+                }}
+              >
+                Done
+              </button>
+            )}
+            <HubMoreMenu ariaLabel="Contact list options" active={sortBy !== "name" || bulkMode}>
+              {(close) => (
+                <>
+                  <label className="ml-pop-lbl" htmlFor="contacts-sort-select">
+                    Sort by
+                  </label>
+                  <select
+                    id="contacts-sort-select"
+                    className="tasks-select"
+                    aria-label="Sort contacts"
+                    value={sortBy}
+                    onChange={(e) => {
+                      setSortBy(e.currentTarget.value as "name" | "last" | "org" | "vip");
+                      close();
+                    }}
+                  >
+                    <option value="name">Name</option>
+                    <option value="last">Last Name</option>
+                    <option value="org">Organization</option>
+                    <option value="vip">VIP First</option>
+                  </select>
+                  <div className="tasks-pop-div" />
+                  <button
+                    type="button"
+                    className="rp-snooze-item"
+                    onClick={() => {
+                      close();
+                      setBulkMode((v) => {
+                        if (v) setCheckedIds(new Set());
+                        return !v;
+                      });
+                    }}
+                  >
+                    {bulkMode ? "Exit Multi-Select" : "Select Multiple…"}
+                  </button>
+                  {activeScope.kind !== "all" && (
+                    <button
+                      type="button"
+                      className="rp-snooze-item"
+                      onClick={() => {
+                        close();
+                        setActiveScope({ kind: "all" });
+                      }}
+                    >
+                      Show All Contacts
+                    </button>
+                  )}
+                </>
+              )}
+            </HubMoreMenu>
+          </div>
         </div>
         {bulkMode && (
           <div className="contacts-bulk-bar">
@@ -1633,23 +1689,6 @@ export function ContactsView({
                 </div>
               </div>
               <div className="contact-card-actions">
-                {selected.emails[0] && (
-                  <button
-                    type="button"
-                    className="btn primary"
-                    onClick={() => onComposeTo(selected.emails[0]!)}
-                  >
-                    <Icon name="compose" size={14} />
-                    <span>Send Email</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => void toggleVipQuick(selected)}
-                >
-                  {selected.isVip ? "Remove VIP" : "Mark VIP"}
-                </button>
                 <input
                   ref={photoInputRef}
                   type="file"
@@ -1661,50 +1700,87 @@ export function ContactsView({
                     if (file) void handlePhotoFile(Number(selected.id), file);
                   }}
                 />
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => photoInputRef.current?.click()}
-                >
-                  Photo
-                </button>
-                {photoUrls[Number(selected.id)] && (
+                {selected.emails[0] && (
                   <button
                     type="button"
-                    className="btn"
-                    onClick={() => void handleRemovePhoto(Number(selected.id))}
+                    className="btn primary"
+                    onClick={() => onComposeTo(selected.emails[0]!)}
                   >
-                    Remove Photo
+                    <Icon name="compose" size={14} />
+                    <span>Send Email</span>
                   </button>
                 )}
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => {
-                    const lines: string[] = [selected.displayName];
-                    const role = [selected.title, selected.organization].filter(Boolean).join(" · ");
-                    if (role) lines.push(role);
-                    for (const em of selected.emails) lines.push(`Email: ${em}`);
-                    for (const ph of selected.phones) lines.push(`Phone: ${ph}`);
-                    if (selected.birthday) lines.push(`Birthday: ${selected.birthday}`);
-                    for (const adr of selected.addresses ?? []) lines.push(`Address: ${adr.replace(/\s*\n\s*/g, ", ")}`);
-                    if (selected.notes?.trim()) lines.push(`Notes: ${selected.notes.trim()}`);
-                    copyText("card", lines.join("\n"), "contact card");
-                  }}
-                >
-                  {copiedField === "card" ? "Copied" : "Copy Card"}
-                </button>
                 <button type="button" className="btn" onClick={() => startEdit(selected)}>
                   Edit
                 </button>
-                <button
-                  type="button"
-                  className="btn danger"
-                  disabled={busy}
-                  onClick={() => void removeSelected()}
-                >
-                  Delete
-                </button>
+                <HubMoreMenu ariaLabel="More contact actions">
+                  {(close) => (
+                    <>
+                      <button
+                        type="button"
+                        className="rp-snooze-item"
+                        onClick={() => {
+                          close();
+                          void toggleVipQuick(selected);
+                        }}
+                      >
+                        {selected.isVip ? "Remove VIP" : "Mark VIP"}
+                      </button>
+                      <button
+                        type="button"
+                        className="rp-snooze-item"
+                        onClick={() => {
+                          close();
+                          photoInputRef.current?.click();
+                        }}
+                      >
+                        Change Photo…
+                      </button>
+                      {photoUrls[Number(selected.id)] && (
+                        <button
+                          type="button"
+                          className="rp-snooze-item"
+                          onClick={() => {
+                            close();
+                            void handleRemovePhoto(Number(selected.id));
+                          }}
+                        >
+                          Remove Photo
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="rp-snooze-item"
+                        onClick={() => {
+                          const lines: string[] = [selected.displayName];
+                          const role = [selected.title, selected.organization].filter(Boolean).join(" · ");
+                          if (role) lines.push(role);
+                          for (const em of selected.emails) lines.push(`Email: ${em}`);
+                          for (const ph of selected.phones) lines.push(`Phone: ${ph}`);
+                          if (selected.birthday) lines.push(`Birthday: ${selected.birthday}`);
+                          for (const adr of selected.addresses ?? []) lines.push(`Address: ${adr.replace(/\s*\n\s*/g, ", ")}`);
+                          if (selected.notes?.trim()) lines.push(`Notes: ${selected.notes.trim()}`);
+                          copyText("card", lines.join("\n"), "contact card");
+                          close();
+                        }}
+                      >
+                        {copiedField === "card" ? "Copied ✓" : "Copy Card"}
+                      </button>
+                      <div className="tasks-pop-div" />
+                      <button
+                        type="button"
+                        className="rp-snooze-item hub-menu-danger"
+                        disabled={busy}
+                        onClick={() => {
+                          close();
+                          void removeSelected();
+                        }}
+                      >
+                        Delete Contact
+                      </button>
+                    </>
+                  )}
+                </HubMoreMenu>
               </div>
             </div>
 

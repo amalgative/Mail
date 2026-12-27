@@ -6,6 +6,7 @@ import {
   type AmalgativeMentionDto,
 } from "../lib/store";
 import { Icon } from "./Icon";
+import { HubMoreMenu } from "./HubMoreMenu";
 
 interface Props {
   readonly onUnreadChange?: (count: number) => void;
@@ -124,12 +125,7 @@ export function MentionsView({ onUnreadChange }: Props) {
   return (
     <section className="mentions-view" aria-label="Amalgative Mentions">
       <div className="mentions-header">
-        <div>
-          <h2>Mentions</h2>
-          <p className="shint">
-            Live @mentions from Amalgative Redline, Draft, and Sequence. Kept separate from your Inbox.
-          </p>
-        </div>
+        <h2>Mentions ({shownItems.length})</h2>
         <div className="mentions-controls">
           <input
             type="search"
@@ -155,24 +151,59 @@ export function MentionsView({ onUnreadChange }: Props) {
               All
             </button>
           </div>
-          {shownItems.length > 0 && (
-            <>
-              <button type="button" className="btn" onClick={copySummary}>
-                Copy Summary
-              </button>
-              <button type="button" className="btn" onClick={exportCsv}>
-                Export CSV
-              </button>
-            </>
-          )}
-          {unreadItems.length > 0 && (
-            <button type="button" className="btn" onClick={() => void markAllRead()}>
-              Mark All Read ({unreadItems.length})
-            </button>
-          )}
-          <button type="button" className="btn" onClick={() => void refresh()}>
-            Refresh
-          </button>
+          <HubMoreMenu ariaLabel="More mention actions">
+            {(close) => (
+              <>
+                {unreadItems.length > 0 && (
+                  <button
+                    type="button"
+                    className="rp-snooze-item"
+                    onClick={() => {
+                      close();
+                      void markAllRead();
+                    }}
+                  >
+                    Mark All Read ({unreadItems.length})
+                  </button>
+                )}
+                {shownItems.length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      className="rp-snooze-item"
+                      onClick={() => {
+                        close();
+                        copySummary();
+                      }}
+                    >
+                      Copy Summary
+                    </button>
+                    <button
+                      type="button"
+                      className="rp-snooze-item"
+                      onClick={() => {
+                        close();
+                        exportCsv();
+                      }}
+                    >
+                      Export CSV
+                    </button>
+                  </>
+                )}
+                <div className="tasks-pop-div" />
+                <button
+                  type="button"
+                  className="rp-snooze-item"
+                  onClick={() => {
+                    close();
+                    void refresh();
+                  }}
+                >
+                  Refresh
+                </button>
+              </>
+            )}
+          </HubMoreMenu>
         </div>
       </div>
 

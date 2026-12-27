@@ -537,6 +537,7 @@ export function Compose() {
   const [meetingLocation, setMeetingLocation] = useState("");
   const [richText, setRichText] = useState(true);
   const [showTextBar, setShowTextBar] = useState(() => composeUiInit.showTextBar);
+  const [fmtMoreOpen, setFmtMoreOpen] = useState(false);
   const [pastePlain, setPastePlain] = useState<boolean>(() => getPastePlainPref());
   const forcePlainPasteRef = useRef(false);
   const [findOpen, setFindOpen] = useState(false);
@@ -3133,47 +3134,18 @@ export function Compose() {
         </div>
       </div>
 
-      {/* Full-featured drop-down text formatting bar right below Subject */}
+      {/* Slim text formatting bar right below Subject (essential tools + More toggle) */}
       <div
         className={`fmt fmt-bar${!showTextBar ? " is-collapsed" : ""}`}
         id="c-fmt"
         role="toolbar"
         aria-label="Text formatting"
       >
-        <select
-          className="fmt-select"
-          aria-label="Font family"
-          defaultValue=""
-          onChange={(e) => {
-            if (e.target.value) runExec("fontName", e.target.value);
-          }}
-        >
-          <option value="">Font</option>
-          <option value="sans-serif">Sans-serif</option>
-          <option value="serif">Serif</option>
-          <option value="monospace">Monospace</option>
-          <option value="Georgia">Georgia</option>
-          <option value="DejaVu Sans">DejaVu Sans</option>
-        </select>
-        <select
-          className="fmt-select"
-          aria-label="Font size"
-          defaultValue="3"
-          onChange={(e) => runExec("fontSize", e.target.value)}
-        >
-          <option value="2">Small</option>
-          <option value="3">Normal</option>
-          <option value="4">Medium</option>
-          <option value="5">Large</option>
-          <option value="6">Huge</option>
-        </select>
-        <span className="fmt-sep" aria-hidden="true" />
         {(
           [
             { cmd: "bold", label: "Bold", text: "B", style: { fontWeight: 700 } },
             { cmd: "italic", label: "Italic", text: "I", style: { fontStyle: "italic" } },
             { cmd: "underline", label: "Underline", text: "U", style: { textDecoration: "underline" } },
-            { cmd: "strikeThrough", label: "Strikethrough", text: "S", style: { textDecoration: "line-through" } },
           ] as const
         ).map((b) => (
           <button
@@ -3189,37 +3161,6 @@ export function Compose() {
             {b.text}
           </button>
         ))}
-        <button
-          type="button"
-          className="tb fmt-btn"
-          aria-label="Inline code"
-          title="Inline code"
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => {
-            const sel = window.getSelection();
-            const txt = sel && sel.rangeCount > 0 ? sel.toString() : "";
-            runExec("insertHTML", txt ? `<code>${txt.replace(/</g, "&lt;")}</code>` : "<code>code</code>");
-          }}
-        >
-          &lt;/&gt;
-        </button>
-        <span className="fmt-sep" aria-hidden="true" />
-        <label className="fmt-color-btn" title="Text colour" aria-label="Text colour">
-          <span>A</span>
-          <input
-            type="color"
-            defaultValue="#111111"
-            onChange={(e) => runExec("foreColor", e.target.value)}
-          />
-        </label>
-        <label className="fmt-color-btn" title="Highlight colour" aria-label="Highlight colour">
-          <span className="fmt-hl">A</span>
-          <input
-            type="color"
-            defaultValue="#FFF176"
-            onChange={(e) => runExec("hiliteColor", e.target.value)}
-          />
-        </label>
         <span className="fmt-sep" aria-hidden="true" />
         <button
           type="button"
@@ -3241,67 +3182,6 @@ export function Compose() {
         >
           <Icon name="listNumbered" size={14} />
         </button>
-        <button
-          type="button"
-          className="tb fmt-btn"
-          aria-label="Blockquote"
-          title="Blockquote"
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => runExec("formatBlock", "BLOCKQUOTE")}
-        >
-          &ldquo;
-        </button>
-        <button
-          type="button"
-          className="tb fmt-btn"
-          aria-label="Outdent"
-          title="Decrease indent"
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => runExec("outdent")}
-        >
-          &#8676;
-        </button>
-        <button
-          type="button"
-          className="tb fmt-btn"
-          aria-label="Indent"
-          title="Increase indent"
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => runExec("indent")}
-        >
-          &#8677;
-        </button>
-        <span className="fmt-sep" aria-hidden="true" />
-        <button
-          type="button"
-          className="tb fmt-btn"
-          aria-label="Align left"
-          title="Align left"
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => runExec("justifyLeft")}
-        >
-          &#8678;
-        </button>
-        <button
-          type="button"
-          className="tb fmt-btn"
-          aria-label="Align center"
-          title="Align center"
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => runExec("justifyCenter")}
-        >
-          &#8596;
-        </button>
-        <button
-          type="button"
-          className="tb fmt-btn"
-          aria-label="Align right"
-          title="Align right"
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => runExec("justifyRight")}
-        >
-          &#8680;
-        </button>
         <span className="fmt-sep" aria-hidden="true" />
         <button
           type="button"
@@ -3319,16 +3199,6 @@ export function Compose() {
         <button
           type="button"
           className="tb fmt-btn"
-          aria-label="Insert horizontal line"
-          title="Horizontal rule"
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => runExec("insertHorizontalRule")}
-        >
-          &mdash;
-        </button>
-        <button
-          type="button"
-          className="tb fmt-btn"
           aria-label="Clear formatting"
           title="Clear formatting"
           onMouseDown={(e) => e.preventDefault()}
@@ -3336,6 +3206,159 @@ export function Compose() {
         >
           T&#215;
         </button>
+        <button
+          type="button"
+          className={`tb fmt-more-btn${fmtMoreOpen ? " is-active" : ""}`}
+          aria-expanded={fmtMoreOpen}
+          title={fmtMoreOpen ? "Hide extra formatting tools" : "Show font, colour, alignment & code tools"}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => setFmtMoreOpen((v) => !v)}
+        >
+          {fmtMoreOpen ? "Less ▴" : "More ▾"}
+        </button>
+        {fmtMoreOpen && (
+          <>
+            <span className="fmt-sep" aria-hidden="true" />
+            <select
+              className="fmt-select"
+              aria-label="Font family"
+              defaultValue=""
+              onChange={(e) => {
+                if (e.target.value) runExec("fontName", e.target.value);
+              }}
+            >
+              <option value="">Font</option>
+              <option value="sans-serif">Sans-serif</option>
+              <option value="serif">Serif</option>
+              <option value="monospace">Monospace</option>
+              <option value="Georgia">Georgia</option>
+              <option value="DejaVu Sans">DejaVu Sans</option>
+            </select>
+            <select
+              className="fmt-select"
+              aria-label="Font size"
+              defaultValue="3"
+              onChange={(e) => runExec("fontSize", e.target.value)}
+            >
+              <option value="2">Small</option>
+              <option value="3">Normal</option>
+              <option value="4">Medium</option>
+              <option value="5">Large</option>
+              <option value="6">Huge</option>
+            </select>
+            <button
+              type="button"
+              className="tb fmt-btn"
+              aria-label="Strikethrough"
+              title="Strikethrough"
+              style={{ textDecoration: "line-through" }}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => runExec("strikeThrough")}
+            >
+              S
+            </button>
+            <button
+              type="button"
+              className="tb fmt-btn"
+              aria-label="Inline code"
+              title="Inline code"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                const sel = window.getSelection();
+                const txt = sel && sel.rangeCount > 0 ? sel.toString() : "";
+                runExec("insertHTML", txt ? `<code>${txt.replace(/</g, "&lt;")}</code>` : "<code>code</code>");
+              }}
+            >
+              &lt;/&gt;
+            </button>
+            <label className="fmt-color-btn" title="Text colour" aria-label="Text colour">
+              <span>A</span>
+              <input
+                type="color"
+                defaultValue="#111111"
+                onChange={(e) => runExec("foreColor", e.target.value)}
+              />
+            </label>
+            <label className="fmt-color-btn" title="Highlight colour" aria-label="Highlight colour">
+              <span className="fmt-hl">A</span>
+              <input
+                type="color"
+                defaultValue="#FFF176"
+                onChange={(e) => runExec("hiliteColor", e.target.value)}
+              />
+            </label>
+            <button
+              type="button"
+              className="tb fmt-btn"
+              aria-label="Blockquote"
+              title="Blockquote"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => runExec("formatBlock", "BLOCKQUOTE")}
+            >
+              &ldquo;
+            </button>
+            <button
+              type="button"
+              className="tb fmt-btn"
+              aria-label="Outdent"
+              title="Decrease indent"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => runExec("outdent")}
+            >
+              &#8676;
+            </button>
+            <button
+              type="button"
+              className="tb fmt-btn"
+              aria-label="Indent"
+              title="Increase indent"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => runExec("indent")}
+            >
+              &#8677;
+            </button>
+            <button
+              type="button"
+              className="tb fmt-btn"
+              aria-label="Align left"
+              title="Align left"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => runExec("justifyLeft")}
+            >
+              &#8678;
+            </button>
+            <button
+              type="button"
+              className="tb fmt-btn"
+              aria-label="Align center"
+              title="Align center"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => runExec("justifyCenter")}
+            >
+              &#8596;
+            </button>
+            <button
+              type="button"
+              className="tb fmt-btn"
+              aria-label="Align right"
+              title="Align right"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => runExec("justifyRight")}
+            >
+              &#8680;
+            </button>
+            <button
+              type="button"
+              className="tb fmt-btn"
+              aria-label="Insert horizontal line"
+              title="Horizontal rule"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => runExec("insertHorizontalRule")}
+            >
+              &mdash;
+            </button>
+          </>
+        )}
         {linkOpen && (
           <div className="fmt-link-inline">
             <input
@@ -3948,43 +3971,95 @@ export function Compose() {
           )}
         {!undo && draftId !== null && (
           <>
-            {draftRevs.length > 0 && (
+            {(draftRevs.length > 0 || draftId !== null || bodyRef.current?.innerText?.trim() || mdText.trim()) && (
               <span className="rp-pop-anchor">
                 <button
                   type="button"
                   className="btn-draft"
                   onClick={() => setRevOpen((v) => !v)}
                 >
-                  History ({draftRevs.length})
+                  {draftRevs.length > 0 ? `History (${draftRevs.length})` : "Snapshots"}
                 </button>
                 {revOpen && (
                   <div className="conn-activity-pop" style={{ left: 0, right: "auto" }} role="menu" aria-label="Draft history">
                     <div className="conn-activity-hdr">
                       <strong>Draft Snapshots</strong>
-                      <button type="button" className="btn" onClick={() => setRevOpen(false)}>Close</button>
+                      <div style={{ display: "inline-flex", gap: 4 }}>
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => {
+                            const plainBody = markdownMode ? mdText : (bodyRef.current?.innerText ?? "");
+                            const htmlBody = markdownMode ? null : (bodyRef.current?.innerHTML ?? null);
+                            const snap = { ts: Date.now(), subject, bodyPlain: plainBody, bodyHtml: htmlBody, richText };
+                            setDraftRevs((prev) => {
+                              const next = [snap, ...prev].slice(0, 10);
+                              if (draftId !== null) {
+                                try {
+                                  localStorage.setItem(`lm-mail:draft-revs:${String(draftId)}`, JSON.stringify(next));
+                                } catch {
+                                  // ignore
+                                }
+                              }
+                              return next;
+                            });
+                            setStatus("Saved draft snapshot");
+                          }}
+                        >
+                          Save Snapshot
+                        </button>
+                        {draftRevs.length > 0 && (
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => {
+                              setDraftRevs([]);
+                              if (draftId !== null) {
+                                try {
+                                  localStorage.removeItem(`lm-mail:draft-revs:${String(draftId)}`);
+                                } catch {
+                                  // ignore
+                                }
+                              }
+                              setStatus("Cleared draft snapshots");
+                            }}
+                          >
+                            Clear
+                          </button>
+                        )}
+                        <button type="button" className="btn" onClick={() => setRevOpen(false)}>Close</button>
+                      </div>
                     </div>
-                    {draftRevs.map((rv, i) => (
-                      <button
-                        key={rv.ts}
-                        type="button"
-                        className="rp-snooze-item"
-                        onClick={() => {
-                          setSubject(rv.subject);
-                          setRichText(rv.richText);
-                          if (bodyRef.current) {
-                            if (rv.richText && rv.bodyHtml) bodyRef.current.innerHTML = rv.bodyHtml;
-                            else bodyRef.current.innerText = rv.bodyPlain;
-                          }
-                          setRevOpen(false);
-                          setStatus(`Restored snapshot #${i + 1}`);
-                          markDirty();
-                        }}
-                      >
-                        {new Date(rv.ts).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" })}
-                        {" — "}
-                        {(rv.bodyPlain || rv.subject || "(empty)").slice(0, 32)}
-                      </button>
-                    ))}
+                    {draftRevs.length === 0 ? (
+                      <div className="prefs-note" style={{ padding: "8px 10px" }}>
+                        No snapshots yet. Click Save Snapshot to checkpoint your draft.
+                      </div>
+                    ) : (
+                      draftRevs.map((rv, i) => (
+                        <button
+                          key={rv.ts}
+                          type="button"
+                          className="rp-snooze-item"
+                          onClick={() => {
+                            setSubject(rv.subject);
+                            setRichText(rv.richText);
+                            if (markdownMode) {
+                              setMdText(rv.bodyPlain);
+                            } else if (bodyRef.current) {
+                              if (rv.richText && rv.bodyHtml) bodyRef.current.innerHTML = rv.bodyHtml;
+                              else bodyRef.current.innerText = rv.bodyPlain;
+                            }
+                            setRevOpen(false);
+                            setStatus(`Restored snapshot #${i + 1}`);
+                            markDirty();
+                          }}
+                        >
+                          {new Date(rv.ts).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" })}
+                          {" — "}
+                          {(rv.bodyPlain || rv.subject || "(empty)").slice(0, 32)}
+                        </button>
+                      ))
+                    )}
                   </div>
                 )}
               </span>

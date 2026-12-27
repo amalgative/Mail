@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { SnoozedItem } from "../ipc/SnoozedItem";
 import { getSnoozePresetsPref } from "../lib/prefs";
 import { Icon } from "./Icon";
+import { HubMoreMenu } from "./HubMoreMenu";
 
 function formatWakeCountdown(untilUtc: number, nowSec: number): string {
   const diff = untilUtc - nowSec;
@@ -95,12 +96,7 @@ export function SnoozedView({
   return (
     <div className="outbox-pane" role="region" aria-label="Snoozed messages">
       <div className="outbox-head">
-        <div>
-          <h2>Snoozed ({visibleItems.length}{query.trim() ? ` / ${items.length}` : ""})</h2>
-          <p className="outbox-sub">
-            Snoozed emails stay hidden from Inbox and resurface unread when their wake-up time arrives.
-          </p>
-        </div>
+        <h2>Snoozed ({visibleItems.length}{query.trim() ? ` / ${items.length}` : ""})</h2>
         {items.length > 0 && (
           <div className="subs-controls">
             <input
@@ -111,29 +107,44 @@ export function SnoozedView({
               value={query}
               onChange={(e) => setQuery(e.currentTarget.value)}
             />
-            <select
-              className="tasks-select"
-              aria-label="Sort snoozed messages"
-              value={sortBy}
-              onChange={(e) => setSortBy(e.currentTarget.value as "soonest" | "latest" | "subject")}
-            >
-              <option value="soonest">Soonest first</option>
-              <option value="latest">Latest first</option>
-              <option value="subject">Subject A–Z</option>
-            </select>
-            <button
-              type="button"
-              className="btn"
-              disabled={bulkBusy || visibleItems.length === 0}
-              onClick={() => {
-                setBulkBusy(true);
-                void Promise.all(visibleItems.map((it) => onUnsnooze(Number(it.messageId)))).finally(
-                  () => setBulkBusy(false),
-                );
-              }}
-            >
-              Unsnooze All ({visibleItems.length})
-            </button>
+            <HubMoreMenu ariaLabel="More snoozed actions">
+              {(close) => (
+                <>
+                  <label className="ml-pop-lbl" htmlFor="snoozed-sort-select">
+                    Sort by
+                  </label>
+                  <select
+                    id="snoozed-sort-select"
+                    className="tasks-select"
+                    aria-label="Sort snoozed messages"
+                    value={sortBy}
+                    onChange={(e) => {
+                      setSortBy(e.currentTarget.value as "soonest" | "latest" | "subject");
+                      close();
+                    }}
+                  >
+                    <option value="soonest">Soonest first</option>
+                    <option value="latest">Latest first</option>
+                    <option value="subject">Subject A–Z</option>
+                  </select>
+                  <div className="tasks-pop-div" />
+                  <button
+                    type="button"
+                    className="rp-snooze-item"
+                    disabled={bulkBusy || visibleItems.length === 0}
+                    onClick={() => {
+                      close();
+                      setBulkBusy(true);
+                      void Promise.all(visibleItems.map((it) => onUnsnooze(Number(it.messageId)))).finally(
+                        () => setBulkBusy(false),
+                      );
+                    }}
+                  >
+                    Unsnooze All ({visibleItems.length})
+                  </button>
+                </>
+              )}
+            </HubMoreMenu>
           </div>
         )}
       </div>

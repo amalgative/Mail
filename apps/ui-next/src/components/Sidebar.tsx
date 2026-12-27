@@ -402,7 +402,26 @@ export function Sidebar(p: Props) {
   const [newSmartErr, setNewSmartErr] = useState<string | null>(null);
   const [addingFolderAcct, setAddingFolderAcct] = useState<number | null>(null);
   const [folderQuery, setFolderQuery] = useState("");
+  const [folderSearchOpen, setFolderSearchOpen] = useState(false);
   const [unreadFoldersOnly, setUnreadFoldersOnly] = useState(false);
+  const [showAllFavs, setShowAllFavs] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("lm-sb-show-all-favs") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const toggleShowAllFavs = () => {
+    setShowAllFavs((v) => {
+      const next = !v;
+      try {
+        localStorage.setItem("lm-sb-show-all-favs", next ? "1" : "0");
+      } catch {
+        // ignore storage failures
+      }
+      return next;
+    });
+  };
   const [addingSubfolderParent, setAddingSubfolderParent] = useState<{
     accountId: number;
     parentId: number;
@@ -582,10 +601,33 @@ export function Sidebar(p: Props) {
       );
       const totalInboxUnread = inboxes.reduce((sum, b) => sum + b.unread, 0);
       const favOpen = p.expanded.has("All Inboxes");
+      const favSecCollapsed = p.collapsed.has("sec:favourites");
       out.push(
-        <div key="fav-sec" className="sec">
-          <span className="lbl">Favourites</span>
-        </div>,
+        <AccountSection
+          key="fav-sec"
+          label="Favourites"
+          isAccount
+          chevron={{ open: !favSecCollapsed }}
+          sectionProps={{
+            role: "button",
+            tabIndex: 0,
+            "aria-expanded": !favSecCollapsed,
+            title: favSecCollapsed ? "Expand Favourites" : "Collapse Favourites",
+            onClick: () => p.onToggleSection("sec:favourites"),
+            onKeyDown: (e: React.KeyboardEvent) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                p.onToggleSection("sec:favourites");
+              }
+            },
+          }}
+          {...(favSecCollapsed && totalInboxUnread > 0
+            ? { count: <span className="sec-count">{totalInboxUnread}</span> }
+            : {})}
+        />,
+      );
+      if (!favSecCollapsed) {
+      out.push(
         <div
           key="fav-all-inboxes"
           className="row"
@@ -687,122 +729,147 @@ export function Sidebar(p: Props) {
           <span className="lbl">Unread</span>
         </div>,
       );
+      const secondaryFavs: {
+        key: string;
+        showDirect: boolean;
+        node: React.ReactNode;
+      }[] = [];
       if (p.onSelectScheduled) {
-        out.push(
-          <div
-            key="fav-scheduled"
-            className="row"
-            role="button"
-            tabIndex={0}
-            aria-selected={Boolean(p.scheduledOpen)}
-            onClick={() => p.onSelectScheduled!()}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                p.onSelectScheduled!();
-              }
-            }}
-          >
-            <Icon name="clock" />
-            <span className="lbl">Scheduled</span>
-            {(p.scheduledCount ?? 0) > 0 && (
-              <span className="count">{p.scheduledCount}</span>
-            )}
-          </div>,
-        );
+        secondaryFavs.push({
+          key: "fav-scheduled",
+          showDirect: Boolean(p.scheduledOpen) || (p.scheduledCount ?? 0) > 0,
+          node: (
+            <div
+              key="fav-scheduled"
+              className="row"
+              role="button"
+              tabIndex={0}
+              aria-selected={Boolean(p.scheduledOpen)}
+              onClick={() => p.onSelectScheduled!()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  p.onSelectScheduled!();
+                }
+              }}
+            >
+              <Icon name="clock" />
+              <span className="lbl">Scheduled</span>
+              {(p.scheduledCount ?? 0) > 0 && (
+                <span className="count">{p.scheduledCount}</span>
+              )}
+            </div>
+          ),
+        });
       }
       if (p.onSelectMentions) {
-        out.push(
-          <div
-            key="fav-mentions"
-            className="row"
-            role="button"
-            tabIndex={0}
-            aria-selected={Boolean(p.mentionsOpen)}
-            onClick={() => p.onSelectMentions!()}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                p.onSelectMentions!();
-              }
-            }}
-          >
-            <Icon name="sparkles" />
-            <span className="lbl">Mentions</span>
-            {(p.mentionsCount ?? 0) > 0 && (
-              <span className="count">{p.mentionsCount}</span>
-            )}
-          </div>,
-        );
+        secondaryFavs.push({
+          key: "fav-mentions",
+          showDirect: Boolean(p.mentionsOpen) || (p.mentionsCount ?? 0) > 0,
+          node: (
+            <div
+              key="fav-mentions"
+              className="row"
+              role="button"
+              tabIndex={0}
+              aria-selected={Boolean(p.mentionsOpen)}
+              onClick={() => p.onSelectMentions!()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  p.onSelectMentions!();
+                }
+              }}
+            >
+              <Icon name="sparkles" />
+              <span className="lbl">Mentions</span>
+              {(p.mentionsCount ?? 0) > 0 && (
+                <span className="count">{p.mentionsCount}</span>
+              )}
+            </div>
+          ),
+        });
       }
       if (p.onSelectSnoozed) {
-        out.push(
-          <div
-            key="fav-snoozed"
-            className="row"
-            role="button"
-            tabIndex={0}
-            aria-selected={Boolean(p.snoozedOpen)}
-            onClick={() => p.onSelectSnoozed!()}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                p.onSelectSnoozed!();
-              }
-            }}
-          >
-            <Icon name="clock" />
-            <span className="lbl">Snoozed</span>
-            {(p.snoozedCount ?? 0) > 0 && (
-              <span className="count">{p.snoozedCount}</span>
-            )}
-          </div>,
-        );
+        secondaryFavs.push({
+          key: "fav-snoozed",
+          showDirect: Boolean(p.snoozedOpen) || (p.snoozedCount ?? 0) > 0,
+          node: (
+            <div
+              key="fav-snoozed"
+              className="row"
+              role="button"
+              tabIndex={0}
+              aria-selected={Boolean(p.snoozedOpen)}
+              onClick={() => p.onSelectSnoozed!()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  p.onSelectSnoozed!();
+                }
+              }}
+            >
+              <Icon name="clock" />
+              <span className="lbl">Snoozed</span>
+              {(p.snoozedCount ?? 0) > 0 && (
+                <span className="count">{p.snoozedCount}</span>
+              )}
+            </div>
+          ),
+        });
       }
       if (p.onSelectFollowUps) {
-        out.push(
-          <div
-            key="fav-followups"
-            className="row"
-            role="button"
-            tabIndex={0}
-            aria-selected={Boolean(p.followUpsOpen)}
-            onClick={() => p.onSelectFollowUps!()}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                p.onSelectFollowUps!();
-              }
-            }}
-          >
-            <Icon name="clock" />
-            <span className="lbl">Follow-Ups</span>
-            {(p.followUpsCount ?? 0) > 0 && (
-              <span className="count">{p.followUpsCount}</span>
-            )}
-          </div>,
-        );
+        secondaryFavs.push({
+          key: "fav-followups",
+          showDirect: Boolean(p.followUpsOpen) || (p.followUpsCount ?? 0) > 0,
+          node: (
+            <div
+              key="fav-followups"
+              className="row"
+              role="button"
+              tabIndex={0}
+              aria-selected={Boolean(p.followUpsOpen)}
+              onClick={() => p.onSelectFollowUps!()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  p.onSelectFollowUps!();
+                }
+              }}
+            >
+              <Icon name="clock" />
+              <span className="lbl">Follow-Ups</span>
+              {(p.followUpsCount ?? 0) > 0 && (
+                <span className="count">{p.followUpsCount}</span>
+              )}
+            </div>
+          ),
+        });
       }
       if (p.onSelectSubscriptions) {
-        out.push(
-          <div
-            key="fav-subscriptions"
-            className="row"
-            role="button"
-            tabIndex={0}
-            aria-selected={Boolean(p.subscriptionsOpen)}
-            onClick={() => p.onSelectSubscriptions!()}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                p.onSelectSubscriptions!();
-              }
-            }}
-          >
-            <Icon name="envelope" />
-            <span className="lbl">Subscriptions</span>
-          </div>,
-        );
+        secondaryFavs.push({
+          key: "fav-subscriptions",
+          showDirect: Boolean(p.subscriptionsOpen),
+          node: (
+            <div
+              key="fav-subscriptions"
+              className="row"
+              role="button"
+              tabIndex={0}
+              aria-selected={Boolean(p.subscriptionsOpen)}
+              onClick={() => p.onSelectSubscriptions!()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  p.onSelectSubscriptions!();
+                }
+              }}
+            >
+              <Icon name="envelope" />
+              <span className="lbl">Subscriptions</span>
+            </div>
+          ),
+        });
       }
       if (p.onSelectDrafts) {
         out.push(
@@ -856,23 +923,55 @@ export function Sidebar(p: Props) {
         );
       }
       if (p.onSelectAttachments) {
+        secondaryFavs.push({
+          key: "fav-attachments",
+          showDirect: Boolean(p.attachmentsOpen),
+          node: (
+            <div
+              key="fav-attachments"
+              className="row"
+              role="button"
+              tabIndex={0}
+              aria-selected={Boolean(p.attachmentsOpen)}
+              onClick={() => p.onSelectAttachments!()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  p.onSelectAttachments!();
+                }
+              }}
+            >
+              <Icon name="paperclip" />
+              <span className="lbl">Attachments</span>
+            </div>
+          ),
+        });
+      }
+      const hiddenSecondaryCount = secondaryFavs.filter((item) => !item.showDirect).length;
+      for (const item of secondaryFavs) {
+        if (item.showDirect || showAllFavs) {
+          out.push(item.node);
+        }
+      }
+      if (hiddenSecondaryCount > 0) {
         out.push(
           <div
-            key="fav-attachments"
-            className="row"
+            key="fav-more-toggle"
+            className="row sb-more-row"
             role="button"
             tabIndex={0}
-            aria-selected={Boolean(p.attachmentsOpen)}
-            onClick={() => p.onSelectAttachments!()}
+            aria-expanded={showAllFavs}
+            onClick={toggleShowAllFavs}
             onKeyDown={(e) => {
               if (e.key === "Enter" || e.key === " ") {
                 e.preventDefault();
-                p.onSelectAttachments!();
+                toggleShowAllFavs();
               }
             }}
           >
-            <Icon name="paperclip" />
-            <span className="lbl">Attachments</span>
+            <span className="lbl">
+              {showAllFavs ? "Less ▾" : `More (${hiddenSecondaryCount}) ▸`}
+            </span>
           </div>,
         );
       }
@@ -914,15 +1013,31 @@ export function Sidebar(p: Props) {
           );
         }
       }
+      }
     }
     const smartRows = p.smart ?? [];
     if (smartRows.length > 0 || p.searchResults || p.naming || addingSmart || p.onCreateSmart) {
+      const smartCollapsed =
+        p.collapsed.has("sec:smart") && !addingSmart && !p.naming && !p.searchResults;
       out.push(
         <AccountSection
           key="smart-sec"
           label="Smart Mailboxes"
           isAccount
-          sectionProps={{ "data-smart-sec": "" }}
+          chevron={{ open: !smartCollapsed }}
+          sectionProps={{
+            "data-smart-sec": "",
+            role: "button",
+            tabIndex: 0,
+            "aria-expanded": !smartCollapsed,
+            onClick: () => p.onToggleSection("sec:smart"),
+            onKeyDown: (e: React.KeyboardEvent) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                p.onToggleSection("sec:smart");
+              }
+            },
+          }}
           {...(p.onCreateSmart
             ? {
                 count: (
@@ -933,6 +1048,7 @@ export function Sidebar(p: Props) {
                     aria-label="New smart mailbox"
                     onClick={(e) => {
                       e.stopPropagation();
+                      if (smartCollapsed) p.onToggleSection("sec:smart");
                       setAddingSmart((v) => !v);
                       setNewSmartName("");
                       setNewSmartQuery("");
@@ -1098,6 +1214,7 @@ export function Sidebar(p: Props) {
         }
       }
 
+      if (!smartCollapsed) {
       for (const m of smartRows) {
         const id = Number(m.id);
         out.push(
@@ -1155,6 +1272,7 @@ export function Sidebar(p: Props) {
           </div>,
         );
       }
+      }
     }
 
     const fq = folderQuery.trim().toLowerCase();
@@ -1167,43 +1285,75 @@ export function Sidebar(p: Props) {
       accountKeys.length > 0 && accountKeys.every((k) => p.collapsed.has(k));
     if (byAccount.size > 0) {
       out.push(
-        <div key="sb-folder-filter" className="sb-folder-filter">
-          <input
-            type="search"
-            className="sb-folder-input"
-            aria-label="Filter folders"
-            placeholder="Filter folders…"
-            value={folderQuery}
-            onChange={(e) => setFolderQuery(e.currentTarget.value)}
-          />
-          <button
-            type="button"
-            className={`sb-unread-pill${unreadFoldersOnly ? " active" : ""}`}
-            title="Show only folders with unread messages"
-            aria-pressed={unreadFoldersOnly}
-            onClick={() => setUnreadFoldersOnly((v) => !v)}
-          >
-            Unread
-          </button>
-          {accountKeys.length > 1 && (
+        <div key="sb-accounts-bar" className="sb-accounts-bar">
+          <span className="sb-accounts-lbl">Accounts</span>
+          <div className="sb-accounts-acts">
             <button
               type="button"
-              className="sb-unread-pill"
-              title={allAccountsCollapsed ? "Expand all accounts" : "Collapse all accounts"}
-              aria-label={allAccountsCollapsed ? "Expand all accounts" : "Collapse all accounts"}
+              className={`sb-unread-pill${folderSearchOpen || folderQuery.length > 0 ? " active" : ""}`}
+              title="Filter folders by name"
+              aria-label="Filter folders by name"
+              aria-pressed={folderSearchOpen || folderQuery.length > 0}
               onClick={() => {
-                for (const k of accountKeys) {
-                  if (allAccountsCollapsed ? p.collapsed.has(k) : !p.collapsed.has(k)) {
-                    p.onToggleSection(k);
-                  }
-                }
+                setFolderSearchOpen((v) => {
+                  if (v) setFolderQuery("");
+                  return !v;
+                });
               }}
             >
-              {allAccountsCollapsed ? "▸+" : "▾−"}
+              <Icon name="search" size={11} />
             </button>
-          )}
+            <button
+              type="button"
+              className={`sb-unread-pill${unreadFoldersOnly ? " active" : ""}`}
+              title="Show only folders with unread messages"
+              aria-pressed={unreadFoldersOnly}
+              onClick={() => setUnreadFoldersOnly((v) => !v)}
+            >
+              Unread
+            </button>
+            {accountKeys.length > 1 && (
+              <button
+                type="button"
+                className="sb-unread-pill"
+                title={allAccountsCollapsed ? "Expand all accounts" : "Collapse all accounts"}
+                aria-label={allAccountsCollapsed ? "Expand all accounts" : "Collapse all accounts"}
+                onClick={() => {
+                  for (const k of accountKeys) {
+                    if (allAccountsCollapsed ? p.collapsed.has(k) : !p.collapsed.has(k)) {
+                      p.onToggleSection(k);
+                    }
+                  }
+                }}
+              >
+                {allAccountsCollapsed ? "▸+" : "▾−"}
+              </button>
+            )}
+          </div>
         </div>,
       );
+      if (folderSearchOpen || folderQuery.length > 0) {
+        out.push(
+          <div key="sb-folder-filter" className="sb-folder-filter">
+            <input
+              type="search"
+              autoFocus
+              className="sb-folder-input"
+              aria-label="Filter folders"
+              placeholder="Filter folders…"
+              value={folderQuery}
+              onChange={(e) => setFolderQuery(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.stopPropagation();
+                  setFolderQuery("");
+                  setFolderSearchOpen(false);
+                }
+              }}
+            />
+          </div>,
+        );
+      }
     }
 
     for (const [account, list] of byAccount) {

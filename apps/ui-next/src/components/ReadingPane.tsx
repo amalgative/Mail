@@ -183,6 +183,8 @@ export function ReadingPane({
   const [readerTypo, setReaderTypo] = useState<ReaderTypographyPref>(() => getReaderTypographyPref());
   const [threadExpanded, setThreadExpanded] = useState(false);
   const [threadNewestFirst, setThreadNewestFirst] = useState(false);
+  const [noticesOpen, setNoticesOpen] = useState(false);
+  const [threadStripOpen, setThreadStripOpen] = useState(false);
   const [readStats, setReadStats] = useState<{ words: number; mins: number } | null>(null);
   const [threadExportOpen, setThreadExportOpen] = useState(false);
   const [threadNote, setThreadNote] = useState("");
@@ -327,7 +329,9 @@ export function ReadingPane({
     const curNote = body?.messageId ? getMessageNote(Number(body.messageId)) : "";
     setMsgNoteText(curNote);
     setMsgNoteSaved(curNote);
-    setMsgNoteOpen(Boolean(curNote));
+    setMsgNoteOpen(false);
+    setNoticesOpen(false);
+    setThreadStripOpen(false);
     setIsPinned(selectedMsgId !== undefined ? isMessagePinned(selectedMsgId) : false);
   }, [body?.messageId, selectedMsgId]);
 
@@ -2124,7 +2128,64 @@ export function ReadingPane({
         </div>
       )}
 
-      {(body?.unsubscribeUrl || body?.unsubscribeMailto) && (onUnsubscribe || onOneClickUnsubscribe) && (
+      {(() => {
+        const hasUnsub = Boolean(
+          (body?.unsubscribeUrl || body?.unsubscribeMailto) &&
+            (onUnsubscribe || onOneClickUnsubscribe),
+        );
+        const hasMdn = Boolean(
+          body?.readReceiptTo && mdnTick >= 0 && !isMdnHandled(Number(body.messageId)),
+        );
+        const noticeCount = (hasUnsub ? 1 : 0) + (hasMdn ? 1 : 0);
+        const hasThread = Boolean(threadMembers && threadMembers.length > 1 && onSelectThreadMessage);
+        const showSavedNotePill = Boolean(body && msgNoteSaved && !msgNoteOpen);
+        if (noticeCount === 0 && !hasThread && !showSavedNotePill) return null;
+        const noticeLabel = unsubDone
+          ? unsubDone
+          : noticeCount === 1 && hasUnsub
+            ? `Mailing list ${noticesOpen ? "▾" : "▸"}`
+            : noticeCount === 1 && hasMdn
+              ? `Read receipt requested ${noticesOpen ? "▾" : "▸"}`
+              : `${noticeCount} notices ${noticesOpen ? "▾" : "▸"}`;
+        return (
+          <div className="rp-pills-strip" role="region" aria-label="Message notices and conversation">
+            {noticeCount > 0 && (
+              <button
+                type="button"
+                className={`rp-pill-btn${noticesOpen ? " active" : ""}`}
+                aria-expanded={noticesOpen}
+                onClick={() => setNoticesOpen((v) => !v)}
+              >
+                {noticeLabel}
+              </button>
+            )}
+            {hasThread && (
+              <button
+                type="button"
+                className={`rp-pill-btn${threadStripOpen ? " active" : ""}`}
+                aria-expanded={threadStripOpen}
+                onClick={() => setThreadStripOpen((v) => !v)}
+              >
+                {threadMembers!.length} in thread {threadStripOpen ? "▾" : "▸"}
+              </button>
+            )}
+            {showSavedNotePill && (
+              <button
+                type="button"
+                className="rp-pill-btn rp-pill-note"
+                title={msgNoteSaved}
+                onClick={() => setMsgNoteOpen(true)}
+              >
+                Note: {msgNoteSaved.length > 36 ? `${msgNoteSaved.slice(0, 36)}…` : msgNoteSaved}
+              </button>
+            )}
+          </div>
+        );
+      })()}
+
+      {(body?.unsubscribeUrl || body?.unsubscribeMailto) &&
+        (onUnsubscribe || onOneClickUnsubscribe) &&
+        (noticesOpen || Boolean(unsubDone)) && (
         <div className="unsub-bar" role="region" aria-label="Mailing list">
           <span>{unsubDone || "This message is from a mailing list."}</span>
           <div className="unsub-actions">
@@ -2159,7 +2220,7 @@ export function ReadingPane({
         </div>
       )}
 
-      {body?.readReceiptTo && mdnTick >= 0 && !isMdnHandled(Number(body.messageId)) && (
+      {body?.readReceiptTo && mdnTick >= 0 && !isMdnHandled(Number(body.messageId)) && noticesOpen && (
         <div className="unsub-bar mdn-bar" role="region" aria-label="Read receipt request">
           <span>Sender requested a read receipt ({body.readReceiptTo}).</span>
           <div className="mdn-bar-actions">
@@ -2194,7 +2255,7 @@ export function ReadingPane({
       )}
       {mdnStatus && <div className="rp-export-note">{mdnStatus}</div>}
 
-      {body && (msgNoteOpen || msgNoteSaved) && (
+      {body && msgNoteOpen && (
         <div className="msg-note-bar" role="region" aria-label="Private message note">
           <div className="msg-note-head">
             <span className="msg-note-title">Private Note (local only)</span>
@@ -2225,15 +2286,13 @@ export function ReadingPane({
                   Delete
                 </button>
               )}
-              {!msgNoteSaved && (
-                <button
-                  type="button"
-                  className="task-pill task-pill-btn"
-                  onClick={() => setMsgNoteOpen(false)}
-                >
-                  Close
-                </button>
-              )}
+              <button
+                type="button"
+                className="task-pill task-pill-btn"
+                onClick={() => setMsgNoteOpen(false)}
+              >
+                {msgNoteSaved ? "Hide" : "Close"}
+              </button>
             </div>
           </div>
           <textarea
@@ -2252,7 +2311,7 @@ export function ReadingPane({
         </div>
       )}
 
-      {threadMembers && threadMembers.length > 1 && onSelectThreadMessage && (() => {
+      {threadMembers && threadMembers.length > 1 && onSelectThreadMessage && threadStripOpen && (() => {
         const chronoIds = [...threadMembers]
           .sort((a, b) => Number(a.dateReceived) - Number(b.dateReceived))
           .map((t) => Number(t.id));

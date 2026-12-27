@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { SubscriptionSenderDto } from "../lib/store";
 import { getSubscriptionFlagsPref, setSubscriptionFlagsPref, type SubscriptionFlagsPref } from "../lib/prefs";
 import { Icon } from "./Icon";
+import { HubMoreMenu } from "./HubMoreMenu";
 
 type SubSort = "recent" | "count" | "unread";
 type SubFilter = "all" | "unread" | "high" | "favorites" | "muted";
@@ -147,12 +148,9 @@ export function SubscriptionsView({
   return (
     <div className="outbox-pane" role="region" aria-label="Subscriptions and newsletters">
       <div className="outbox-head">
-        <div>
-          <h2>Subscriptions</h2>
-          <p className="outbox-sub">
-            Recurring newsletters and mailing lists detected from List-Unsubscribe and List-Id headers.
-          </p>
-        </div>
+        <h2>
+          Subscriptions ({sortedItems.length}{sortedItems.length !== items.length ? ` / ${items.length}` : ""})
+        </h2>
         {items.length > 0 && (
           <div className="subs-controls">
             <input
@@ -163,62 +161,83 @@ export function SubscriptionsView({
               value={query}
               onChange={(e) => setQuery(e.currentTarget.value)}
             />
-            <select
-              className="tasks-select"
-              aria-label="Sort subscriptions"
-              value={sortBy}
-              onChange={(e) => setSortBy(e.currentTarget.value as SubSort)}
-            >
-              <option value="recent">Most recent</option>
-              <option value="count">Most emails</option>
-              <option value="unread">Most unread</option>
-            </select>
-            <button type="button" className="btn" onClick={exportCsv}>
-              Export CSV
-            </button>
+            <HubMoreMenu ariaLabel="More subscription actions" active={sortBy !== "recent"}>
+              {(close) => (
+                <>
+                  <label className="ml-pop-lbl" htmlFor="subs-sort-select">
+                    Sort by
+                  </label>
+                  <select
+                    id="subs-sort-select"
+                    className="tasks-select"
+                    aria-label="Sort subscriptions"
+                    value={sortBy}
+                    onChange={(e) => {
+                      setSortBy(e.currentTarget.value as SubSort);
+                      close();
+                    }}
+                  >
+                    <option value="recent">Most recent</option>
+                    <option value="count">Most emails</option>
+                    <option value="unread">Most unread</option>
+                  </select>
+                  <div className="tasks-pop-div" />
+                  <button
+                    type="button"
+                    className="rp-snooze-item"
+                    onClick={() => {
+                      close();
+                      exportCsv();
+                    }}
+                  >
+                    Export CSV
+                  </button>
+                </>
+              )}
+            </HubMoreMenu>
           </div>
         )}
       </div>
 
       {items.length > 0 && (
-        <div className="subs-filter-pills" role="tablist" aria-label="Filter subscriptions">
-          {(
-            [
-              ["all", `All (${items.length})`],
-              ["unread", "Unread"],
-              ["high", "High Volume (5+)"],
-              ["favorites", `Favorites (${favSet.size})`],
-              ["muted", `Muted (${mutedSet.size})`],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={filterBy === id}
-              className={`qf-pill${filterBy === id ? " active" : ""}`}
-              onClick={() => setFilterBy(id)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      )}
-
-      {items.length > 0 && (
-        <div className="subs-bulk-bar">
+        <div className="subs-filter-row">
+          <div className="subs-filter-pills" role="tablist" aria-label="Filter subscriptions">
+            {(
+              [
+                ["all", `All (${items.length})`],
+                ["unread", "Unread"],
+                ["high", "High Volume (5+)"],
+                ["favorites", `Favorites (${favSet.size})`],
+                ["muted", `Muted (${mutedSet.size})`],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={filterBy === id}
+                className={`qf-pill${filterBy === id ? " active" : ""}`}
+                onClick={() => setFilterBy(id)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
           <label className="subs-select-all">
             <input
               type="checkbox"
               checked={sortedItems.length > 0 && selected.size === sortedItems.length}
               onChange={toggleAll}
             />
-            <span>
-              {selected.size > 0 ? `${selected.size} selected` : `Select all (${sortedItems.length})`}
-            </span>
+            <span>{selected.size > 0 ? `${selected.size} selected` : "Select all"}</span>
           </label>
-          {selected.size > 0 && (
-            <div className="subs-bulk-actions">
+        </div>
+      )}
+
+      {items.length > 0 && selected.size > 0 && (
+        <div className="subs-bulk-bar">
+          <span className="ml-view-count">{selected.size} selected</span>
+          <div className="subs-bulk-actions">
               {selectedOneClick.length > 0 && (
                 <button
                   type="button"
@@ -266,7 +285,6 @@ export function SubscriptionsView({
                 Archive All from Selected
               </button>
             </div>
-          )}
         </div>
       )}
 

@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { OutboxEntry } from "../ipc/OutboxEntry";
 import { formatHoldDuration } from "../lib/prefs";
 import { Icon } from "./Icon";
+import { HubMoreMenu } from "./HubMoreMenu";
 
 function toLocalInputValue(unixSecs: number): string {
   const d = new Date(unixSecs * 1000);
@@ -55,12 +56,7 @@ export function OutboxView({
   return (
     <div className="outbox-pane" role="region" aria-label="Scheduled and Outbox">
       <div className="outbox-head">
-        <div>
-          <h2>Scheduled &amp; Outbox</h2>
-          <p className="outbox-sub">
-            Emails in their recall window or scheduled for later send automatically while Amalgative Mail is running.
-          </p>
-        </div>
+        <h2>Scheduled &amp; Outbox ({visibleEntries.length}{query.trim() || statusFilter !== "all" ? ` / ${entries.length}` : ""})</h2>
         <div className="subs-controls">
           {entries.length > 0 && (
             <input
@@ -72,52 +68,63 @@ export function OutboxView({
               onChange={(e) => setQuery(e.currentTarget.value)}
             />
           )}
-          {failedEntries.length > 0 && (
-            <button
-              type="button"
-              className="btn"
-              disabled={batchBusy}
-              onClick={() => {
-                setBatchBusy(true);
-                void Promise.all(failedEntries.map((e) => onRetry(Number(e.id)))).finally(() =>
-                  setBatchBusy(false),
-                );
-              }}
-            >
-              Retry All Failed ({failedEntries.length})
-            </button>
+          {(failedEntries.length > 0 || pendingEntries.length > 0) && (
+            <HubMoreMenu ariaLabel="Outbox bulk actions">
+              {(close) => (
+                <>
+                  {failedEntries.length > 0 && (
+                    <button
+                      type="button"
+                      className="rp-snooze-item"
+                      disabled={batchBusy}
+                      onClick={() => {
+                        close();
+                        setBatchBusy(true);
+                        void Promise.all(failedEntries.map((e) => onRetry(Number(e.id)))).finally(
+                          () => setBatchBusy(false),
+                        );
+                      }}
+                    >
+                      Retry All Failed ({failedEntries.length})
+                    </button>
+                  )}
+                  {pendingEntries.length > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        className="rp-snooze-item"
+                        disabled={batchBusy}
+                        onClick={() => {
+                          close();
+                          setBatchBusy(true);
+                          void Promise.all(
+                            pendingEntries.map((e) => onSendNow(Number(e.id))),
+                          ).finally(() => setBatchBusy(false));
+                        }}
+                      >
+                        Send All Now ({pendingEntries.length})
+                      </button>
+                      <button
+                        type="button"
+                        className="rp-snooze-item"
+                        disabled={batchBusy}
+                        onClick={() => {
+                          close();
+                          setBatchBusy(true);
+                          void Promise.all(
+                            pendingEntries.map((e) => onRecall(Number(e.id))),
+                          ).finally(() => setBatchBusy(false));
+                        }}
+                      >
+                        Recall All ({pendingEntries.length})
+                      </button>
+                    </>
+                  )}
+                </>
+              )}
+            </HubMoreMenu>
           )}
-          {pendingEntries.length > 0 && (
-            <>
-              <button
-                type="button"
-                className="btn primary"
-                disabled={batchBusy}
-                onClick={() => {
-                  setBatchBusy(true);
-                  void Promise.all(pendingEntries.map((e) => onSendNow(Number(e.id)))).finally(() =>
-                    setBatchBusy(false),
-                  );
-                }}
-              >
-                Send All Now ({pendingEntries.length})
-              </button>
-              <button
-                type="button"
-                className="btn"
-                disabled={batchBusy}
-                onClick={() => {
-                  setBatchBusy(true);
-                  void Promise.all(pendingEntries.map((e) => onRecall(Number(e.id)))).finally(() =>
-                    setBatchBusy(false),
-                  );
-                }}
-              >
-                Recall All ({pendingEntries.length})
-              </button>
-            </>
-          )}
-          <button type="button" className="btn" onClick={onOpenCompose}>
+          <button type="button" className="btn primary" onClick={onOpenCompose}>
             <Icon name="compose" size={14} />
             <span>New Message</span>
           </button>

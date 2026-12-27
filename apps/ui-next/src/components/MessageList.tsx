@@ -175,10 +175,29 @@ export function MessageList(p: Props) {
   const [pinnedIds, setPinnedIds] = useState<Set<number>>(() => new Set(getPinnedMessageIds()));
   const [pinnedOnly, setPinnedOnly] = useState(false);
   const [confirmMarkVisible, setConfirmMarkVisible] = useState(false);
+  const [filterPopOpen, setFilterPopOpen] = useState(false);
+  const filterPopRef = useRef<HTMLDivElement | null>(null);
   const [, setAccountColourTick] = useState(0);
   useEffect(() => {
     setConfirmMarkVisible(false);
   }, [qf, accountFilterId, icat, pinnedOnly, p.query]);
+  useEffect(() => {
+    if (!filterPopOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (filterPopRef.current && !filterPopRef.current.contains(e.target as Node)) {
+        setFilterPopOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setFilterPopOpen(false);
+    };
+    document.addEventListener("pointerdown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [filterPopOpen]);
   useEffect(() => {
     if (!p.accountFilterOptions || p.accountFilterOptions.length <= 1) {
       setAccountFilterId(null);
@@ -508,180 +527,254 @@ export function MessageList(p: Props) {
           </div>
         </div>
       )}
-      {p.onQuickFilterChange && (
-        <div className="list-filter-bar" role="tablist" aria-label="Filter messages">
-          {(
-            [
-              ["all", "All"],
-              ["unread", "Unread"],
-              ["flagged", "Flagged"],
-              ["attachments", "Attachments"],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={qf === id}
-              className={`list-filter-pill${qf === id ? " active" : ""}`}
-              onClick={() => p.onQuickFilterChange!(id)}
-            >
-              {label}
-            </button>
-          ))}
-          {pinnedCountInView > 0 && (
-            <>
-              <button
-                type="button"
-                className={`list-filter-pill${pinnedOnly ? " active" : ""}`}
-                title="Show only pinned messages in this mailbox"
-                onClick={() => setPinnedOnly((v) => !v)}
-              >
-                Pinned ({pinnedCountInView})
-              </button>
-              {pinnedOnly && (
+      {(p.onQuickFilterChange ||
+        (p.accountFilterOptions && p.accountFilterOptions.length > 1) ||
+        (p.showInboxCategories && p.onInboxCategoryChange)) && (() => {
+        const isFilteredView =
+          searching ||
+          qf !== "all" ||
+          accountFilterId !== null ||
+          pinnedOnly ||
+          (p.showInboxCategories && icat !== "all");
+        const visibleUnreadIds = rows.filter((m) => m.unread).map((m) => m.id);
+        const secondaryActiveCount =
+          (qf === "attachments" ? 1 : 0) +
+          (sortReversed ? 1 : 0) +
+          (unreadFirst ? 1 : 0) +
+          (accountFilterId !== null ? 1 : 0) +
+          (p.showInboxCategories && icat !== "all" ? 1 : 0);
+        const hasAnyActiveFilter = secondaryActiveCount > 0 || pinnedOnly || (qf !== "all" && qf !== "attachments");
+        return (
+          <div className="list-filter-bar ml-slim-bar">
+            <div className="ml-slim-tabs" role="tablist" aria-label="Filter messages">
+              {p.onQuickFilterChange &&
+                (
+                  [
+                    ["all", "All"],
+                    ["unread", "Unread"],
+                    ["flagged", "Flagged"],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="tab"
+                    aria-selected={qf === id}
+                    className={`list-filter-pill${qf === id ? " active" : ""}`}
+                    onClick={() => p.onQuickFilterChange!(id)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              {pinnedCountInView > 0 && (
                 <button
                   type="button"
-                  className="list-filter-pill"
-                  title="Unpin all messages in this view"
-                  onClick={() => {
-                    const inView = new Set(allLoadedMessages.map((m) => m.id));
-                    setPinnedMessageIds([...pinnedIds].filter((id) => !inView.has(id)));
-                    setPinnedOnly(false);
-                  }}
+                  className={`list-filter-pill${pinnedOnly ? " active" : ""}`}
+                  title="Show only pinned messages in this mailbox"
+                  onClick={() => setPinnedOnly((v) => !v)}
                 >
-                  Unpin All
+                  Pinned ({pinnedCountInView})
                 </button>
               )}
-            </>
-          )}
-          <button
-            type="button"
-            className={`list-filter-pill list-sort-ctrl${sortReversed ? " active" : ""}`}
-            title={sortReversed ? "Oldest / ascending first (click to reverse)" : "Newest / descending first (click to reverse)"}
-            onClick={() => setSortReversed((v) => !v)}
-          >
-            {sortReversed ? "↑ Oldest" : "↓ Newest"}
-          </button>
-          <button
-            type="button"
-            className={`list-filter-pill${unreadFirst ? " active" : ""}`}
-            title="Pin unread messages to the top of the list"
-            onClick={() => setUnreadFirst((v) => !v)}
-          >
-            Unread 1st
-          </button>
-          {rows.some((m) => m.unread) && (
-            <button
-              type="button"
-              className="list-filter-pill"
-              title="Jump to next unread message"
-              onClick={() => {
-                const curIdx = rows.findIndex((m) => p.selection.has(m.id));
-                const after = rows.slice(curIdx + 1).find((m) => m.unread);
-                const target = after ?? rows.find((m) => m.unread);
-                if (target) p.onSelect(target.id, { range: false, toggle: false });
-              }}
-            >
-              Next Unread
-            </button>
-          )}
-          {(() => {
-            const isFilteredView =
-              searching ||
-              qf !== "all" ||
-              accountFilterId !== null ||
-              pinnedOnly ||
-              (p.showInboxCategories && icat !== "all");
-            if (!isFilteredView) return null;
-            const visibleUnreadIds = rows.filter((m) => m.unread).map((m) => m.id);
-            return (
-              <>
-                <span className="ml-view-count">
-                  {rows.length} shown{visibleUnreadIds.length > 0 ? ` · ${visibleUnreadIds.length} unread` : ""}
-                </span>
-                {visibleUnreadIds.length > 0 && p.onMarkIdsRead && (
-                  confirmMarkVisible ? (
-                    <>
-                      <button
-                        type="button"
-                        className="list-filter-pill active"
-                        onClick={() => {
-                          p.onMarkIdsRead!(visibleUnreadIds);
-                          setConfirmMarkVisible(false);
-                        }}
-                      >
-                        Confirm ({visibleUnreadIds.length})
-                      </button>
-                      <button
-                        type="button"
-                        className="list-filter-pill"
-                        onClick={() => setConfirmMarkVisible(false)}
-                      >
-                        Cancel
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      className="list-filter-pill"
-                      title="Mark all unread messages in this filtered view as read"
-                      onClick={() => setConfirmMarkVisible(true)}
-                    >
-                      Mark Visible Read
-                    </button>
-                  )
+            </div>
+            <div className="ml-slim-right">
+              <span className="ml-view-count">
+                {isFilteredView
+                  ? `${rows.length} shown`
+                  : visibleUnreadIds.length > 0
+                    ? `${visibleUnreadIds.length} unread`
+                    : ""}
+              </span>
+              <div className="ml-filter-anchor" ref={filterPopRef}>
+                <button
+                  type="button"
+                  className={`list-filter-pill ml-filter-btn${secondaryActiveCount > 0 || filterPopOpen ? " active" : ""}`}
+                  aria-expanded={filterPopOpen}
+                  aria-haspopup="dialog"
+                  onClick={() => setFilterPopOpen((v) => !v)}
+                >
+                  Filter &amp; Sort{secondaryActiveCount > 0 ? ` (${secondaryActiveCount})` : ""} ▾
+                </button>
+                {filterPopOpen && (
+                  <div className="ml-filter-pop" role="dialog" aria-label="Filter and sort options">
+                    <div className="ml-pop-sec">
+                      <span className="ml-pop-lbl">Sort &amp; Order</span>
+                      <div className="ml-pop-row">
+                        <button
+                          type="button"
+                          className={`list-filter-pill${sortReversed ? " active" : ""}`}
+                          title={sortReversed ? "Oldest / ascending first (click to reverse)" : "Newest / descending first (click to reverse)"}
+                          onClick={() => setSortReversed((v) => !v)}
+                        >
+                          {sortReversed ? "↑ Oldest" : "↓ Newest"}
+                        </button>
+                        <button
+                          type="button"
+                          className={`list-filter-pill${unreadFirst ? " active" : ""}`}
+                          title="Pin unread messages to the top of the list"
+                          onClick={() => setUnreadFirst((v) => !v)}
+                        >
+                          Unread 1st
+                        </button>
+                        {p.onQuickFilterChange && (
+                          <button
+                            type="button"
+                            className={`list-filter-pill${qf === "attachments" ? " active" : ""}`}
+                            onClick={() =>
+                              p.onQuickFilterChange!(qf === "attachments" ? "all" : "attachments")
+                            }
+                          >
+                            Has Attachments
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {p.accountFilterOptions && p.accountFilterOptions.length > 1 && (
+                      <div className="ml-pop-sec">
+                        <span className="ml-pop-lbl">Account</span>
+                        <div className="ml-pop-row" role="tablist" aria-label="Filter by account">
+                          <button
+                            type="button"
+                            role="tab"
+                            aria-selected={accountFilterId === null}
+                            className={`list-filter-pill${accountFilterId === null ? " active" : ""}`}
+                            onClick={() => setAccountFilterId(null)}
+                          >
+                            All
+                          </button>
+                          {p.accountFilterOptions.map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              role="tab"
+                              aria-selected={accountFilterId === opt.id}
+                              className={`list-filter-pill${accountFilterId === opt.id ? " active" : ""}`}
+                              onClick={() => setAccountFilterId((cur) => (cur === opt.id ? null : opt.id))}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {p.showInboxCategories && p.onInboxCategoryChange && (
+                      <div className="ml-pop-sec">
+                        <span className="ml-pop-lbl">Inbox Category</span>
+                        <div className="ml-pop-row" role="tablist" aria-label="Inbox categories">
+                          {INBOX_CATEGORIES.map((c) => {
+                            const cnt = catUnreadCounts[c.id];
+                            return (
+                              <button
+                                key={c.id}
+                                type="button"
+                                role="tab"
+                                aria-selected={icat === c.id}
+                                className={`list-filter-pill${icat === c.id ? " active" : ""}`}
+                                onClick={() => p.onInboxCategoryChange!(c.id)}
+                              >
+                                {c.label}
+                                {cnt > 0 && <span className="inbox-cat-count">{cnt}</span>}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                    {(visibleUnreadIds.length > 0 || pinnedCountInView > 0 || hasAnyActiveFilter) && (
+                      <div className="ml-pop-sec">
+                        <span className="ml-pop-lbl">Quick Actions</span>
+                        <div className="ml-pop-row">
+                          {rows.some((m) => m.unread) && (
+                            <button
+                              type="button"
+                              className="list-filter-pill"
+                              title="Jump to next unread message"
+                              onClick={() => {
+                                const curIdx = rows.findIndex((m) => p.selection.has(m.id));
+                                const after = rows.slice(curIdx + 1).find((m) => m.unread);
+                                const target = after ?? rows.find((m) => m.unread);
+                                if (target) p.onSelect(target.id, { range: false, toggle: false });
+                                setFilterPopOpen(false);
+                              }}
+                            >
+                              Next Unread
+                            </button>
+                          )}
+                          {isFilteredView && visibleUnreadIds.length > 0 && p.onMarkIdsRead && (
+                            confirmMarkVisible ? (
+                              <>
+                                <button
+                                  type="button"
+                                  className="list-filter-pill active"
+                                  onClick={() => {
+                                    p.onMarkIdsRead!(visibleUnreadIds);
+                                    setConfirmMarkVisible(false);
+                                    setFilterPopOpen(false);
+                                  }}
+                                >
+                                  Confirm ({visibleUnreadIds.length})
+                                </button>
+                                <button
+                                  type="button"
+                                  className="list-filter-pill"
+                                  onClick={() => setConfirmMarkVisible(false)}
+                                >
+                                  Cancel
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                className="list-filter-pill"
+                                title="Mark all unread messages in this filtered view as read"
+                                onClick={() => setConfirmMarkVisible(true)}
+                              >
+                                Mark Visible Read
+                              </button>
+                            )
+                          )}
+                          {pinnedCountInView > 0 && (
+                            <button
+                              type="button"
+                              className="list-filter-pill"
+                              title="Unpin all messages in this view"
+                              onClick={() => {
+                                const inView = new Set(allLoadedMessages.map((m) => m.id));
+                                setPinnedMessageIds([...pinnedIds].filter((id) => !inView.has(id)));
+                                setPinnedOnly(false);
+                                setFilterPopOpen(false);
+                              }}
+                            >
+                              Unpin All in View
+                            </button>
+                          )}
+                          {hasAnyActiveFilter && (
+                            <button
+                              type="button"
+                              className="list-filter-pill"
+                              onClick={() => {
+                                p.onQuickFilterChange?.("all");
+                                setSortReversed(false);
+                                setUnreadFirst(false);
+                                setAccountFilterId(null);
+                                setPinnedOnly(false);
+                                p.onInboxCategoryChange?.("all");
+                                setFilterPopOpen(false);
+                              }}
+                            >
+                              Reset Filters
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 )}
-              </>
-            );
-          })()}
-        </div>
-      )}
-      {p.accountFilterOptions && p.accountFilterOptions.length > 1 && (
-        <div className="list-filter-bar" role="tablist" aria-label="Filter by account">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={accountFilterId === null}
-            className={`list-filter-pill${accountFilterId === null ? " active" : ""}`}
-            onClick={() => setAccountFilterId(null)}
-          >
-            All
-          </button>
-          {p.accountFilterOptions.map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              role="tab"
-              aria-selected={accountFilterId === opt.id}
-              className={`list-filter-pill${accountFilterId === opt.id ? " active" : ""}`}
-              onClick={() => setAccountFilterId((cur) => (cur === opt.id ? null : opt.id))}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
-      )}
-      {p.showInboxCategories && p.onInboxCategoryChange && (
-        <div className="list-filter-bar inbox-cat-bar" role="tablist" aria-label="Inbox categories">
-          {INBOX_CATEGORIES.map((c) => {
-            const cnt = catUnreadCounts[c.id];
-            return (
-              <button
-                key={c.id}
-                type="button"
-                role="tab"
-                aria-selected={icat === c.id}
-                className={`list-filter-pill${icat === c.id ? " active" : ""}`}
-                onClick={() => p.onInboxCategoryChange!(c.id)}
-              >
-                {c.label}
-                {cnt > 0 && <span className="inbox-cat-count">{cnt}</span>}
-              </button>
-            );
-          })}
-        </div>
-      )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
       {p.emptyableLabel && p.onEmptyMailbox && (p.messages.length > 0 || (p.window?.total ?? 0) > 0) && (
         <div className="empty-box-bar" role="region" aria-label={`Empty ${p.emptyableLabel}`}>
           {!confirmEmpty ? (

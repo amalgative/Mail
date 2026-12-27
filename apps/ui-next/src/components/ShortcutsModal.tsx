@@ -53,6 +53,9 @@ export function ShortcutsModal({
       { group: "Mail", keys: `${mod}+Shift+F`, desc: "Forward" },
       { group: "Mail", keys: `${mod}+Shift+U`, desc: "Toggle read / unread" },
       { group: "Mail", keys: `${mod}+Shift+L`, desc: "Toggle flag" },
+      { group: "Mail", keys: `${mod}+Shift+P`, desc: "Pin / unpin message to top" },
+      { group: "Mail", keys: `${mod}+Shift+J`, desc: "Mark Junk / Not Junk" },
+      { group: "Mail", keys: `${mod}+Shift+T`, desc: "Set 3-day follow-up reminder" },
       {
         group: "Mail",
         keys: modifier === "ctrl" ? "Ctrl+Alt+A" : "Ctrl+Super+A",

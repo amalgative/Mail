@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import type { FollowUpItemDto } from "../lib/store";
 import { Icon } from "./Icon";
+import { HubMoreMenu } from "./HubMoreMenu";
 
 type FollowUpSort = "overdue" | "soonest" | "latest";
 
@@ -102,12 +103,13 @@ export function FollowUpsView({
   return (
     <div className="outbox-pane" role="region" aria-label="Follow-up reminders">
       <div className="outbox-head">
-        <div>
-          <h2>Follow-Ups</h2>
-          <p className="outbox-sub">
-            Reminders automatically resolve when a reply arrives on the same thread.
-            {dueItems.length > 0 ? ` · ${dueItems.length} overdue` : ""}
-          </p>
+        <div className="hub-head-title">
+          <h2>
+            Follow-Ups ({visibleItems.length}{query.trim() ? ` / ${items.length}` : ""})
+          </h2>
+          {dueItems.length > 0 && (
+            <span className="outbox-badge is-failed">{dueItems.length} overdue</span>
+          )}
         </div>
         <div className="subs-controls">
           {items.length > 0 && (
@@ -120,34 +122,67 @@ export function FollowUpsView({
                 value={query}
                 onChange={(e) => setQuery(e.currentTarget.value)}
               />
-              <select
-                className="tasks-select"
-                aria-label="Sort follow-ups"
-                value={sortBy}
-                onChange={(e) => setSortBy(e.currentTarget.value as FollowUpSort)}
-              >
-                <option value="overdue">Overdue first</option>
-                <option value="soonest">Soonest first</option>
-                <option value="latest">Latest first</option>
-              </select>
-              <button type="button" className="btn" onClick={exportCsv}>
-                Export CSV
-              </button>
-              <button type="button" className="btn" onClick={exportMarkdown}>
-                Export .md
-              </button>
+              <HubMoreMenu ariaLabel="More follow-up actions">
+                {(close) => (
+                  <>
+                    <label className="ml-pop-lbl" htmlFor="followups-sort-select">
+                      Sort by
+                    </label>
+                    <select
+                      id="followups-sort-select"
+                      className="tasks-select"
+                      aria-label="Sort follow-ups"
+                      value={sortBy}
+                      onChange={(e) => {
+                        setSortBy(e.currentTarget.value as FollowUpSort);
+                        close();
+                      }}
+                    >
+                      <option value="overdue">Overdue first</option>
+                      <option value="soonest">Soonest first</option>
+                      <option value="latest">Latest first</option>
+                    </select>
+                    <div className="tasks-pop-div" />
+                    <span className="ml-pop-lbl">Export</span>
+                    <button
+                      type="button"
+                      className="rp-snooze-item"
+                      onClick={() => {
+                        close();
+                        exportCsv();
+                      }}
+                    >
+                      Export CSV
+                    </button>
+                    <button
+                      type="button"
+                      className="rp-snooze-item"
+                      onClick={() => {
+                        close();
+                        exportMarkdown();
+                      }}
+                    >
+                      Export Markdown (.md)
+                    </button>
+                    {dueItems.length > 0 && (
+                      <>
+                        <div className="tasks-pop-div" />
+                        <button
+                          type="button"
+                          className="rp-snooze-item hub-menu-danger"
+                          onClick={() => {
+                            close();
+                            void Promise.all(dueItems.map((it) => onDismiss(Number(it.messageId))));
+                          }}
+                        >
+                          Clear All Overdue ({dueItems.length})
+                        </button>
+                      </>
+                    )}
+                  </>
+                )}
+              </HubMoreMenu>
             </>
-          )}
-          {dueItems.length > 0 && (
-            <button
-              type="button"
-              className="btn"
-              onClick={() => {
-                void Promise.all(dueItems.map((it) => onDismiss(Number(it.messageId))));
-              }}
-            >
-              Clear All Overdue
-            </button>
           )}
         </div>
       </div>

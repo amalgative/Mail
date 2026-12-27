@@ -1441,7 +1441,7 @@ export interface ComposeUiPrefs {
 }
 
 const DEFAULT_COMPOSE_UI_PREFS: ComposeUiPrefs = {
-  showTextBar: true,
+  showTextBar: false,
   showCc: false,
   showBcc: false,
   showReplyTo: false,

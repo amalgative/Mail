@@ -12,6 +12,7 @@ import {
   type AmalgativeDestinationsDto,
 } from "../lib/store";
 import { Icon } from "./Icon";
+import { HubMoreMenu } from "./HubMoreMenu";
 
 const CATS = [
   { id: "all", label: "All" },
@@ -302,42 +303,6 @@ export function AttachmentsView({
             onChange={(e) => setQuery(e.currentTarget.value)}
             aria-label="Filter attachments"
           />
-          <div className="att-browser-sort" role="group" aria-label="Sort attachments">
-            {(
-              [
-                ["newest", "Newest"],
-                ["largest", "Largest"],
-                ["name", "Name"],
-              ] as const
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                className={`qf-pill${sortBy === id ? " active" : ""}`}
-                onClick={() => setSortBy(id)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          <div className="att-browser-sort" role="group" aria-label="Filter by minimum size">
-            {(
-              [
-                [0, "All sizes"],
-                [1024 * 1024, "> 1 MB"],
-                [5 * 1024 * 1024, "> 5 MB"],
-              ] as const
-            ).map(([bytes, label]) => (
-              <button
-                key={bytes}
-                type="button"
-                className={`qf-pill${minSizeBytes === bytes ? " active" : ""}`}
-                onClick={() => setMinSizeBytes(bytes)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
           <div className="att-browser-sort" role="group" aria-label="Attachment layout">
             <button
               type="button"
@@ -356,44 +321,6 @@ export function AttachmentsView({
               Grid
             </button>
           </div>
-          {sortedItems.length > 0 && (
-            <>
-              <button type="button" className="btn" disabled={bulkBusy} onClick={toggleSelectAll}>
-                {selectedIds.size === sortedItems.length ? "Clear" : "Select All"}
-              </button>
-              <button
-                type="button"
-                className="btn"
-                title="Export filtered attachment inventory to CSV"
-                onClick={() => {
-                  const esc = (v: string) => `"${v.replace(/"/g, '""')}"`;
-                  const rows = [
-                    ["Filename", "MIME Type", "Size (Bytes)", "Sender Name", "Sender Email", "Subject", "Date"].join(","),
-                    ...sortedItems.map((it) =>
-                      [
-                        esc(it.filename),
-                        esc(it.mimeType),
-                        String(it.sizeBytes),
-                        esc(it.senderName),
-                        esc(it.senderAddr),
-                        esc(it.subject),
-                        esc(new Date(Number(it.dateReceived) * 1000).toISOString()),
-                      ].join(","),
-                    ),
-                  ];
-                  const blob = new Blob([rows.join("\r\n")], { type: "text/csv;charset=utf-8" });
-                  const url = URL.createObjectURL(blob);
-                  const a = document.createElement("a");
-                  a.href = url;
-                  a.download = "amalgative-mail-attachments.csv";
-                  a.click();
-                  URL.revokeObjectURL(url);
-                }}
-              >
-                Export CSV
-              </button>
-            </>
-          )}
           {selectedIds.size > 0 && (() => {
             const selBytes = sortedItems
               .filter((it) => selectedIds.has(Number(it.partId)))
@@ -411,14 +338,112 @@ export function AttachmentsView({
               </button>
             );
           })()}
-          <button
-            type="button"
-            className="btn"
-            disabled={loading}
-            onClick={() => void reload(category, query)}
+          <HubMoreMenu
+            label={`Filter & Sort${(sortBy !== "newest" ? 1 : 0) + (minSizeBytes > 0 ? 1 : 0) > 0 ? ` (${(sortBy !== "newest" ? 1 : 0) + (minSizeBytes > 0 ? 1 : 0)})` : ""} ▾`}
+            ariaLabel="Attachment filter, sort and actions"
+            active={sortBy !== "newest" || minSizeBytes > 0}
           >
-            Refresh
-          </button>
+            {(close) => (
+              <>
+                <span className="ml-pop-lbl">Sort by</span>
+                <div className="tasks-pop-row" role="group" aria-label="Sort attachments">
+                  {(
+                    [
+                      ["newest", "Newest"],
+                      ["largest", "Largest"],
+                      ["name", "Name"],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      className={`qf-pill${sortBy === id ? " active" : ""}`}
+                      onClick={() => setSortBy(id)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <span className="ml-pop-lbl">Minimum size</span>
+                <div className="tasks-pop-row" role="group" aria-label="Filter by minimum size">
+                  {(
+                    [
+                      [0, "All sizes"],
+                      [1024 * 1024, "> 1 MB"],
+                      [5 * 1024 * 1024, "> 5 MB"],
+                    ] as const
+                  ).map(([bytes, label]) => (
+                    <button
+                      key={bytes}
+                      type="button"
+                      className={`qf-pill${minSizeBytes === bytes ? " active" : ""}`}
+                      onClick={() => setMinSizeBytes(bytes)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <div className="tasks-pop-div" />
+                {sortedItems.length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      className="rp-snooze-item"
+                      disabled={bulkBusy}
+                      onClick={() => {
+                        close();
+                        toggleSelectAll();
+                      }}
+                    >
+                      {selectedIds.size === sortedItems.length ? "Clear Selection" : "Select All"}
+                    </button>
+                    <button
+                      type="button"
+                      className="rp-snooze-item"
+                      onClick={() => {
+                        close();
+                        const esc = (v: string) => `"${v.replace(/"/g, '""')}"`;
+                        const rows = [
+                          ["Filename", "MIME Type", "Size (Bytes)", "Sender Name", "Sender Email", "Subject", "Date"].join(","),
+                          ...sortedItems.map((it) =>
+                            [
+                              esc(it.filename),
+                              esc(it.mimeType),
+                              String(it.sizeBytes),
+                              esc(it.senderName),
+                              esc(it.senderAddr),
+                              esc(it.subject),
+                              esc(new Date(Number(it.dateReceived) * 1000).toISOString()),
+                            ].join(","),
+                          ),
+                        ];
+                        const blob = new Blob([rows.join("\r\n")], { type: "text/csv;charset=utf-8" });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement("a");
+                        a.href = url;
+                        a.download = "amalgative-mail-attachments.csv";
+                        a.click();
+                        URL.revokeObjectURL(url);
+                      }}
+                    >
+                      Export CSV
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="rp-snooze-item"
+                  disabled={loading}
+                  onClick={() => {
+                    close();
+                    void reload(category, query);
+                  }}
+                >
+                  Refresh
+                </button>
+              </>
+            )}
+          </HubMoreMenu>
         </div>
         {amTarget && (
           <div className="am-inline-panel" role="dialog" aria-label="Send attachment to Amalgative">

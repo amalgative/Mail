@@ -416,6 +416,12 @@ export function Settings({
   const [ruleMatch, setRuleMatch] = useState("");
   const [ruleAction, setRuleAction] = useState<"delete" | "markRead" | "flag" | "markJunk">("markRead");
   const [ruleStatus, setRuleStatus] = useState("");
+  const [rulePreview, setRulePreview] = useState<{
+    name: string;
+    scanned: number;
+    matched: number;
+    sampleSubjects: readonly string[];
+  } | null>(null);
   const [prevRecipients, setPrevRecipients] = useState<readonly PreviousRecipient[]>([]);
   const [aiSettings, setAiSettings] = useState<AiSettingsDraft>({
     enabled: false,
@@ -476,6 +482,13 @@ export function Settings({
   const [skippedVersion, setSkippedVersion] = useState<string>(() => getSkippedUpdateVersionPref());
   const [showAvatars, setShowAvatars] = useState<boolean>(() => getShowAvatarsPref());
   const [confirmResetApp, setConfirmResetApp] = useState(false);
+  const [openAppSec, setOpenAppSec] = useState<{
+    theme: boolean;
+    layout: boolean;
+    behavior: boolean;
+  }>({ theme: true, layout: false, behavior: false });
+  const toggleAppSec = (k: "theme" | "layout" | "behavior") =>
+    setOpenAppSec((prev) => ({ ...prev, [k]: !prev[k] }));
   const [showDateGroups, setShowDateGroups] = useState<boolean>(() => getDateGroupsPref());
   const [quietHours, setQuietHours] = useState<QuietHoursPref>(() => getQuietHoursPref());
   const [storageInfo, setStorageInfo] = useState<StorageBreakdownDto | null>(null);
@@ -905,446 +918,525 @@ export function Settings({
                     </div>
                   </div>
                 </div>
-                <div className="prefs-form">
-              <label className="prefs-label" htmlFor="pref-theme">
-                Theme:
-              </label>
-              <div className="prefs-control">
-                <select
-                  id="pref-theme"
-                  value={state.theme}
-                  onChange={(e) => setTheme(e.target.value as Theme)}
-                >
-                  <option value="light">Light</option>
-                  <option value="dark">Dark</option>
-                  <option value="oled">OLED</option>
-                </select>
-              </div>
-
-              <label className="prefs-label" htmlFor="pref-addr-mode">
-                Header addresses:
-              </label>
-              <div className="prefs-control">
-                <select
-                  id="pref-addr-mode"
-                  value={state.headerAddressMode}
-                  onChange={(e) => setHeaderAddressMode(e.target.value as HeaderAddressMode)}
-                >
-                  <option value="both">Name &amp; Email</option>
-                  <option value="name">Name only</option>
-                  <option value="email">Email only</option>
-                </select>
-              </div>
-
-              <span className="prefs-label">Messages:</span>
-              <div className="prefs-control">
-                <label className="prefs-check">
-                  <input
-                    type="checkbox"
-                    checked={state.darkMessages}
-                    onChange={(e) => setDarkMessages(e.target.checked)}
-                  />
-                  <span>Dark mode for email content (independent of app theme)</span>
-                </label>
-                <label className="prefs-check">
-                  <input
-                    type="checkbox"
-                    checked={state.compactMsgButtons}
-                    onChange={(e) => setCompactMsgButtons(e.target.checked)}
-                  />
-                  <span>Use icon-only message action buttons (show labels on hover)</span>
-                </label>
-                <label className="prefs-check">
-                  <input
-                    type="checkbox"
-                    checked={inboxCatsOn}
-                    onChange={(e) => {
-                      const on = e.target.checked;
-                      setInboxCatsOn(on);
-                      setInboxCategoriesPref(on);
-                    }}
-                  />
-                  <span>Group Inbox into categories (Primary, Updates, Promotions, Social)</span>
-                </label>
-              </div>
-
-              <label className="prefs-label" htmlFor="pref-backdrop">
-                Window tint:
-              </label>
-              <div className="prefs-control">
-                <select
-                  id="pref-backdrop"
-                  value={backdrop}
-                  onChange={(e) => {
-                    const v = e.target.value as BackdropTint;
-                    setBackdrop(v);
-                    setBackdropPref(v);
-                  }}
-                >
-                  {BACKDROP_OPTIONS.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <span className="prefs-label">{t("settings-accent")}:</span>
-              <div className="prefs-control">
-                <div className="ob-swatches" role="radiogroup" aria-label={t("settings-accent")}>
-                  {ACCENT_SWATCHES.map((sw) => (
+                <div className="prefs-accordions">
+                  <div className="prefs-accordion">
                     <button
-                      key={sw.value}
                       type="button"
-                      className={`ob-swatch${accent === sw.value ? " active" : ""}`}
-                      style={{ background: sw.value }}
-                      aria-label={sw.name}
-                      aria-pressed={accent === sw.value}
-                      onClick={() => {
-                        setAccent(sw.value);
-                        setAccentPref(sw.value);
-                      }}
-                    />
-                  ))}
-                </div>
-              </div>
+                      className="prefs-acc-hdr"
+                      aria-expanded={openAppSec.theme}
+                      onClick={() => toggleAppSec("theme")}
+                    >
+                      <span className="prefs-acc-title">Theme &amp; Colors</span>
+                      <span className="prefs-acc-summary">
+                        {state.theme} · {backdrop} ·{" "}
+                        {ACCENT_SWATCHES.find((s) => s.value === accent)?.name ?? "Custom"} ·{" "}
+                        {locale.toUpperCase()}
+                      </span>
+                      <span className="prefs-acc-chev" aria-hidden="true">
+                        {openAppSec.theme ? "▾" : "▸"}
+                      </span>
+                    </button>
+                    {openAppSec.theme && (
+                      <div className="prefs-acc-body">
+                        <div className="prefs-form">
+                          <label className="prefs-label" htmlFor="pref-theme">
+                            Theme:
+                          </label>
+                          <div className="prefs-control">
+                            <select
+                              id="pref-theme"
+                              value={state.theme}
+                              onChange={(e) => setTheme(e.target.value as Theme)}
+                            >
+                              <option value="light">Light</option>
+                              <option value="dark">Dark</option>
+                              <option value="oled">OLED</option>
+                            </select>
+                          </div>
 
-              <label className="prefs-label" htmlFor="pref-density">
-                {t("settings-density")}:
-              </label>
-              <div className="prefs-control">
-                <select
-                  id="pref-density"
-                  value={density}
-                  onChange={(e) => {
-                    const v = e.target.value as ListDensity;
-                    setDensity(v);
-                    setDensityPref(v);
-                  }}
-                >
-                  <option value="comfortable">{t("settings-density-comfortable")}</option>
-                  <option value="compact">{t("settings-density-compact")}</option>
-                </select>
-              </div>
+                          <label className="prefs-label" htmlFor="pref-backdrop">
+                            Window tint:
+                          </label>
+                          <div className="prefs-control">
+                            <select
+                              id="pref-backdrop"
+                              value={backdrop}
+                              onChange={(e) => {
+                                const v = e.target.value as BackdropTint;
+                                setBackdrop(v);
+                                setBackdropPref(v);
+                              }}
+                            >
+                              {BACKDROP_OPTIONS.map((opt) => (
+                                <option key={opt.id} value={opt.id}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
 
-              <label className="prefs-label" htmlFor="pref-lang">
-                {t("settings-language")}:
-              </label>
-              <div className="prefs-control">
-                <select
-                  id="pref-lang"
-                  value={locale}
-                  onChange={(e) => {
-                    const v = e.target.value as AppLocale;
-                    setLocale(v);
-                    setLocalePref(v);
-                  }}
-                >
-                  {LOCALE_OPTIONS.map((opt) => (
-                    <option key={opt.code} value={opt.code}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                          <span className="prefs-label">{t("settings-accent")}:</span>
+                          <div className="prefs-control">
+                            <div className="ob-swatches" role="radiogroup" aria-label={t("settings-accent")}>
+                              {ACCENT_SWATCHES.map((sw) => (
+                                <button
+                                  key={sw.value}
+                                  type="button"
+                                  className={`ob-swatch${accent === sw.value ? " active" : ""}`}
+                                  style={{ background: sw.value }}
+                                  aria-label={sw.name}
+                                  aria-pressed={accent === sw.value}
+                                  onClick={() => {
+                                    setAccent(sw.value);
+                                    setAccentPref(sw.value);
+                                  }}
+                                />
+                              ))}
+                            </div>
+                          </div>
 
-              <span className="prefs-label top">Interface:</span>
-              <div className="prefs-control">
-                <label className="prefs-check">
-                  <input
-                    type="checkbox"
-                    checked={state.menubar}
-                    onChange={(e) => setMenubar(e.target.checked)}
-                  />
-                  <span>Show menu bar in window</span>
-                </label>
-                <label className="prefs-check">
-                  <input
-                    type="checkbox"
-                    checked={state.addresses}
-                    onChange={(e) => setAddresses(e.target.checked)}
-                  />
-                  <span>Show email addresses in the reading pane</span>
-                </label>
-                <div className="prefs-inline-check">
-                  <label className="prefs-check">
-                    <input
-                      type="checkbox"
-                      checked={desktopNotifs}
-                      onChange={(e) => {
-                        setDesktopNotifs(e.target.checked);
-                        setNotificationsPref(e.target.checked);
-                      }}
-                    />
-                    <span>Desktop notifications for new mail</span>
-                  </label>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => {
-                      setNotifStatus("");
-                      void notifyDesktop("Amalgative Mail", "Desktop notifications are active.")
-                        .then((ok) =>
-                          setNotifStatus(
-                            ok
-                              ? "Sent test notification."
-                              : "No D-Bus notification daemon responded.",
-                          ),
-                        )
-                        .catch((err) => setNotifStatus(String(err)));
-                    }}
-                  >
-                    Test notification
-                  </button>
-                </div>
-                {notifStatus && <p className="prefs-note">{notifStatus}</p>}
-                <label className="prefs-check">
-                  <input
-                    type="checkbox"
-                    checked={autostartOn}
-                    onChange={(e) => {
-                      const next = e.target.checked;
-                      setAutostartOn(next);
-                      void setAutostart(next).catch(() => setAutostartOn(!next));
-                    }}
-                  />
-                  <span>Start Amalgative Mail automatically on login</span>
-                </label>
-                <label className="prefs-check">
-                  <input
-                    type="checkbox"
-                    checked={minimizeOnClose}
-                    onChange={(e) => {
-                      setMinimizeOnClose(e.target.checked);
-                      setMinimizeOnClosePref(e.target.checked);
-                    }}
-                  />
-                  <span>Minimize window instead of quitting on close</span>
-                </label>
-                <label className="prefs-check">
-                  <input
-                    type="checkbox"
-                    id="pref-ai-toggle"
-                    checked={aiEnabled}
-                    onChange={(e) => {
-                      const next = e.target.checked;
-                      onSetAiEnabled(next);
-                      const updated = { ...aiSettings, enabled: next };
-                      setAiSettings(updated);
-                      void saveAiSettings(updated).catch(() => undefined);
-                    }}
-                  />
-                  <span>Enable AI Assistant</span>
-                </label>
-                <label className="prefs-check">
-                  <input
-                    type="checkbox"
-                    checked={showAvatars}
-                    onChange={(e) => {
-                      const next = e.target.checked;
-                      setShowAvatars(next);
-                      setShowAvatarsPref(next);
-                      onShowAvatarsChange?.(next);
-                    }}
-                  />
-                  <span>Show sender avatars in message list</span>
-                </label>
-                <label className="prefs-check">
-                  <input
-                    type="checkbox"
-                    checked={showDateGroups}
-                    onChange={(e) => {
-                      const next = e.target.checked;
-                      setShowDateGroups(next);
-                      setDateGroupsPref(next);
-                      onDateGroupsChange?.(next);
-                    }}
-                  />
-                  <span>Group message list by date (Today, Yesterday, This Week…)</span>
-                </label>
-                <label className="prefs-check">
-                  <input
-                    type="checkbox"
-                    checked={quietHours.enabled}
-                    onChange={(e) => {
-                      const next = { ...quietHours, enabled: e.target.checked };
-                      setQuietHours(next);
-                      setQuietHoursPref(next);
-                      onQuietHoursChange?.(next);
-                    }}
-                  />
-                  <span>Enable Quiet Hours (Do Not Disturb)</span>
-                </label>
-                {quietHours.enabled && (
-                  <div className="prefs-quiet-row">
-                    <label>
-                      From{" "}
-                      <select
-                        value={quietHours.startHour}
-                        onChange={(e) => {
-                          const next = { ...quietHours, startHour: Number(e.target.value) };
-                          setQuietHours(next);
-                          setQuietHoursPref(next);
-                          onQuietHoursChange?.(next);
-                        }}
-                      >
-                        {Array.from({ length: 24 }, (_, h) => (
-                          <option key={h} value={h}>
-                            {String(h).padStart(2, "0")}:00
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label>
-                      to{" "}
-                      <select
-                        value={quietHours.endHour}
-                        onChange={(e) => {
-                          const next = { ...quietHours, endHour: Number(e.target.value) };
-                          setQuietHours(next);
-                          setQuietHoursPref(next);
-                          onQuietHoursChange?.(next);
-                        }}
-                      >
-                        {Array.from({ length: 24 }, (_, h) => (
-                          <option key={h} value={h}>
-                            {String(h).padStart(2, "0")}:00
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="prefs-check">
-                      <input
-                        type="checkbox"
-                        checked={quietHours.allowVip}
-                        onChange={(e) => {
-                          const next = { ...quietHours, allowVip: e.target.checked };
-                          setQuietHours(next);
-                          setQuietHoursPref(next);
-                          onQuietHoursChange?.(next);
-                        }}
-                      />
-                      <span>Allow VIP senders</span>
-                    </label>
-                  </div>
-                )}
-              </div>
+                          <label className="prefs-label" htmlFor="pref-lang">
+                            {t("settings-language")}:
+                          </label>
+                          <div className="prefs-control">
+                            <select
+                              id="pref-lang"
+                              value={locale}
+                              onChange={(e) => {
+                                const v = e.target.value as AppLocale;
+                                setLocale(v);
+                                setLocalePref(v);
+                              }}
+                            >
+                              {LOCALE_OPTIONS.map((opt) => (
+                                <option key={opt.code} value={opt.code}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
 
-              <label className="prefs-label" htmlFor="pref-mark-read">
-                Mark read:
-              </label>
-              <div className="prefs-control">
-                <select
-                  id="pref-mark-read"
-                  value={String(markReadDelay)}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    setMarkReadDelay(v);
-                    setMarkReadDelayMs(v);
-                  }}
-                >
-                  {MARK_READ_DELAY_OPTIONS.map((opt) => (
-                    <option key={opt.ms} value={String(opt.ms)}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <label className="prefs-label top" htmlFor="pref-mod">
-                Shortcut key:
-              </label>
-              <div className="prefs-control">
-                <select
-                  id="pref-mod"
-                  value={state.modifier}
-                  onChange={(e) => setModifier(e.target.value as "ctrl" | "super")}
-                >
-                  <option value="ctrl">Ctrl</option>
-                  <option value="super">Super</option>
-                </select>
-                {/* Not decoration. On a default Plasma session 11 of §12's 30 bindings
-                    are KWin grabs the app never sees, so the default is Ctrl there and
-                    Super elsewhere — and a user who switches this on KDE needs to know
-                    why some of it will not work rather than filing it as broken. */}
-                <p className="prefs-note">
-                  Currently <strong>{modLabel(state.modifier)}</strong> (KDE Plasma reserves many{" "}
-                  <code>Super</code> shortcuts).
-                </p>
-              </div>
-
-              <label className="prefs-label top" htmlFor="pref-undo">
-                Message recall:
-              </label>
-              <div className="prefs-control">
-                <div className="prefs-recall-row">
-                  <select
-                    id="pref-undo"
-                    value={
-                      (UNDO_HOLD_OPTIONS as readonly number[]).includes(undoSecs)
-                        ? String(undoSecs)
-                        : "custom"
-                    }
-                    onChange={(e) => {
-                      if (e.target.value === "custom") return;
-                      const v = Number(e.target.value);
-                      setUndoSecs(v);
-                      setUndoHoldSecs(v);
-                      setRecallUnit(v >= 60 && v % 60 === 0 ? "min" : "sec");
-                    }}
-                  >
-                    {UNDO_HOLD_OPTIONS.map((sec) => (
-                      <option key={sec} value={String(sec)}>
-                        {sec === 0
-                          ? "Off (0 s)"
-                          : sec < 60
-                            ? `${sec} seconds`
-                            : `${sec / 60} ${sec === 60 ? "minute" : "minutes"}`}
-                      </option>
-                    ))}
-                    {!(UNDO_HOLD_OPTIONS as readonly number[]).includes(undoSecs) && (
-                      <option value="custom">Custom ({formatHoldDuration(undoSecs)})</option>
+                          <span className="prefs-label">Email content:</span>
+                          <div className="prefs-control">
+                            <label className="prefs-check">
+                              <input
+                                type="checkbox"
+                                checked={state.darkMessages}
+                                onChange={(e) => setDarkMessages(e.target.checked)}
+                              />
+                              <span>Dark mode for email content (independent of app theme)</span>
+                            </label>
+                          </div>
+                        </div>
+                      </div>
                     )}
-                  </select>
-                  <input
-                    type="number"
-                    className="prefs-recall-num"
-                    aria-label="Custom recall duration"
-                    min={0}
-                    max={recallUnit === "min" ? Math.floor(MAX_UNDO_HOLD_SECS / 60) : MAX_UNDO_HOLD_SECS}
-                    value={recallUnit === "min" ? Math.round(undoSecs / 60) : undoSecs}
-                    onChange={(e) => {
-                      const raw = Number(e.target.value);
-                      if (!Number.isFinite(raw)) return;
-                      const secs = Math.max(
-                        0,
-                        Math.min(MAX_UNDO_HOLD_SECS, Math.round(recallUnit === "min" ? raw * 60 : raw)),
-                      );
-                      setUndoSecs(secs);
-                      setUndoHoldSecs(secs);
-                    }}
-                  />
-                  <select
-                    className="prefs-recall-unit"
-                    aria-label="Recall duration unit"
-                    value={recallUnit}
-                    onChange={(e) => {
-                      const next = e.target.value as "sec" | "min";
-                      setRecallUnit(next);
-                      if (next === "min" && undoSecs > 0 && undoSecs < 60) {
-                        setUndoSecs(60);
-                        setUndoHoldSecs(60);
-                      }
-                    }}
-                  >
-                    <option value="sec">sec</option>
-                    <option value="min">min</option>
-                  </select>
-                </div>
-                <p className="prefs-note">
-                  Holds outgoing mail locally before SMTP delivery so you can recall it (up to 60 min).
-                </p>
-              </div>
+                  </div>
+
+                  <div className="prefs-accordion">
+                    <button
+                      type="button"
+                      className="prefs-acc-hdr"
+                      aria-expanded={openAppSec.layout}
+                      onClick={() => toggleAppSec("layout")}
+                    >
+                      <span className="prefs-acc-title">List &amp; Reading Layout</span>
+                      <span className="prefs-acc-summary">
+                        {density} · Avatars {showAvatars ? "on" : "off"} · Date groups{" "}
+                        {showDateGroups ? "on" : "off"}
+                      </span>
+                      <span className="prefs-acc-chev" aria-hidden="true">
+                        {openAppSec.layout ? "▾" : "▸"}
+                      </span>
+                    </button>
+                    {openAppSec.layout && (
+                      <div className="prefs-acc-body">
+                        <div className="prefs-form">
+                          <label className="prefs-label" htmlFor="pref-density">
+                            {t("settings-density")}:
+                          </label>
+                          <div className="prefs-control">
+                            <select
+                              id="pref-density"
+                              value={density}
+                              onChange={(e) => {
+                                const v = e.target.value as ListDensity;
+                                setDensity(v);
+                                setDensityPref(v);
+                              }}
+                            >
+                              <option value="comfortable">{t("settings-density-comfortable")}</option>
+                              <option value="compact">{t("settings-density-compact")}</option>
+                            </select>
+                          </div>
+
+                          <label className="prefs-label" htmlFor="pref-addr-mode">
+                            Header addresses:
+                          </label>
+                          <div className="prefs-control">
+                            <select
+                              id="pref-addr-mode"
+                              value={state.headerAddressMode}
+                              onChange={(e) => setHeaderAddressMode(e.target.value as HeaderAddressMode)}
+                            >
+                              <option value="both">Name &amp; Email</option>
+                              <option value="name">Name only</option>
+                              <option value="email">Email only</option>
+                            </select>
+                          </div>
+
+                          <span className="prefs-label">Messages:</span>
+                          <div className="prefs-control">
+                            <label className="prefs-check">
+                              <input
+                                type="checkbox"
+                                checked={state.compactMsgButtons}
+                                onChange={(e) => setCompactMsgButtons(e.target.checked)}
+                              />
+                              <span>Use icon-only message action buttons (show labels on hover)</span>
+                            </label>
+                            <label className="prefs-check">
+                              <input
+                                type="checkbox"
+                                checked={inboxCatsOn}
+                                onChange={(e) => {
+                                  const on = e.target.checked;
+                                  setInboxCatsOn(on);
+                                  setInboxCategoriesPref(on);
+                                }}
+                              />
+                              <span>Group Inbox into categories (Primary, Updates, Promotions, Social)</span>
+                            </label>
+                          </div>
+
+                          <span className="prefs-label top">Interface:</span>
+                          <div className="prefs-control">
+                            <label className="prefs-check">
+                              <input
+                                type="checkbox"
+                                checked={state.menubar}
+                                onChange={(e) => setMenubar(e.target.checked)}
+                              />
+                              <span>Show menu bar in window</span>
+                            </label>
+                            <label className="prefs-check">
+                              <input
+                                type="checkbox"
+                                checked={state.addresses}
+                                onChange={(e) => setAddresses(e.target.checked)}
+                              />
+                              <span>Show email addresses in the reading pane</span>
+                            </label>
+                            <label className="prefs-check">
+                              <input
+                                type="checkbox"
+                                checked={showAvatars}
+                                onChange={(e) => {
+                                  const next = e.target.checked;
+                                  setShowAvatars(next);
+                                  setShowAvatarsPref(next);
+                                  onShowAvatarsChange?.(next);
+                                }}
+                              />
+                              <span>Show sender avatars in message list</span>
+                            </label>
+                            <label className="prefs-check">
+                              <input
+                                type="checkbox"
+                                checked={showDateGroups}
+                                onChange={(e) => {
+                                  const next = e.target.checked;
+                                  setShowDateGroups(next);
+                                  setDateGroupsPref(next);
+                                  onDateGroupsChange?.(next);
+                                }}
+                              />
+                              <span>Group message list by date (Today, Yesterday, This Week…)</span>
+                            </label>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="prefs-accordion">
+                    <button
+                      type="button"
+                      className="prefs-acc-hdr"
+                      aria-expanded={openAppSec.behavior}
+                      onClick={() => toggleAppSec("behavior")}
+                    >
+                      <span className="prefs-acc-title">Notifications &amp; Behavior</span>
+                      <span className="prefs-acc-summary">
+                        Alerts {desktopNotifs ? "on" : "off"} · Recall{" "}
+                        {undoSecs === 0 ? "off" : formatHoldDuration(undoSecs)} ·{" "}
+                        {modLabel(state.modifier)}
+                      </span>
+                      <span className="prefs-acc-chev" aria-hidden="true">
+                        {openAppSec.behavior ? "▾" : "▸"}
+                      </span>
+                    </button>
+                    {openAppSec.behavior && (
+                      <div className="prefs-acc-body">
+                        <div className="prefs-form">
+                          <span className="prefs-label top">Behavior:</span>
+                          <div className="prefs-control">
+                            <div className="prefs-inline-check">
+                              <label className="prefs-check">
+                                <input
+                                  type="checkbox"
+                                  checked={desktopNotifs}
+                                  onChange={(e) => {
+                                    setDesktopNotifs(e.target.checked);
+                                    setNotificationsPref(e.target.checked);
+                                  }}
+                                />
+                                <span>Desktop notifications for new mail</span>
+                              </label>
+                              <button
+                                type="button"
+                                className="btn"
+                                onClick={() => {
+                                  setNotifStatus("");
+                                  void notifyDesktop("Amalgative Mail", "Desktop notifications are active.")
+                                    .then((ok) =>
+                                      setNotifStatus(
+                                        ok
+                                          ? "Sent test notification."
+                                          : "No D-Bus notification daemon responded.",
+                                      ),
+                                    )
+                                    .catch((err) => setNotifStatus(String(err)));
+                                }}
+                              >
+                                Test notification
+                              </button>
+                            </div>
+                            {notifStatus && <p className="prefs-note">{notifStatus}</p>}
+                            <label className="prefs-check">
+                              <input
+                                type="checkbox"
+                                checked={autostartOn}
+                                onChange={(e) => {
+                                  const next = e.target.checked;
+                                  setAutostartOn(next);
+                                  void setAutostart(next).catch(() => setAutostartOn(!next));
+                                }}
+                              />
+                              <span>Start Amalgative Mail automatically on login</span>
+                            </label>
+                            <label className="prefs-check">
+                              <input
+                                type="checkbox"
+                                checked={minimizeOnClose}
+                                onChange={(e) => {
+                                  setMinimizeOnClose(e.target.checked);
+                                  setMinimizeOnClosePref(e.target.checked);
+                                }}
+                              />
+                              <span>Minimize window instead of quitting on close</span>
+                            </label>
+                            <label className="prefs-check">
+                              <input
+                                type="checkbox"
+                                id="pref-ai-toggle"
+                                checked={aiEnabled}
+                                onChange={(e) => {
+                                  const next = e.target.checked;
+                                  onSetAiEnabled(next);
+                                  const updated = { ...aiSettings, enabled: next };
+                                  setAiSettings(updated);
+                                  void saveAiSettings(updated).catch(() => undefined);
+                                }}
+                              />
+                              <span>Enable AI Assistant</span>
+                            </label>
+                            <label className="prefs-check">
+                              <input
+                                type="checkbox"
+                                checked={quietHours.enabled}
+                                onChange={(e) => {
+                                  const next = { ...quietHours, enabled: e.target.checked };
+                                  setQuietHours(next);
+                                  setQuietHoursPref(next);
+                                  onQuietHoursChange?.(next);
+                                }}
+                              />
+                              <span>Enable Quiet Hours (Do Not Disturb)</span>
+                            </label>
+                            {quietHours.enabled && (
+                              <div className="prefs-quiet-row">
+                                <label>
+                                  From{" "}
+                                  <select
+                                    value={quietHours.startHour}
+                                    onChange={(e) => {
+                                      const next = { ...quietHours, startHour: Number(e.target.value) };
+                                      setQuietHours(next);
+                                      setQuietHoursPref(next);
+                                      onQuietHoursChange?.(next);
+                                    }}
+                                  >
+                                    {Array.from({ length: 24 }, (_, h) => (
+                                      <option key={h} value={h}>
+                                        {String(h).padStart(2, "0")}:00
+                                      </option>
+                                    ))}
+                                  </select>
+                                </label>
+                                <label>
+                                  to{" "}
+                                  <select
+                                    value={quietHours.endHour}
+                                    onChange={(e) => {
+                                      const next = { ...quietHours, endHour: Number(e.target.value) };
+                                      setQuietHours(next);
+                                      setQuietHoursPref(next);
+                                      onQuietHoursChange?.(next);
+                                    }}
+                                  >
+                                    {Array.from({ length: 24 }, (_, h) => (
+                                      <option key={h} value={h}>
+                                        {String(h).padStart(2, "0")}:00
+                                      </option>
+                                    ))}
+                                  </select>
+                                </label>
+                                <label className="prefs-check">
+                                  <input
+                                    type="checkbox"
+                                    checked={quietHours.allowVip}
+                                    onChange={(e) => {
+                                      const next = { ...quietHours, allowVip: e.target.checked };
+                                      setQuietHours(next);
+                                      setQuietHoursPref(next);
+                                      onQuietHoursChange?.(next);
+                                    }}
+                                  />
+                                  <span>Allow VIP senders</span>
+                                </label>
+                              </div>
+                            )}
+                          </div>
+
+                          <label className="prefs-label" htmlFor="pref-mark-read">
+                            Mark read:
+                          </label>
+                          <div className="prefs-control">
+                            <select
+                              id="pref-mark-read"
+                              value={String(markReadDelay)}
+                              onChange={(e) => {
+                                const v = Number(e.target.value);
+                                setMarkReadDelay(v);
+                                setMarkReadDelayMs(v);
+                              }}
+                            >
+                              {MARK_READ_DELAY_OPTIONS.map((opt) => (
+                                <option key={opt.ms} value={String(opt.ms)}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <label className="prefs-label top" htmlFor="pref-mod">
+                            Shortcut key:
+                          </label>
+                          <div className="prefs-control">
+                            <select
+                              id="pref-mod"
+                              value={state.modifier}
+                              onChange={(e) => setModifier(e.target.value as "ctrl" | "super")}
+                            >
+                              <option value="ctrl">Ctrl</option>
+                              <option value="super">Super</option>
+                            </select>
+                            {/* Not decoration. On a default Plasma session 11 of §12's 30 bindings
+                                are KWin grabs the app never sees, so the default is Ctrl there and
+                                Super elsewhere — and a user who switches this on KDE needs to know
+                                why some of it will not work rather than filing it as broken. */}
+                            <p className="prefs-note">
+                              Currently <strong>{modLabel(state.modifier)}</strong> (KDE Plasma reserves many{" "}
+                              <code>Super</code> shortcuts).
+                            </p>
+                          </div>
+
+                          <label className="prefs-label top" htmlFor="pref-undo">
+                            Message recall:
+                          </label>
+                          <div className="prefs-control">
+                            <div className="prefs-recall-row">
+                              <select
+                                id="pref-undo"
+                                value={
+                                  (UNDO_HOLD_OPTIONS as readonly number[]).includes(undoSecs)
+                                    ? String(undoSecs)
+                                    : "custom"
+                                }
+                                onChange={(e) => {
+                                  if (e.target.value === "custom") return;
+                                  const v = Number(e.target.value);
+                                  setUndoSecs(v);
+                                  setUndoHoldSecs(v);
+                                  setRecallUnit(v >= 60 && v % 60 === 0 ? "min" : "sec");
+                                }}
+                              >
+                                {UNDO_HOLD_OPTIONS.map((sec) => (
+                                  <option key={sec} value={String(sec)}>
+                                    {sec === 0
+                                      ? "Off (0 s)"
+                                      : sec < 60
+                                        ? `${sec} seconds`
+                                        : `${sec / 60} ${sec === 60 ? "minute" : "minutes"}`}
+                                  </option>
+                                ))}
+                                {!(UNDO_HOLD_OPTIONS as readonly number[]).includes(undoSecs) && (
+                                  <option value="custom">Custom ({formatHoldDuration(undoSecs)})</option>
+                                )}
+                              </select>
+                              <input
+                                type="number"
+                                className="prefs-recall-num"
+                                aria-label="Custom recall duration"
+                                min={0}
+                                max={recallUnit === "min" ? Math.floor(MAX_UNDO_HOLD_SECS / 60) : MAX_UNDO_HOLD_SECS}
+                                value={recallUnit === "min" ? Math.round(undoSecs / 60) : undoSecs}
+                                onChange={(e) => {
+                                  const raw = Number(e.target.value);
+                                  if (!Number.isFinite(raw)) return;
+                                  const secs = Math.max(
+                                    0,
+                                    Math.min(MAX_UNDO_HOLD_SECS, Math.round(recallUnit === "min" ? raw * 60 : raw)),
+                                  );
+                                  setUndoSecs(secs);
+                                  setUndoHoldSecs(secs);
+                                }}
+                              />
+                              <select
+                                className="prefs-recall-unit"
+                                aria-label="Recall duration unit"
+                                value={recallUnit}
+                                onChange={(e) => {
+                                  const next = e.target.value as "sec" | "min";
+                                  setRecallUnit(next);
+                                  if (next === "min" && undoSecs > 0 && undoSecs < 60) {
+                                    setUndoSecs(60);
+                                    setUndoHoldSecs(60);
+                                  }
+                                }}
+                              >
+                                <option value="sec">sec</option>
+                                <option value="min">min</option>
+                              </select>
+                            </div>
+                            <p className="prefs-note">
+                              Holds outgoing mail locally before SMTP delivery so you can recall it (up to 60 min).
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -3076,6 +3168,42 @@ export function Settings({
                               <button
                                 type="button"
                                 className="btn"
+                                title="Dry-run this rule against recent messages"
+                                onClick={() => {
+                                  setRuleStatus(`Dry-running “${r.name}”…`);
+                                  setRulePreview(null);
+                                  void previewRuleMatches(
+                                    {
+                                      id: Number(r.id),
+                                      name: r.name,
+                                      enabled: r.enabled,
+                                      sortOrder: r.sortOrder,
+                                      matchMode: r.matchMode === "any" ? "any" : "all",
+                                      conditions: r.conditions as unknown as Record<string, unknown>[],
+                                      actions: r.actions as unknown as Record<string, unknown>[],
+                                    },
+                                    exportMbId ? Number(exportMbId) : null,
+                                    200,
+                                  )
+                                    .then((res) => {
+                                      setRulePreview({
+                                        name: r.name,
+                                        scanned: res.scanned,
+                                        matched: res.matched,
+                                        sampleSubjects: res.sampleSubjects,
+                                      });
+                                      setRuleStatus(
+                                        `Dry-run “${r.name}”: ${String(res.matched)} of ${String(res.scanned)} matched.`,
+                                      );
+                                    })
+                                    .catch((e) => setRuleStatus(String(e)));
+                                }}
+                              >
+                                Dry-Run
+                              </button>
+                              <button
+                                type="button"
+                                className="btn"
                                 title="Duplicate rule"
                                 onClick={() => {
                                   void callHost("save_rule", {
@@ -3200,12 +3328,17 @@ export function Settings({
                           200,
                         )
                           .then((res) => {
+                            setRulePreview({
+                              name: ruleName.trim() || "New Rule Preview",
+                              scanned: res.scanned,
+                              matched: res.matched,
+                              sampleSubjects: res.sampleSubjects,
+                            });
                             if (res.matched === 0) {
                               setRuleStatus(`0 of ${String(res.scanned)} recent message(s) matched.`);
                             } else {
-                              const sample = res.sampleSubjects.slice(0, 3).join(" · ");
                               setRuleStatus(
-                                `Matches ${String(res.matched)} of ${String(res.scanned)} recent: ${sample}`,
+                                `Matches ${String(res.matched)} of ${String(res.scanned)} recent message(s).`,
                               );
                             }
                           })
@@ -3251,6 +3384,33 @@ export function Settings({
                       Add rule
                     </button>
                     {ruleStatus && <span className="settings-status">{ruleStatus}</span>}
+                    {rulePreview && (
+                      <div className="rule-preview-card" role="region" aria-label="Rule dry-run preview">
+                        <div className="rule-preview-hdr">
+                          <strong>
+                            Dry-Run: {rulePreview.name} — {rulePreview.matched} / {rulePreview.scanned} matched
+                          </strong>
+                          <button
+                            type="button"
+                            className="tasks-link-btn"
+                            onClick={() => setRulePreview(null)}
+                          >
+                            Dismiss
+                          </button>
+                        </div>
+                        {rulePreview.sampleSubjects.length > 0 ? (
+                          <ul className="rule-preview-list">
+                            {rulePreview.sampleSubjects.slice(0, 8).map((subj, idx) => (
+                              <li key={idx}>{subj || "(No subject)"}</li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className="prefs-note" style={{ margin: "4px 0 0" }}>
+                            No matching messages in the scanned sample.
+                          </p>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>

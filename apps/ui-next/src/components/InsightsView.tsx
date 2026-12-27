@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { HubMoreMenu } from "./HubMoreMenu";
 import {
   compactStorageDb,
   getMailInsights,
@@ -132,22 +133,47 @@ export function InsightsView({
   return (
     <div className="insights-pane" role="region" aria-label="Mail Insights and Inbox Hygiene">
       <div className="insights-hdr">
-        <div>
-          <h2>Mail Insights &amp; Inbox Hygiene</h2>
-          <p className="outbox-sub">
-            100% local analytics computed directly from your SQLite store — zero network calls.
-          </p>
-        </div>
+        <h2>Mail Insights &amp; Inbox Hygiene</h2>
         <div className="insights-hdr-acts">
-          <button type="button" className="btn" disabled={!data} onClick={exportCsv}>
-            Export CSV
-          </button>
-          <button type="button" className="btn" disabled={!data} onClick={printReport}>
-            Print
-          </button>
-          <button type="button" className="btn" onClick={() => void load()}>
-            Refresh
-          </button>
+          <HubMoreMenu ariaLabel="More insights actions">
+            {(close) => (
+              <>
+                <button
+                  type="button"
+                  className="rp-snooze-item"
+                  disabled={!data}
+                  onClick={() => {
+                    close();
+                    exportCsv();
+                  }}
+                >
+                  Export CSV
+                </button>
+                <button
+                  type="button"
+                  className="rp-snooze-item"
+                  disabled={!data}
+                  onClick={() => {
+                    close();
+                    printReport();
+                  }}
+                >
+                  Print Report…
+                </button>
+                <div className="tasks-pop-div" />
+                <button
+                  type="button"
+                  className="rp-snooze-item"
+                  onClick={() => {
+                    close();
+                    void load();
+                  }}
+                >
+                  Refresh
+                </button>
+              </>
+            )}
+          </HubMoreMenu>
           {onClose && (
             <button type="button" className="btn" onClick={onClose}>
               Done

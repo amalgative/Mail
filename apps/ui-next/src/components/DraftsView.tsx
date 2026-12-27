@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import type { SavedDraft } from "../ipc/SavedDraft";
 import { Icon } from "./Icon";
+import { HubMoreMenu } from "./HubMoreMenu";
 
 type DraftSort = "newest" | "oldest" | "subject";
 
@@ -59,45 +60,60 @@ export function DraftsView({
                 value={query}
                 onChange={(e) => setQuery(e.currentTarget.value)}
               />
-              <select
-                className="tasks-select"
-                aria-label="Sort drafts"
-                value={sortBy}
-                onChange={(e) => setSortBy(e.currentTarget.value as DraftSort)}
-              >
-                <option value="newest">Newest first</option>
-                <option value="oldest">Oldest first</option>
-                <option value="subject">Subject A–Z</option>
-              </select>
-              {confirmDiscardAll ? (
-                <>
-                  <button
-                    type="button"
-                    className="btn danger"
-                    onClick={() => {
-                      setConfirmDiscardAll(false);
-                      for (const d of drafts) onDiscard(Number(d.id));
-                    }}
-                  >
-                    Confirm Discard All
-                  </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => setConfirmDiscardAll(false)}
-                  >
-                    Cancel
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => setConfirmDiscardAll(true)}
-                >
-                  Discard All
-                </button>
-              )}
+              <HubMoreMenu ariaLabel="More draft actions">
+                {(close) => (
+                  <>
+                    <label className="ml-pop-lbl" htmlFor="drafts-sort-select">
+                      Sort by
+                    </label>
+                    <select
+                      id="drafts-sort-select"
+                      className="tasks-select"
+                      aria-label="Sort drafts"
+                      value={sortBy}
+                      onChange={(e) => {
+                        setSortBy(e.currentTarget.value as DraftSort);
+                        close();
+                      }}
+                    >
+                      <option value="newest">Newest first</option>
+                      <option value="oldest">Oldest first</option>
+                      <option value="subject">Subject A–Z</option>
+                    </select>
+                    <div className="tasks-pop-div" />
+                    {confirmDiscardAll ? (
+                      <div className="tasks-pop-row">
+                        <button
+                          type="button"
+                          className="btn danger"
+                          onClick={() => {
+                            setConfirmDiscardAll(false);
+                            close();
+                            for (const d of drafts) onDiscard(Number(d.id));
+                          }}
+                        >
+                          Confirm Discard All
+                        </button>
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => setConfirmDiscardAll(false)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="rp-snooze-item hub-menu-danger"
+                        onClick={() => setConfirmDiscardAll(true)}
+                      >
+                        Discard All ({drafts.length})
+                      </button>
+                    )}
+                  </>
+                )}
+              </HubMoreMenu>
             </>
           )}
           <button type="button" className="btn primary" onClick={onNewMessage}>
