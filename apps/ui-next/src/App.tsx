@@ -5948,8 +5948,14 @@ export function App() {
               })),
               { id: "act-sync", group: "Action", label: "Get New Mail (Sync Now)", run: () => onSyncNow() },
               { id: "act-sidebar", group: "Action", label: sidebar ? "Hide Sidebar" : "Show Sidebar", run: () => setSidebar((v) => !v) },
-              { id: "act-settings", group: "Action", label: "Open Settings…", hint: "Ctrl+,", run: () => setSettingsOpen(true) },
+              { id: "act-settings", group: "Settings", label: "Settings: General & Appearance", hint: "Ctrl+,", run: () => { setSettingsInitialTab("general"); setSettingsOpen(true); } },
+              { id: "act-settings-accounts", group: "Settings", label: "Settings: Accounts & Sync", run: () => { setSettingsInitialTab("accounts"); setSettingsOpen(true); } },
+              { id: "act-settings-rules", group: "Settings", label: "Settings: Mail Rules & Filters", run: () => { setSettingsInitialTab("rules"); setSettingsOpen(true); } },
+              { id: "act-settings-compose", group: "Settings", label: "Settings: Composing & Signatures", run: () => { setSettingsInitialTab("composing"); setSettingsOpen(true); } },
+              { id: "act-settings-security", group: "Settings", label: "Settings: Security & Encryption", run: () => { setSettingsInitialTab("security"); setSettingsOpen(true); } },
+              { id: "act-settings-storage", group: "Settings", label: "Settings: Storage & Import", run: () => { setSettingsInitialTab("data"); setSettingsOpen(true); } },
               { id: "act-shortcuts", group: "Action", label: "Keyboard Shortcuts", hint: "?", run: () => setShortcutsOpen(true) },
+              { id: "act-conn-doctor", group: "Action", label: "Open Connection Doctor", run: () => setDoctorOpen(true) },
               { id: "act-theme-light", group: "Theme", label: "Switch to Light Theme", run: () => setTheme("light") },
               { id: "act-theme-dark", group: "Theme", label: "Switch to Dark Theme", run: () => setTheme("dark") },
               { id: "act-theme-oled", group: "Theme", label: "Switch to OLED Theme", run: () => setTheme("oled") },
@@ -5957,6 +5963,7 @@ export function App() {
               { id: "ws-cal", group: "Workspace", label: "Go to Calendar", hint: "Ctrl+2", run: () => setMode("calendar") },
               { id: "ws-contacts", group: "Workspace", label: "Go to Contacts", hint: "Ctrl+3", run: () => setMode("contacts") },
               { id: "ws-new-event", group: "Calendar", label: "New Event…", run: () => { setMode("calendar"); setCalNewEventTick((n) => n + 1); } },
+              { id: "ws-tasks-drawer", group: "Tasks", label: tasksDrawerOpen ? "Hide Tasks Drawer" : "Show Tasks Drawer", run: () => setTasksDrawerOpen((v) => !v) },
             ];
             if (source === "store" && activeMailboxId !== null) {
               list.push({ id: "act-mark-all", group: "Action", label: "Mark All as Read", run: () => onMarkAllRead() });

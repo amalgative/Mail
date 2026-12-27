@@ -45,6 +45,7 @@ export function CommandPalette({
   const [active, setActive] = useState(0);
   const [recentIds, setRecentIds] = useState<string[]>(() => loadRecentCmdIds());
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const itemRefs = useRef<Record<number, HTMLButtonElement | null>>({});
   const clearRecents = () => {
     setRecentIds([]);
     try {
@@ -74,17 +75,30 @@ export function CommandPalette({
       }
       return [...recents, ...items.filter((it) => !seen.has(it.id))];
     }
+    const words = q.split(/\s+/).filter(Boolean);
     const score = (it: PaletteItem): number => {
       const lbl = it.label.toLowerCase();
       const grp = it.group.toLowerCase();
       const hint = (it.hint ?? "").toLowerCase();
+      const hay = `${grp} ${lbl} ${hint}`;
       if (lbl === q) return 0;
       if (lbl.startsWith(q)) return 1;
       if (lbl.includes(` ${q}`)) return 2;
       if (lbl.includes(q)) return 3;
       if (grp.startsWith(q) || hint.startsWith(q)) return 4;
       if (grp.includes(q) || hint.includes(q)) return 5;
-      return -1;
+      if (words.length > 1 && words.every((w) => hay.includes(w))) {
+        const allInLabel = words.every((w) => lbl.includes(w));
+        return allInLabel ? 6 : 7;
+      }
+      // Subsequence fuzzy fallback (e.g. "stdrk" -> "switch to dark")
+      let pos = 0;
+      for (const ch of q) {
+        const hit = hay.indexOf(ch, pos);
+        if (hit < 0) return -1;
+        pos = hit + 1;
+      }
+      return 8;
     };
     return items
       .map((it) => ({ it, s: score(it) }))
@@ -96,6 +110,10 @@ export function CommandPalette({
   useEffect(() => {
     setActive(0);
   }, [query]);
+
+  useEffect(() => {
+    itemRefs.current[active]?.scrollIntoView({ block: "nearest" });
+  }, [active]);
 
   const runItem = (item: PaletteItem | undefined) => {
     if (!item) return;
@@ -169,6 +187,9 @@ export function CommandPalette({
             filtered.map((item, idx) => (
               <button
                 key={item.id}
+                ref={(el) => {
+                  itemRefs.current[idx] = el;
+                }}
                 type="button"
                 role="option"
                 aria-selected={idx === active}

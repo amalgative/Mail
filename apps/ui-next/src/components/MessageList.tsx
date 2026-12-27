@@ -897,12 +897,35 @@ export function MessageList(p: Props) {
         // messages, and the only way to empty it was to filter, which is the
         // other case. It appeared the moment the list started reading a real,
         // empty store.
-        isEmpty(p.query) ? (
-          <div className="empty">
-            <div className="empty-title">No messages</div>
-            <div className="empty-sub">This mailbox is empty</div>
-          </div>
-        ) : (
+        isEmpty(p.query) ? (() => {
+          const hasLocalFilter =
+            qf !== "all" ||
+            accountFilterId !== null ||
+            pinnedOnly ||
+            (p.showInboxCategories && icat !== "all");
+          return (
+            <div className="empty">
+              <div className="empty-title">No messages</div>
+              <div className="empty-sub">
+                {hasLocalFilter ? "No messages match the active filters" : "This mailbox is empty"}
+              </div>
+              {hasLocalFilter && (
+                <button
+                  type="button"
+                  className="btn empty-reset-btn"
+                  onClick={() => {
+                    p.onQuickFilterChange?.("all");
+                    setAccountFilterId(null);
+                    setPinnedOnly(false);
+                    p.onInboxCategoryChange?.("all");
+                  }}
+                >
+                  Reset Filters
+                </button>
+              )}
+            </div>
+          );
+        })() : (
           <div className="empty">
             <div className="empty-title">No results</div>
             <div className="empty-sub">Nothing matches {describe(p.query)}</div>

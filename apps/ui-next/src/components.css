@@ -10458,3 +10458,66 @@ button.acct-backoff-btn:hover {
 .subs-filter-row .subs-filter-pills {
   margin-bottom: 0;
 }
+
+/* SearchField clear/operators, Popout note strip & Empty state polish */
+.search-clear-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.search-clear-btn:hover {
+  background: var(--fill-hover);
+  color: var(--text-primary);
+}
+.search-op-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 10px 6px;
+  border-bottom: 1px solid var(--separator);
+}
+.search-op-lbl {
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+  margin-right: 2px;
+}
+.search-op-chip {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+}
+.popout-note-strip {
+  padding: 5px 14px;
+  background: var(--bg-chrome);
+}
+.empty-reset-btn {
+  margin-top: 10px;
+}
+.rp-empty-hints {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+}
+.rp-kbd-hint {
+  display: inline-block;
+  padding: 1px 5px;
+  border: 1px solid var(--separator);
+  border-radius: 4px;
+  background: var(--bg-chrome);
+  color: var(--text-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+}

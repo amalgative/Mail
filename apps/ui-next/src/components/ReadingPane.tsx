@@ -903,6 +903,12 @@ export function ReadingPane({
       <div className="reading">
         <div className="bulk">
           <div className="bulk-count">No message selected</div>
+          <div className="rp-empty-hints" aria-hidden="true">
+            <span><kbd className="rp-kbd-hint">J</kbd>/<kbd className="rp-kbd-hint">K</kbd> Navigate</span>
+            <span><kbd className="rp-kbd-hint">C</kbd> Compose</span>
+            <span><kbd className="rp-kbd-hint">/</kbd> Search</span>
+            <span><kbd className="rp-kbd-hint">Ctrl+K</kbd> Commands</span>
+          </div>
         </div>
       </div>
     );

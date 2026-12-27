@@ -6,6 +6,7 @@ import {
   parseTaskDescription,
 } from "../lib/taskChecklists";
 import { Icon } from "./Icon";
+import { HubMoreMenu } from "./HubMoreMenu";
 
 export interface TasksDrawerProps {
   readonly refreshTick?: number;
@@ -83,6 +84,7 @@ export function TasksDrawer({
   const [drawerSearch, setDrawerSearch] = useState("");
   const [newDue, setNewDue] = useState<"today" | "tomorrow" | "none">("today");
   const [newHighPri, setNewHighPri] = useState(false);
+  const [qaFocused, setQaFocused] = useState(false);
 
   const reload = useCallback(async () => {
     try {
@@ -335,62 +337,71 @@ export function TasksDrawer({
           {focusCount > 0 && <span className="tasks-drawer-badge">{focusCount}</span>}
         </div>
         <div className="tasks-drawer-hdr-actions">
-          {overdue.length > 0 && (
-            <button
-              type="button"
-              className="tasks-link-btn"
-              title="Reschedule all overdue tasks to today"
-              onClick={() => {
-                void (async () => {
-                  const dueToday = todayDueUtc();
-                  for (const t of overdue) {
-                    await saveTask({
-                      id: t.id,
-                      calendarId: t.calendarId,
-                      summary: t.summary,
-                      description: t.description,
-                      priority: t.priority,
-                      dueUtc: dueToday,
-                      isAllDay: true,
-                      rrule: t.rrule,
-                    });
-                  }
-                  setNotice(`Moved ${overdue.length} overdue task(s) to today.`);
-                  window.setTimeout(() => setNotice(""), 2400);
-                  await reload();
-                  onTasksChanged?.();
-                })();
-              }}
-            >
-              Overdue → Today
-            </button>
-          )}
-          {(overdue.length > 0 || today.length > 0) && (
-            <button
-              type="button"
-              className="tasks-link-btn"
-              title="Copy today's checklist as Markdown"
-              onClick={() => {
-                const lines = [
-                  `# Tasks — ${todayIso}`,
-                  ...[...overdue, ...today].map((t) => `- [ ] ${t.summary}`),
-                ];
-                void navigator.clipboard?.writeText(lines.join("\n")).then(() => {
-                  setNotice("Copied today's checklist (.md).");
-                  window.setTimeout(() => setNotice(""), 2400);
-                });
-              }}
-            >
-              Copy (.md)
-            </button>
-          )}
-          <button
-            type="button"
-            className="tasks-link-btn"
-            onClick={onOpenFullTasks}
-          >
-            Open All
-          </button>
+          <HubMoreMenu ariaLabel="Tasks drawer actions">
+            {(close) => (
+              <>
+                <button
+                  type="button"
+                  className="rp-snooze-item"
+                  onClick={() => {
+                    close();
+                    onOpenFullTasks();
+                  }}
+                >
+                  Open Full Tasks View
+                </button>
+                {overdue.length > 0 && (
+                  <button
+                    type="button"
+                    className="rp-snooze-item"
+                    onClick={() => {
+                      close();
+                      void (async () => {
+                        const dueToday = todayDueUtc();
+                        for (const t of overdue) {
+                          await saveTask({
+                            id: t.id,
+                            calendarId: t.calendarId,
+                            summary: t.summary,
+                            description: t.description,
+                            priority: t.priority,
+                            dueUtc: dueToday,
+                            isAllDay: true,
+                            rrule: t.rrule,
+                          });
+                        }
+                        setNotice(`Moved ${overdue.length} overdue task(s) to today.`);
+                        window.setTimeout(() => setNotice(""), 2400);
+                        await reload();
+                        onTasksChanged?.();
+                      })();
+                    }}
+                  >
+                    Move Overdue → Today ({overdue.length})
+                  </button>
+                )}
+                {(overdue.length > 0 || today.length > 0) && (
+                  <button
+                    type="button"
+                    className="rp-snooze-item"
+                    onClick={() => {
+                      close();
+                      const lines = [
+                        `# Tasks — ${todayIso}`,
+                        ...[...overdue, ...today].map((t) => `- [ ] ${t.summary}`),
+                      ];
+                      void navigator.clipboard?.writeText(lines.join("\n")).then(() => {
+                        setNotice("Copied today's checklist (.md).");
+                        window.setTimeout(() => setNotice(""), 2400);
+                      });
+                    }}
+                  >
+                    Copy Today (.md)
+                  </button>
+                )}
+              </>
+            )}
+          </HubMoreMenu>
           <button
             type="button"
             className="tasks-drawer-close"
@@ -402,7 +413,7 @@ export function TasksDrawer({
         </div>
       </div>
 
-      <form className="tasks-drawer-add" onSubmit={(e) => void handleQuickAdd(e)}>
+      <form className="tasks-drawer-add" onSubmit={(e) => { setQaFocused(false); void handleQuickAdd(e); }}>
         <input
           type="text"
           placeholder={
@@ -413,8 +424,10 @@ export function TasksDrawer({
                 : "+ Add undated task…"
           }
           value={newTitle}
+          onFocus={() => setQaFocused(true)}
           onChange={(e) => setNewTitle(e.currentTarget.value)}
         />
+        {(qaFocused || newTitle.length > 0 || newDue !== "today" || newHighPri) && (
         <div className="tasks-drawer-add-opts" role="group" aria-label="Quick-add options">
           {(
             [
@@ -442,6 +455,7 @@ export function TasksDrawer({
             !
           </button>
         </div>
+        )}
       </form>
 
       <div className="tasks-drawer-filters">

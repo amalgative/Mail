@@ -101,6 +101,7 @@ export function SearchField({ query, onChange, scope, onScope, suggest, onSaveSe
   const [bAfter, setBAfter] = useState("");
   const [bBefore, setBBefore] = useState("");
   const searchRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   // ⚠ A FLAT index over the grouped list. §9 groups for reading; the keyboard
   // moves through one sequence, because a user pressing ↓ is walking the list
   // they can see, not descending a tree.
@@ -311,6 +312,9 @@ export function SearchField({ query, onChange, scope, onScope, suggest, onSaveSe
       </span>
       <input
         id="search-input"
+        ref={(el) => {
+          searchInputRef.current = el;
+        }}
         type="search"
         aria-label="Search mail"
         placeholder="Search"
@@ -361,6 +365,23 @@ export function SearchField({ query, onChange, scope, onScope, suggest, onSaveSe
           }
         }}
       />
+      {(hasQuery || raw.length > 0) && (
+        <button
+          type="button"
+          className="search-clear-btn"
+          aria-label="Clear search"
+          title="Clear search"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            setRaw("");
+            setGroups([]);
+            onChange({ tokens: [], text: "" });
+            searchInputRef.current?.focus();
+          }}
+        >
+          <Icon name="close" size={10} />
+        </button>
+      )}
       <button
         type="button"
         className={`search-filter-btn${builderOpen ? " on" : ""}`}
@@ -522,6 +543,23 @@ export function SearchField({ query, onChange, scope, onScope, suggest, onSaveSe
                 </button>
               );
             })}
+          </div>
+          <div className="search-op-chips" aria-hidden="true">
+            <span className="search-op-lbl">Operators:</span>
+            {(["from:", "to:", "subject:", "after:"] as const).map((op) => (
+              <button
+                key={op}
+                type="button"
+                className="search-chip search-op-chip"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  setRaw((cur) => (cur.endsWith(" ") || cur === "" ? `${cur}${op}` : `${cur} ${op}`));
+                  searchInputRef.current?.focus();
+                }}
+              >
+                {op}
+              </button>
+            ))}
           </div>
           {showSaved && (
             <div className="search-saved-section" aria-hidden="true">

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ReadingPane } from "./ReadingPane";
 import { Icon } from "./Icon";
+import { HubMoreMenu } from "./HubMoreMenu";
 import { WindowControls } from "./WindowControls";
 import { windowCommand } from "../lib/host";
 import {
@@ -212,75 +213,86 @@ export function PopoutReader({ messageId }: { readonly messageId: number }) {
           >
             <Icon name="flag" />
           </button>
-          <button
-            type="button"
-            className={`icon-btn${pinned ? " is-active" : ""}`}
-            title={pinned ? "Unpin message" : "Pin to top"}
-            aria-label={pinned ? "Unpin message" : "Pin to top"}
-            aria-pressed={pinned}
-            onClick={() => {
-              togglePinnedMessage(messageId);
-              setNotice(pinned ? "Unpinned message." : "Pinned message to top.");
-            }}
+          <HubMoreMenu
+            ariaLabel="More message actions"
+            active={pinned || Boolean(noteSaved) || zoomPct !== 100}
           >
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-              <path d="M9.828.722a.5.5 0 0 1 .354.146l4.95 4.95a.5.5 0 0 1 0 .707c-.48.48-1.072.588-1.503.588-.177 0-.335-.018-.46-.039l-3.134 3.134a6 6 0 0 1 .16 1.013c.046.702-.032 1.687-.72 2.375a.5.5 0 0 1-.707 0l-2.829-2.828-3.182 3.182a.5.5 0 0 1-.707-.708l3.182-3.182-2.828-2.829a.5.5 0 0 1 0-.707c.688-.688 1.673-.767 2.375-.72a6 6 0 0 1 1.013.16l3.134-3.133a3 3 0 0 1-.04-.461c0-.43.108-1.022.589-1.503a.5.5 0 0 1 .353-.146" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            className={`icon-btn${noteOpen || noteSaved ? " is-active" : ""}`}
-            title={noteSaved ? "Edit private note" : "Add private note"}
-            aria-label={noteSaved ? "Edit private note" : "Add private note"}
-            aria-expanded={noteOpen}
-            onClick={() => setNoteOpen((v) => !v)}
-          >
-            <span style={{ fontSize: 11, fontWeight: 600 }}>Note</span>
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            title="Decrease font size"
-            aria-label="Decrease font size"
-            onClick={() => setZoomPct((z) => Math.max(80, z - 10))}
-          >
-            <span style={{ fontSize: 11, fontWeight: 600 }}>A−</span>
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            title="Increase font size"
-            aria-label="Increase font size"
-            onClick={() => setZoomPct((z) => Math.min(150, z + 10))}
-          >
-            <span style={{ fontSize: 11, fontWeight: 600 }}>A+</span>
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            title="Print message"
-            aria-label="Print message"
-            onClick={() => {
-              void buildPrintableMessagesHtml([messageId])
-                .then((html) => printHtmlDocument(html))
-                .catch((e: unknown) => setNotice(String(e)));
-            }}
-          >
-            <Icon name="drafts" />
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            title="Export as .eml"
-            aria-label="Export as .eml"
-            onClick={() => {
-              void exportMessageEml(messageId)
-                .then((p) => setNotice(`Exported to ${p}`))
-                .catch((e: unknown) => setNotice(String(e)));
-            }}
-          >
-            <Icon name="download" />
-          </button>
+            {(close) => (
+              <>
+                <button
+                  type="button"
+                  className="rp-snooze-item"
+                  onClick={() => {
+                    close();
+                    togglePinnedMessage(messageId);
+                    setNotice(pinned ? "Unpinned message." : "Pinned message to top.");
+                  }}
+                >
+                  {pinned ? "Unpin Message" : "Pin to Top"}
+                </button>
+                <button
+                  type="button"
+                  className="rp-snooze-item"
+                  onClick={() => {
+                    close();
+                    setNoteOpen((v) => !v);
+                  }}
+                >
+                  {noteSaved ? "Edit Private Note…" : "Add Private Note…"}
+                </button>
+                <div className="tasks-pop-div" />
+                <span className="ml-pop-lbl">Text Size ({zoomPct}%)</span>
+                <div className="tasks-pop-row">
+                  <button
+                    type="button"
+                    className="qf-pill"
+                    onClick={() => setZoomPct((z) => Math.max(80, z - 10))}
+                  >
+                    A−
+                  </button>
+                  <button
+                    type="button"
+                    className="qf-pill"
+                    onClick={() => setZoomPct(100)}
+                  >
+                    100%
+                  </button>
+                  <button
+                    type="button"
+                    className="qf-pill"
+                    onClick={() => setZoomPct((z) => Math.min(150, z + 10))}
+                  >
+                    A+
+                  </button>
+                </div>
+                <div className="tasks-pop-div" />
+                <button
+                  type="button"
+                  className="rp-snooze-item"
+                  onClick={() => {
+                    close();
+                    void buildPrintableMessagesHtml([messageId])
+                      .then((html) => printHtmlDocument(html))
+                      .catch((e: unknown) => setNotice(String(e)));
+                  }}
+                >
+                  Print Message…
+                </button>
+                <button
+                  type="button"
+                  className="rp-snooze-item"
+                  onClick={() => {
+                    close();
+                    void exportMessageEml(messageId)
+                      .then((p) => setNotice(`Exported to ${p}`))
+                      .catch((e: unknown) => setNotice(String(e)));
+                  }}
+                >
+                  Export as .eml…
+                </button>
+              </>
+            )}
+          </HubMoreMenu>
           <span className="popout-reader-sep" aria-hidden="true" />
           <WindowControls
             side="right"
@@ -290,6 +302,18 @@ export function PopoutReader({ messageId }: { readonly messageId: number }) {
         </div>
       </header>
       {notice && <div className="popout-reader-notice">{notice}</div>}
+      {noteSaved && !noteOpen && (
+        <div className="rp-pills-strip popout-note-strip" role="region" aria-label="Saved private note">
+          <button
+            type="button"
+            className="rp-pill-btn rp-pill-note"
+            title={noteSaved}
+            onClick={() => setNoteOpen(true)}
+          >
+            Note: {noteSaved.length > 48 ? `${noteSaved.slice(0, 48)}…` : noteSaved}
+          </button>
+        </div>
+      )}
       {noteOpen && (
         <div className="popout-note-bar" role="region" aria-label="Private note">
           <input
