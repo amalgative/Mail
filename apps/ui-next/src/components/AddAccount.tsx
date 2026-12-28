@@ -576,6 +576,11 @@ export function AddAccount({ onAdded, idPrefix = "ob" }: Props) {
                     placeholder="123456-abc.apps.googleusercontent.com"
                     onChange={(e) => setGClientId(e.target.value)}
                   />
+                  {/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(gClientId.trim()) && (
+                    <p className="onboarding-error" role="alert">
+                      This looks like a Microsoft Entra GUID — Google Client IDs end in .apps.googleusercontent.com.
+                    </p>
+                  )}
                   <label htmlFor={`${idPrefix}-g-sec`}>
                     Google Client Secret{" "}
                     {oauthCfg?.hasGoogleClientSecret ? "(saved in keyring)" : "(required for Desktop apps)"}
@@ -598,6 +603,25 @@ export function AddAccount({ onAdded, idPrefix = "ob" }: Props) {
                     placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
                     onChange={(e) => setMClientId(e.target.value)}
                   />
+                  {(() => {
+                    const m = mClientId.trim();
+                    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+                    if (m.toLowerCase().endsWith(".apps.googleusercontent.com")) {
+                      return (
+                        <p className="onboarding-error" role="alert">
+                          This looks like a Google Client ID — Microsoft Entra requires a GUID (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx).
+                        </p>
+                      );
+                    }
+                    if (m && !uuidRe.test(m)) {
+                      return (
+                        <p className="onboarding-error" role="alert">
+                          Microsoft Entra Client ID must be a GUID (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx).
+                        </p>
+                      );
+                    }
+                    return null;
+                  })()}
                   <label htmlFor={`${idPrefix}-m-tid`}>Tenant ID (optional — default common)</label>
                   <input
                     id={`${idPrefix}-m-tid`}

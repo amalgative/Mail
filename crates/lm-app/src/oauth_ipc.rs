@@ -223,11 +223,62 @@ pub fn get_oauth_config(conn: &Connection) -> OAuthProviderConfigDto {
     }
 }
 
+fn is_uuid_guid(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() != 36 {
+        return false;
+    }
+    b.iter().enumerate().all(|(i, ch)| match i {
+        8 | 13 | 18 | 23 => *ch == b'-',
+        _ => ch.is_ascii_hexdigit(),
+    })
+}
+
+fn looks_like_google_client_id(s: &str) -> bool {
+    s.to_ascii_lowercase()
+        .ends_with(".apps.googleusercontent.com")
+}
+
+/// Reject swapped or malformed Google / Microsoft OAuth client identifiers
+/// before saving them or sending users into the wrong provider's login page.
+pub fn validate_oauth_client_ids(
+    google_client_id: &str,
+    microsoft_client_id: &str,
+) -> Result<(), String> {
+    let g = google_client_id.trim();
+    let m = microsoft_client_id.trim();
+
+    if !m.is_empty() {
+        if looks_like_google_client_id(m) {
+            return Err(
+                "That looks like a Google OAuth Client ID (*.apps.googleusercontent.com) in the Microsoft Entra Client ID field. Move it to Google Client ID and enter a Microsoft Entra Application (client) ID GUID (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx)."
+                    .into(),
+            );
+        }
+        if !is_uuid_guid(m) {
+            return Err(
+                "Microsoft Entra Client ID must be a valid Application (client) ID GUID (e.g. xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx)."
+                    .into(),
+            );
+        }
+    }
+
+    if !g.is_empty() && is_uuid_guid(g) {
+        return Err(
+            "That looks like a Microsoft Entra GUID in the Google Client ID field. Google Desktop OAuth Client IDs end in .apps.googleusercontent.com."
+                .into(),
+        );
+    }
+
+    Ok(())
+}
+
 pub fn save_oauth_config(
     conn: &Connection,
     input: &OAuthProviderConfigInput,
     now: i64,
 ) -> Result<OAuthProviderConfigDto, String> {
+    validate_oauth_client_ids(&input.google_client_id, &input.microsoft_client_id)?;
     kv_set(conn, KV_GOOGLE_CLIENT_ID, &input.google_client_id, now)?;
     kv_set(
         conn,
@@ -496,6 +547,22 @@ fn flow(
             detail: detail.into(),
         };
     };
+
+    // Guard against a previously-saved cross-provider Client ID before opening
+    // the browser (e.g. a Google *.apps.googleusercontent.com ID sent to Entra).
+    match kind {
+        Kind::Microsoft if looks_like_google_client_id(&provider.client_id) => {
+            return SetupOutcome::Failed {
+                detail: "Your Microsoft Entra Client ID is currently set to a Google OAuth Client ID (*.apps.googleusercontent.com). Open Settings → OAuth & Exchange and replace it with a Microsoft Entra Application (client) ID GUID.".into(),
+            };
+        }
+        Kind::Google if is_uuid_guid(&provider.client_id) => {
+            return SetupOutcome::Failed {
+                detail: "Your Google Client ID is currently set to a Microsoft Entra GUID. Open Settings → OAuth & Exchange and replace it with your Google Desktop OAuth Client ID (*.apps.googleusercontent.com).".into(),
+            };
+        }
+        _ => {}
+    }
 
     // ⚠ The listener FIRST: its ephemeral port is part of the redirect URI, and
     // the URI has to be in the authorize URL the browser is sent to.
@@ -1129,6 +1196,61 @@ mod tests {
             "the identity check must run BEFORE the keyring is written — \
              refusing afterwards leaves a credential for an account the user \
              was told had failed to connect"
+        );
+    }
+
+    #[test]
+    fn validate_oauth_client_ids_rejects_swapped_google_and_microsoft_ids() {
+        let valid_ms = "6b2a26ab-650f-4571-b0dc-9a10cbd910e9";
+        let valid_g = "123456-abc.apps.googleusercontent.com";
+
+        assert!(validate_oauth_client_ids("", "").is_ok());
+        assert!(validate_oauth_client_ids(valid_g, valid_ms).is_ok());
+        assert!(validate_oauth_client_ids(valid_g, "").is_ok());
+        assert!(validate_oauth_client_ids("", valid_ms).is_ok());
+
+        let err_g_in_ms = validate_oauth_client_ids("", valid_g).unwrap_err();
+        assert!(err_g_in_ms.contains("Google"), "{err_g_in_ms}");
+
+        let err_non_guid_ms = validate_oauth_client_ids("", "not-a-guid").unwrap_err();
+        assert!(err_non_guid_ms.contains("GUID"), "{err_non_guid_ms}");
+
+        let err_ms_in_g = validate_oauth_client_ids(valid_ms, "").unwrap_err();
+        assert!(err_ms_in_g.contains("GUID"), "{err_ms_in_g}");
+    }
+
+    #[test]
+    fn mismatched_google_id_in_microsoft_flow_refuses_without_opening_browser() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (_d, _task, w) = writer();
+        w.write_blocking(|conn| {
+            conn.execute(
+                "INSERT INTO app_kv (key, value, updated_at) VALUES (?1, ?2, ?3)",
+                params![
+                    KV_MICROSOFT_CLIENT_ID,
+                    "853974914099-example.apps.googleusercontent.com",
+                    0i64
+                ],
+            )?;
+            Ok(())
+        })
+        .expect("seed bad microsoft client id");
+
+        let opened = AtomicUsize::new(0);
+        let out = sign_in_with(&w, &req("outlook.office365.com"), 0, &|_| {
+            opened.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        });
+        match &out {
+            SetupOutcome::Failed { detail } => {
+                assert!(detail.contains("Google OAuth Client ID"), "{detail}");
+            }
+            other => panic!("expected Failed refusal, got {other:?}"),
+        }
+        assert_eq!(
+            opened.load(Ordering::SeqCst),
+            0,
+            "must refuse before opening browser when Google ID is saved in Microsoft slot"
         );
     }
 }

@@ -2231,6 +2231,18 @@ export function Settings({
                     placeholder="123456-abc.apps.googleusercontent.com"
                     onChange={(e) => setOauthGId(e.target.value)}
                   />
+                  {(() => {
+                    const g = oauthGId.trim();
+                    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+                    if (g && uuidRe.test(g)) {
+                      return (
+                        <p className="onboarding-error" role="alert" style={{ gridColumn: "1 / -1", marginTop: 4 }}>
+                          This looks like a Microsoft Entra GUID — Google Client IDs end in .apps.googleusercontent.com.
+                        </p>
+                      );
+                    }
+                    return null;
+                  })()}
                   <input
                     id="set-g-json"
                     type="file"
@@ -2295,6 +2307,25 @@ export function Settings({
                     placeholder="Microsoft Entra public client GUID"
                     onChange={(e) => setOauthMId(e.target.value)}
                   />
+                  {(() => {
+                    const m = oauthMId.trim();
+                    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+                    if (m.toLowerCase().endsWith(".apps.googleusercontent.com")) {
+                      return (
+                        <p className="onboarding-error" role="alert" style={{ marginTop: 4 }}>
+                          This looks like a Google Client ID — Microsoft Entra requires a GUID (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx).
+                        </p>
+                      );
+                    }
+                    if (m && !uuidRe.test(m)) {
+                      return (
+                        <p className="onboarding-error" role="alert" style={{ marginTop: 4 }}>
+                          Microsoft Entra Client ID must be a GUID (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx).
+                        </p>
+                      );
+                    }
+                    return null;
+                  })()}
                 </div>
                 <label className="prefs-label" htmlFor="set-m-tid">Entra Tenant ID:</label>
                 <div className="prefs-control">
