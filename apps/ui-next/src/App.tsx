@@ -7,7 +7,7 @@ import type { LinkClick } from "./ipc/LinkClick";
 import { allowRemoteFrom, amalgativeConfigSyncPull, amalgativeConfigSyncPush, amalgativeGetConfig, amalgativeListMentions, applyAppimageUpdate, archiveMessages, archiveSubscriptionSender, autoArchiveSubscriptionSender, buildPrintableMessagesHtml, cancelSubmission, checkForUpdates, composeAndQueue, createMailbox, deleteMailbox, deleteMessages, discardSubmission, dismissFollowUp, downloadAttachment, emptyMailbox, exportMailboxMbox, exportMessageEml, fetchMessageRawSource, getLocalVaultStatus, getMessageEmlAttachment, launchProfile, listFollowUps, listProfiles, listSavedDrafts, listSnoozed, listSubscriptions, listTasks, loadAccountStatus, loadAiSettings, loadBody, loadContacts, loadMailboxes, loadMessageImip, loadMessages, loadOccurrences, loadOutbox, loadSmartMailboxes, loadThreadMessages, loadUnifiedMessages, markAllRead, markMessagesJunk, moveMessages, notifyDesktop, oneClickUnsubscribe, openAttachment, openExternalUrl, openMessageWindow, parseNaturalEventText, previewAttachment, readEmlFilePreview, reconsentAccount, reconnectAccount, removeSavedDraft, removeSmartMailbox, renameMailbox, reportReady, rescheduleSubmission, resolveAmalgativeMailLink, respondToImip, restartIntoUpdate, retrySubmission, runRulesOnMailbox, runRulesOnMessages, saveAttachment, saveContactEntry, saveSmartMailbox, saveTask, searchCalendarEvents, searchImapServer, searchMessages, sendSubmissionNow, setFollowUp, setMessageFlagColour, setMessagesFlags, setWindowTitle, snoozeFollowUp, snoozeMessages, syncAllDavSources, syncMailboxNow, syncNow, takeLaunchAction, unlockLocalVault, unsnoozeMessages, type AttachmentPreviewDto, type CalendarSearchHit, type FollowUpItemDto, type Loaded, type SubscriptionSenderDto, type UnifiedKind, type UpdateInstallResultDto } from "./lib/store";
 import { printHtmlDocument } from "./lib/printMessages";
 import type { UpdateCheckResultDto } from "./ipc/UpdateCheckResultDto";
-import { exportAppPrefsSnapshot, formatHoldDuration, getAiEnabledPref, getAutoCheckUpdatesPref, getAutoDownloadUpdatesPref, getCollapsedSectionsPref, getCompactMsgButtonsPref, getDarkMessagesPref, getDateGroupsPref, getHeaderAddressModePref, getInboxCategoriesPref, getMailTags, getMarkReadDelayMs, getMessageTagsMap, getMinimizeOnClosePref, getMutedThreads, getNotificationsPref, getPinnedFoldersPref, getQuietHoursPref, getShortcutPrefs, getShowAvatarsPref, getSkippedUpdateVersionPref, getUndoHoldSecs, getWorkOfflinePref, hasAiEnabledPref, importAppPrefsSnapshot, isNotificationsQuietNow, removeTagFromAllMessages, saveMailTags, setAiEnabledPref, setCollapsedSectionsPref, setCompactMsgButtonsPref, setDarkMessagesPref, setHeaderAddressModePref, setInboxCategoriesPref, setQuietHoursPref, setSkippedUpdateVersionPref, setWorkOfflinePref, toggleMessageTag, togglePinnedFolderPref, togglePinnedMessage, toggleThreadMuted, type AppPrefsSnapshot, type MailTag, type QuietHoursPref } from "./lib/prefs";
+import { exportAppPrefsSnapshot, formatHoldDuration, getAiEnabledPref, getAutoCheckUpdatesPref, getAutoDownloadUpdatesPref, getCollapsedSectionsPref, getCompactMsgButtonsPref, getDarkMessagesPref, getDateGroupsPref, getHeaderAddressModePref, getInboxCategoriesPref, getLastMailViewPref, getMailTags, getMarkReadDelayMs, getMessageTagsMap, getMinimizeOnClosePref, getMutedThreads, getNotificationsPref, getPinnedFoldersPref, getQuietHoursPref, getShortcutPrefs, getShowAvatarsPref, getSkippedUpdateVersionPref, getUndoHoldSecs, getWorkOfflinePref, hasAiEnabledPref, importAppPrefsSnapshot, isNotificationsQuietNow, removeTagFromAllMessages, saveMailTags, setAiEnabledPref, setCollapsedSectionsPref, setCompactMsgButtonsPref, setDarkMessagesPref, setHeaderAddressModePref, setInboxCategoriesPref, setLastMailViewPref, setQuietHoursPref, setSkippedUpdateVersionPref, setWorkOfflinePref, toggleMessageTag, togglePinnedFolderPref, togglePinnedMessage, toggleThreadMuted, type AppPrefsSnapshot, type MailTag, type QuietHoursPref } from "./lib/prefs";
 import {
   getCategoryOverrides,
   setSenderCategoryOverride,
@@ -482,6 +482,7 @@ export function App() {
     if (sm) setSmart(sm);
     const mbs = await loadMailboxes();
     let targetMailboxId = mailboxRef.current.id;
+    let activeUnified: UnifiedKind | null = !isInitial ? unifiedViewRef.current : null;
     if (mbs && mbs.length > 0) {
       setBoxes(
         mbs.map((m) => ({
@@ -497,10 +498,32 @@ export function App() {
           accountName: m.accountName,
         })),
       );
-      const keepExisting = !isInitial
-        ? mbs.find((m) => Number(m.id) === mailboxRef.current.id)
-        : undefined;
-      const target = keepExisting ?? mbs.find((m) => m.role === "inbox") ?? mbs[0]!;
+      const accountCount = st
+        ? st.length
+        : new Set(mbs.map((m) => Number(m.accountId))).size;
+      const savedView = isInitial ? getLastMailViewPref() : null;
+      const defaultTarget = mbs.find((m) => m.role === "inbox") ?? mbs[0]!;
+      let keepExisting = false;
+      let target = defaultTarget;
+      if (!isInitial) {
+        const existing = mbs.find((m) => Number(m.id) === mailboxRef.current.id);
+        if (existing) {
+          target = existing;
+          keepExisting = true;
+        }
+      } else if (savedView?.kind === "unified") {
+        activeUnified = savedView.unified;
+      } else if (savedView?.kind === "mailbox") {
+        const savedMb = mbs.find((m) => Number(m.id) === savedView.mailboxId);
+        if (savedMb) {
+          activeUnified = null;
+          target = savedMb;
+        } else {
+          activeUnified = accountCount > 1 ? "all_inboxes" : null;
+        }
+      } else {
+        activeUnified = accountCount > 1 ? "all_inboxes" : null;
+      }
       targetMailboxId = Number(target.id);
       if (!keepExisting) {
         setMailbox({ id: targetMailboxId, label: target.name });
@@ -512,7 +535,6 @@ export function App() {
     // The core cannot see this: it hands the webview a request and gets one
     // back, with JS load, parse, mount and render invisible in between.
     const t0 = performance.now();
-    const activeUnified = !isInitial ? unifiedViewRef.current : null;
     const page = activeUnified
       ? await loadUnifiedMessages(activeUnified, "dateReceived", 0, 200)
       : await loadMessages(
@@ -528,6 +550,10 @@ export function App() {
       // `Loaded.error` for that.
       setSource("fixture");
       return;
+    }
+    if (isInitial && activeUnified !== unifiedViewRef.current) {
+      unifiedViewRef.current = activeUnified;
+      setUnifiedView(activeUnified);
     }
     setLoaded(page);
     loadedRef.current = page;
@@ -1472,6 +1498,7 @@ export function App() {
   const onSelectMailbox = useCallback((id: number, label: string) => {
     setMailbox({ id, label });
     setUnifiedView(null);
+    setLastMailViewPref({ kind: "mailbox", mailboxId: id });
     setScheduledOpen(false);
     setMentionsOpen(false);
     setSnoozedOpen(false);
@@ -1505,6 +1532,7 @@ export function App() {
 
   const onSelectUnified = useCallback((kind: UnifiedKind) => {
     setUnifiedView(kind);
+    setLastMailViewPref({ kind: "unified", unified: kind });
     setScheduledOpen(false);
     setMentionsOpen(false);
     setSnoozedOpen(false);

@@ -1994,3 +1994,47 @@ export function setHideWeekendsPref(hide: boolean): void {
     // ignore
   }
 }
+
+const LAST_MAIL_VIEW_KEY = "lm-mail:last-mail-view";
+
+export type SavedMailView =
+  | { kind: "unified"; unified: "all_inboxes" | "flagged" | "unread" | "vip" }
+  | { kind: "mailbox"; mailboxId: number };
+
+export function getLastMailViewPref(): SavedMailView | null {
+  try {
+    const raw = localStorage.getItem(LAST_MAIL_VIEW_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") return null;
+    const obj = parsed as Record<string, unknown>;
+    if (
+      obj.kind === "unified" &&
+      (obj.unified === "all_inboxes" ||
+        obj.unified === "flagged" ||
+        obj.unified === "unread" ||
+        obj.unified === "vip")
+    ) {
+      return { kind: "unified", unified: obj.unified };
+    }
+    if (
+      obj.kind === "mailbox" &&
+      typeof obj.mailboxId === "number" &&
+      Number.isFinite(obj.mailboxId) &&
+      obj.mailboxId > 0
+    ) {
+      return { kind: "mailbox", mailboxId: obj.mailboxId };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function setLastMailViewPref(view: SavedMailView): void {
+  try {
+    localStorage.setItem(LAST_MAIL_VIEW_KEY, JSON.stringify(view));
+  } catch {
+    // ignore
+  }
+}
