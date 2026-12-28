@@ -114,7 +114,10 @@ pub fn snapshot() -> BTreeMap<i64, Health> {
 
 /// Remove an account's cached watcher failure state (e.g., on manual reconnect).
 pub fn clear(account_id: i64) {
-    table().lock().unwrap_or_else(|e| e.into_inner()).remove(&account_id);
+    table()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&account_id);
 }
 
 #[cfg(test)]

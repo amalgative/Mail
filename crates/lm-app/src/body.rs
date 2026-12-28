@@ -5523,10 +5523,18 @@ Please confirm.\r\n";
         assert!(!is_tiny_pixel_img_tag(
             r#"<img src="x" style="border:0; border-width: 0px; outline-width: 0; display: block;" width="600">"#
         ));
-        assert!(is_tiny_pixel_img_tag(r#"<img src="x" style="width:0; height:0">"#));
-        assert!(is_tiny_pixel_img_tag(r#"<img src="x" width="1" height="1">"#));
-        assert!(is_tiny_pixel_img_tag(r#"<img src="x" style="display: none">"#));
-        assert!(is_tiny_pixel_img_tag(r#"<img src="x" style="width: 1px; height: 1px">"#));
+        assert!(is_tiny_pixel_img_tag(
+            r#"<img src="x" style="width:0; height:0">"#
+        ));
+        assert!(is_tiny_pixel_img_tag(
+            r#"<img src="x" width="1" height="1">"#
+        ));
+        assert!(is_tiny_pixel_img_tag(
+            r#"<img src="x" style="display: none">"#
+        ));
+        assert!(is_tiny_pixel_img_tag(
+            r#"<img src="x" style="width: 1px; height: 1px">"#
+        ));
     }
 
     #[test]

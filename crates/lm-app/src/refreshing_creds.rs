@@ -242,10 +242,14 @@ mod tests {
         let base = lm_policy::EgressPolicy::new(lm_policy::EgressMode::Configured);
         let g = allow_oauth_host_for_account(base.clone(), "imap.gmail.com").expect("gmail");
         assert!(g.check("https://oauth2.googleapis.com/token").is_ok());
-        assert!(g.check("https://login.microsoftonline.com/common/oauth2/v2.0/token").is_err());
+        assert!(g
+            .check("https://login.microsoftonline.com/common/oauth2/v2.0/token")
+            .is_err());
 
         let m = allow_oauth_host_for_account(base.clone(), "outlook.office365.com").expect("ms");
-        assert!(m.check("https://login.microsoftonline.com/common/oauth2/v2.0/token").is_ok());
+        assert!(m
+            .check("https://login.microsoftonline.com/common/oauth2/v2.0/token")
+            .is_ok());
         assert!(m.check("https://oauth2.googleapis.com/token").is_err());
 
         let ic = allow_oauth_host_for_account(base, "imap.mail.me.com").expect("icloud");
