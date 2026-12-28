@@ -1,13 +1,22 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   getConnectionDoctor,
+  reconsentAccount,
+  reconnectAccount,
   retryFailedOperations,
   type ConnectionDoctorReportDto,
 } from "../lib/store";
 
-export function ConnectionDoctorModal({ onClose }: { readonly onClose: () => void }) {
+export function ConnectionDoctorModal({
+  onClose,
+  onAccountsChanged,
+}: {
+  readonly onClose: () => void;
+  readonly onAccountsChanged?: () => void;
+}) {
   const [report, setReport] = useState<ConnectionDoctorReportDto | null>(null);
   const [busy, setBusy] = useState(false);
+  const [reconnectingId, setReconnectingId] = useState<number | null>(null);
   const [note, setNote] = useState("");
   const [checkedAt, setCheckedAt] = useState<Date | null>(null);
   const [issuesOnly, setIssuesOnly] = useState(false);
@@ -158,13 +167,43 @@ export function ConnectionDoctorModal({ onClose }: { readonly onClose: () => voi
                       <div className="doctor-row-title">{item.label}</div>
                       <div className="doctor-row-detail">{item.detail}</div>
                     </div>
-                    <div className="doctor-row-meta">
-                      {item.lastSyncAt
-                        ? new Date(Number(item.lastSyncAt) * 1000).toLocaleTimeString([], {
-                            hour: "numeric",
-                            minute: "2-digit",
-                          })
-                        : item.kind}
+                    <div className="doctor-row-meta doctor-row-actions">
+                      {item.kind === "account" && item.accountId !== null && (
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={busy || reconnectingId !== null}
+                          onClick={() => {
+                            const aid = item.accountId!;
+                            setReconnectingId(aid);
+                            setNote("");
+                            const run = item.needsReconsent
+                              ? reconsentAccount(BigInt(aid))
+                              : reconnectAccount(aid);
+                            void run
+                              .then(async (r) => {
+                                setNote(`${item.label}: ${r.detail}`);
+                                onAccountsChanged?.();
+                                await refresh();
+                              })
+                              .finally(() => setReconnectingId(null));
+                          }}
+                        >
+                          {reconnectingId === item.accountId
+                            ? "Connecting…"
+                            : item.needsReconsent
+                              ? "Sign in again"
+                              : "Reconnect"}
+                        </button>
+                      )}
+                      <span>
+                        {item.lastSyncAt
+                          ? new Date(Number(item.lastSyncAt) * 1000).toLocaleTimeString([], {
+                              hour: "numeric",
+                              minute: "2-digit",
+                            })
+                          : item.kind}
+                      </span>
                     </div>
                   </div>
                 ))

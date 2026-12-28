@@ -4,4 +4,4 @@ export type ConnectionDoctorItemDto = { kind: string, label: string, detail: str
 /**
  * `"ok"` | `"warn"` | `"error"` | `"idle"`
  */
-status: string, lastSyncAt: bigint | null, pendingOps: bigint, };
+status: string, lastSyncAt: bigint | null, pendingOps: bigint, accountId: bigint | null, needsReconsent: boolean, };

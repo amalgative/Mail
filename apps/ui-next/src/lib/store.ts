@@ -295,6 +295,30 @@ export async function reconsentAccount(
   }
 }
 
+export async function reconnectAccount(
+  accountId: bigint | number,
+  password?: string,
+): Promise<{ ok: boolean; detail: string; needsPassword?: boolean }> {
+  const invoke = invoker();
+  if (!invoke) return { ok: false, detail: "not running in the app" };
+  try {
+    const out = (await invoke("reconnect_account", {
+      accountId: Number(accountId),
+      password: password?.trim() ? password : null,
+    })) as SetupOutcome;
+    switch (out.kind) {
+      case "created":
+        return { ok: true, detail: "Reconnected and syncing." };
+      case "signInRejected":
+        return { ok: false, detail: out.detail, needsPassword: true };
+      case "failed":
+        return { ok: false, detail: out.detail };
+    }
+  } catch (e) {
+    return { ok: false, detail: String(e) };
+  }
+}
+
 /**
  * 03 §11's Accounts pane — how much local mail a removal would delete.
  *
@@ -2015,6 +2039,8 @@ export type ConnectionDoctorItemDto = {
   status: string;
   lastSyncAt: number | null;
   pendingOps: number;
+  accountId: number | null;
+  needsReconsent: boolean;
 };
 
 export type ConnectionDoctorReportDto = {

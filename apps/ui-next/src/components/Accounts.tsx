@@ -7,6 +7,7 @@ import {
   getJmapEnabled,
   jmapDiscoverMailboxes,
   listIdentities,
+  reconnectAccount,
   removeAccount,
   saveIdentity,
   setAccountEnabled,
@@ -67,6 +68,8 @@ export function Accounts({ accounts, onChanged, onReconsent, microsoftGraphEnabl
   const [aliasSigId, setAliasSigId] = useState("");
   const [aliasDefault, setAliasDefault] = useState(false);
   const [aliasTick, setAliasTick] = useState(0);
+  const [pwOpenId, setPwOpenId] = useState<string | null>(null);
+  const [pwValue, setPwValue] = useState("");
   const [dbIdentities, setDbIdentities] = useState<readonly IdentityDto[]>([]);
   const [jmapEnabledMap, setJmapEnabledMap] = useState<Record<string, boolean>>({});
 
@@ -140,11 +143,50 @@ export function Accounts({ accounts, onChanged, onReconsent, microsoftGraphEnabl
             </span>
 
             <span className="account-actions">
-              {a.needsReconsent && (
+              {a.needsReconsent ? (
                 <button type="button" onClick={() => onReconsent(a)}>
                   Sign in again
                 </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busyId === a.id}
+                  title="Verify connection, refresh tokens, and restart sync"
+                  onClick={() => {
+                    setBusyId(a.id);
+                    setError(undefined);
+                    setNotice(undefined);
+                    void reconnectAccount(a.id)
+                      .then((r) => {
+                        if (r.ok) {
+                          setNotice(`${a.displayName}: ${r.detail}`);
+                        } else {
+                          setError(`${a.displayName}: ${r.detail}`);
+                          if (r.needsPassword) {
+                            setPwOpenId(String(a.id));
+                            setPwValue("");
+                          }
+                        }
+                        onChanged();
+                      })
+                      .finally(() => setBusyId(undefined));
+                  }}
+                >
+                  Reconnect
+                </button>
               )}
+              <button
+                type="button"
+                disabled={busyId === a.id}
+                title="Update saved password or App Password and reconnect"
+                onClick={() => {
+                  const key = String(a.id);
+                  setPwOpenId((prev) => (prev === key ? null : key));
+                  setPwValue("");
+                }}
+              >
+                Password
+              </button>
               {microsoftGraphEnabled && (
                 <button
                   type="button"
@@ -292,6 +334,56 @@ export function Accounts({ accounts, onChanged, onReconsent, microsoftGraphEnabl
                 Remove…
               </button>
             </span>
+            {pwOpenId === String(a.id) && (
+              <form
+                className="account-aliases-panel acct-pw-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!pwValue.trim()) return;
+                  setBusyId(a.id);
+                  setError(undefined);
+                  setNotice(undefined);
+                  void reconnectAccount(a.id, pwValue)
+                    .then((r) => {
+                      if (r.ok) {
+                        setNotice(`${a.displayName}: ${r.detail}`);
+                        setPwOpenId(null);
+                        setPwValue("");
+                      } else {
+                        setError(`${a.displayName}: ${r.detail}`);
+                      }
+                      onChanged();
+                    })
+                    .finally(() => setBusyId(undefined));
+                }}
+              >
+                <input
+                  type="password"
+                  aria-label={`New password or App Password for ${a.displayName}`}
+                  placeholder="Enter new password or App Password"
+                  value={pwValue}
+                  onChange={(e) => setPwValue(e.currentTarget.value)}
+                  disabled={busyId === a.id}
+                />
+                <button
+                  type="submit"
+                  className="btn primary"
+                  disabled={busyId === a.id || !pwValue.trim()}
+                >
+                  Verify &amp; Reconnect
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    setPwOpenId(null);
+                    setPwValue("");
+                  }}
+                >
+                  Cancel
+                </button>
+              </form>
+            )}
             {aliasOpenId === String(a.id) && (() => {
               const key = String(a.id);
               const aidNum = Number(a.id);

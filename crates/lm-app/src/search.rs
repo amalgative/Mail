@@ -213,6 +213,7 @@ pub fn search_imap_server_blocking(
     let policy = EgressPolicy::new(EgressMode::Configured)
         .with(&account.host, HostKind::MailOrCalendar)
         .map_err(|e| e.to_string())?;
+    let policy = crate::refreshing_creds::allow_oauth_host_for_account(policy, &account.host)?;
     let creds = crate::refreshing_creds::RefreshingCredentials::new(
         lm_sync::driver::KeyringCredentials::open()
             .map_err(|e| format!("could not open OS keyring: {e}"))?,

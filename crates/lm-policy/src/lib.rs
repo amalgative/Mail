@@ -1141,6 +1141,83 @@ impl HttpClient {
         Ok((content_type, buf))
     }
 
+    /// Execute a policy-checked HTTP GET following up to `max_redirects` HTTP
+    /// redirects (`301`/`302`/`303`/`307`/`308`). Every hop is re-checked
+    /// against both `self.policy` and `check_url` so a redirect can never bypass
+    /// egress policy or jump to a blocked tracker host.
+    pub fn get_bytes_following_redirects(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        max_bytes: usize,
+        max_redirects: usize,
+        mut check_url: impl FnMut(&str) -> bool,
+    ) -> Result<(String, Vec<u8>), HttpError> {
+        let mut current = url.to_string();
+        for hop in 0..=max_redirects {
+            self.policy.check(&current).map_err(HttpError::Denied)?;
+            if !check_url(&current) {
+                return Err(HttpError::Transport("redirect target blocked".into()));
+            }
+            let mut req = self.inner.get(&current);
+            for (k, v) in headers {
+                req = req.header(*k, *v);
+            }
+            let resp = req
+                .send()
+                .map_err(|e| HttpError::Transport(e.to_string()))?;
+            let code = resp.status().as_u16();
+            if matches!(code, 301 | 302 | 303 | 307 | 308) {
+                if hop == max_redirects {
+                    return Err(HttpError::Transport("too many redirects".into()));
+                }
+                let loc = resp
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        HttpError::Transport("redirect response missing Location header".into())
+                    })?;
+                let base = Url::parse(&current)
+                    .map_err(|e| HttpError::Transport(format!("invalid base URL: {e}")))?;
+                let next = base
+                    .join(loc)
+                    .map_err(|e| HttpError::Transport(format!("invalid redirect URL: {e}")))?;
+                if next.scheme() != "http" && next.scheme() != "https" {
+                    return Err(HttpError::Transport("unsupported redirect scheme".into()));
+                }
+                current = next.to_string();
+                continue;
+            }
+            if !resp.status().is_success() {
+                let mut body = resp.text().unwrap_or_default();
+                body.truncate(MAX_ERROR_BODY);
+                return Err(HttpError::Status { code, body });
+            }
+            let content_type = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.split(';').next())
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "application/octet-stream".to_string());
+
+            let limit = (max_bytes as u64).saturating_add(1);
+            let mut buf = Vec::new();
+            std::io::Read::take(resp, limit)
+                .read_to_end(&mut buf)
+                .map_err(|e| HttpError::Transport(e.to_string()))?;
+            if buf.len() > max_bytes {
+                return Err(HttpError::Transport("response exceeds byte limit".into()));
+            }
+            return Ok((content_type, buf));
+        }
+        Err(HttpError::Transport("too many redirects".into()))
+    }
+
     /// Execute a policy-checked HTTP GET with a User-Agent header, following up
     /// to `max_redirects` redirects ONLY when each hop passes `self.policy.check`.
     pub fn get_bytes_checked(
@@ -1599,6 +1676,77 @@ mod http_tests {
         // requires a live redirect to be refused.
         let c = HttpClient::new(allowing("example.test"), Duration::from_secs(1));
         assert!(c.is_ok());
+    }
+
+    #[test]
+    fn get_bytes_following_redirects_checks_each_hop_and_caps_loops() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let handle = std::thread::spawn(move || {
+            for _ in 0..4 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = [0u8; 1024];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let resp = if req.starts_with("GET /redir ") {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/img.png\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                } else if req.starts_with("GET /img.png ") {
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 4\r\nConnection: close\r\n\r\nDATA".to_string()
+                } else if req.starts_with("GET /loop ") {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/loop\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                } else {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                };
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let c = HttpClient::new(EgressPolicy::new(EgressMode::Open), Duration::from_secs(5))
+            .expect("client");
+
+        // 1. 302 redirect succeeds when allowed
+        let (ct, body) = c
+            .get_bytes_following_redirects(
+                &format!("http://127.0.0.1:{port}/redir"),
+                &[],
+                1024,
+                5,
+                |_| true,
+            )
+            .expect("redirect ok");
+        assert_eq!(ct, "image/png");
+        assert_eq!(body, b"DATA");
+
+        // 2. check_url blocks disallowed redirect target
+        let blocked = c.get_bytes_following_redirects(
+            &format!("http://127.0.0.1:{port}/redir"),
+            &[],
+            1024,
+            5,
+            |u| !u.ends_with("/img.png"),
+        );
+        assert!(matches!(blocked, Err(HttpError::Transport(_))));
+
+        // 3. loop capped cleanly
+        let looped = c.get_bytes_following_redirects(
+            &format!("http://127.0.0.1:{port}/loop"),
+            &[],
+            1024,
+            1,
+            |_| true,
+        );
+        assert!(matches!(looped, Err(HttpError::Transport(_))));
+
+        drop(handle);
     }
 
     #[test]

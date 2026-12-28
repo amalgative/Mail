@@ -7434,6 +7434,8 @@ async fn reconsent_account(
         // the engine is rebuilt from the store — the same reason
         // `create_account` restarts it.
         if matches!(outcome, setup_ipc::SetupOutcome::Created { .. }) {
+            sync_engine::clear_sync_error(account_id);
+            watch_health::clear(account_id);
             let _ = writer.write_blocking(move |conn| {
                 let _ = dav_sync::ensure_provider_dav_sources_for_existing_accounts(conn, now);
                 Ok(())
@@ -7443,11 +7445,279 @@ async fn reconsent_account(
                 Ok(false) => eprintln!("sync engine: re-consent succeeded but no account loads"),
                 Err(e) => eprintln!("sync engine: {e}"),
             }
+            sync_engine::trigger_sync_targets(&[(account_id, lm_sync::engine::WHOLE_ACCOUNT)]);
+            sync_engine::notify_accounts_changed();
         }
         outcome
     })
     .await
     .map_err(|e| format!("the re-consent did not finish: {e}"))
+}
+
+/// Reconnect an account that lost its connection to its mail server.
+///
+/// - When `password` is supplied (non-empty), verifies it live via IMAP, saves
+///   it into the OS keyring (clearing any `auth_expired_at` marker), enables
+///   the account, restarts the sync engine, and triggers an immediate sync.
+/// - When `password` is omitted:
+///   - OAuth accounts marked `needs_reconsent` (or missing credentials) open
+///     the system browser consent flow (`accounts.google.com` / Entra ID).
+///   - Otherwise, tests live connectivity + automatic token refresh (using the
+///     allowlisted OAuth token host); if the refresh fails with a permanent
+///     grant error, automatically launches the browser consent flow; if the
+///     server rejects a stored password, returns `SignInRejected` so the UI can
+///     prompt for an updated password / App Password inline.
+#[tauri::command]
+async fn reconnect_account(
+    state: tauri::State<'_, StoreHandles>,
+    account_id: i64,
+    password: Option<String>,
+) -> Result<setup_ipc::SetupOutcome, String> {
+    let writer = state.writer.clone();
+    let reader = state.reader.clone();
+    let blobs = state.blobs.clone();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let token = tokio_util::sync::CancellationToken::new();
+    let account = state
+        .reader
+        .read(&token, move |c| Ok(lm_sync::setup::load_one(c, account_id)))
+        .await;
+    let account = match account {
+        Ok(Ok(a)) => a,
+        Ok(Err(e)) => return Err(format!("account {account_id}: {e}")),
+        Err(e) => return Err(e.to_string()),
+    };
+    let req = setup_ipc::SetupRequest {
+        email: account.email.clone(),
+        username: Some(account.username.clone()),
+        display_name: None,
+        host: account.host.clone(),
+        port: account.port,
+        mailbox: None,
+        security: account.security.tag().into(),
+        smtp_host: None,
+        smtp_port: None,
+        smtp_username: None,
+        smtp_security: None,
+    };
+
+    tokio::task::spawn_blocking(move || {
+        sync_engine::clear_sync_error(account_id);
+        watch_health::clear(account_id);
+
+        let finish_connected = |method: &str| {
+            let _ = writer.write_blocking(move |conn| {
+                let _ = lm_sync::setup::set_enabled(conn, account_id, true, now);
+                let _ = dav_sync::ensure_provider_dav_sources_for_existing_accounts(conn, now);
+                Ok(())
+            });
+            match sync_engine::start_or_restart(reader.clone(), writer.clone(), blobs.clone()) {
+                Ok(true) => println!("SYNC_ENGINE_STARTED"),
+                Ok(false) => eprintln!("sync engine: reconnect succeeded but no account loads"),
+                Err(e) => eprintln!("sync engine: {e}"),
+            }
+            sync_engine::trigger_sync_targets(&[(account_id, lm_sync::engine::WHOLE_ACCOUNT)]);
+            sync_engine::notify_accounts_changed();
+            setup_ipc::SetupOutcome::Created {
+                account_id,
+                username: account.username.clone(),
+                host: account.host.clone(),
+                port: account.port,
+                method: method.into(),
+                verified: true,
+            }
+        };
+
+        // 1. User supplied a new password or App Password.
+        if let Some(pw) = password.filter(|s| !s.trim().is_empty()) {
+            let policy = match lm_policy::EgressPolicy::new(lm_policy::EgressMode::Configured)
+                .with(&account.host, lm_policy::HostKind::MailOrCalendar)
+            {
+                Ok(p) => p,
+                Err(e) => {
+                    return setup_ipc::SetupOutcome::Failed {
+                        detail: format!("host {:?} is unusable: {e}", account.host),
+                    }
+                }
+            };
+            let tls = match lm_imap::client_config(&[]) {
+                Ok(t) => t,
+                Err(e) => {
+                    return setup_ipc::SetupOutcome::Failed {
+                        detail: format!("TLS setup: {e}"),
+                    }
+                }
+            };
+            let record = lm_secrets::SecretRecord::Password {
+                password: lm_secrets::Secret::from(pw),
+            };
+            match lm_sync::driver::ImapConnection::open(
+                &policy,
+                tls,
+                &account,
+                &record,
+                std::time::Duration::from_secs(30),
+                now,
+            ) {
+                Ok(conn) => conn.logout(),
+                Err(lm_sync::driver::DriverError::Imap(e)) => {
+                    return setup_ipc::SetupOutcome::SignInRejected {
+                        detail: format!(
+                            "The server rejected that password: {e}. Check your password or App Password and try again."
+                        ),
+                    };
+                }
+                Err(e) => {
+                    return setup_ipc::SetupOutcome::Failed {
+                        detail: format!("Could not reach {}: {e}", account.host),
+                    };
+                }
+            }
+            let secrets = match lm_sync::driver::KeyringCredentials::open() {
+                Ok(s) => s,
+                Err(e) => {
+                    return setup_ipc::SetupOutcome::Failed {
+                        detail: format!("no place to store the credential: {e}"),
+                    }
+                }
+            };
+            match writer.write_blocking(move |c| {
+                Ok(lm_sync::setup::replace_credential(
+                    c, &secrets, account_id, record,
+                ))
+            }) {
+                Ok(Ok(())) => return finish_connected("password-reconnect"),
+                Ok(Err(e)) => {
+                    return setup_ipc::SetupOutcome::Failed {
+                        detail: format!("Could not update account credential: {e}"),
+                    }
+                }
+                Err(e) => {
+                    return setup_ipc::SetupOutcome::Failed {
+                        detail: format!("Could not update account credential: {e}"),
+                    }
+                }
+            }
+        }
+
+        // 2. Automatic reconnect without a new password.
+        let is_oauth_host = lm_oauth::providers::for_imap_host(&account.host).is_some();
+        let stored_kind = lm_sync::driver::KeyringCredentials::open()
+            .ok()
+            .and_then(|k| k.0.get(&account.secret_handle).ok().flatten());
+
+        let run_browser_reconsent = || {
+            let outcome = oauth_ipc::reconsent_with(
+                &writer,
+                account_id,
+                &req,
+                now,
+                &oauth_ipc::open_in_browser,
+            );
+            if matches!(outcome, setup_ipc::SetupOutcome::Created { .. }) {
+                let _ = writer.write_blocking(move |conn| {
+                    let _ = lm_sync::setup::set_enabled(conn, account_id, true, now);
+                    let _ = dav_sync::ensure_provider_dav_sources_for_existing_accounts(conn, now);
+                    Ok(())
+                });
+                match sync_engine::start_or_restart(reader.clone(), writer.clone(), blobs.clone()) {
+                    Ok(true) => println!("SYNC_ENGINE_STARTED"),
+                    Ok(false) => eprintln!("sync engine: re-consent succeeded but no account loads"),
+                    Err(e) => eprintln!("sync engine: {e}"),
+                }
+                sync_engine::trigger_sync_targets(&[(account_id, lm_sync::engine::WHOLE_ACCOUNT)]);
+                sync_engine::notify_accounts_changed();
+            }
+            outcome
+        };
+
+        if is_oauth_host && (account.needs_reconsent() || stored_kind.is_none()) {
+            return run_browser_reconsent();
+        }
+
+        let base_policy = match lm_policy::EgressPolicy::new(lm_policy::EgressMode::Configured)
+            .with(&account.host, lm_policy::HostKind::MailOrCalendar)
+        {
+            Ok(p) => p,
+            Err(e) => {
+                return setup_ipc::SetupOutcome::Failed {
+                    detail: format!("host {:?} is unusable: {e}", account.host),
+                }
+            }
+        };
+        let policy = match refreshing_creds::allow_oauth_host_for_account(base_policy, &account.host)
+        {
+            Ok(p) => p,
+            Err(e) => return setup_ipc::SetupOutcome::Failed { detail: e },
+        };
+        let keyring = match lm_sync::driver::KeyringCredentials::open() {
+            Ok(k) => k,
+            Err(e) => {
+                return setup_ipc::SetupOutcome::Failed {
+                    detail: format!("Could not open credential store: {e}"),
+                }
+            }
+        };
+        let creds = match refreshing_creds::RefreshingCredentials::new(keyring, policy.clone()) {
+            Ok(c) => c,
+            Err(e) => return setup_ipc::SetupOutcome::Failed { detail: e },
+        };
+        let record = match lm_sync::driver::Credentials::fetch(&creds, &account, now) {
+            Ok(r) => r,
+            Err(lm_sync::driver::CredentialError::NeedsReconsent(detail)) => {
+                if is_oauth_host {
+                    return run_browser_reconsent();
+                }
+                return setup_ipc::SetupOutcome::SignInRejected { detail };
+            }
+            Err(e) => {
+                return setup_ipc::SetupOutcome::Failed {
+                    detail: format!("Could not refresh credentials: {e}"),
+                }
+            }
+        };
+        let tls = match lm_imap::client_config(&[]) {
+            Ok(t) => t,
+            Err(e) => {
+                return setup_ipc::SetupOutcome::Failed {
+                    detail: format!("TLS setup: {e}"),
+                }
+            }
+        };
+        match lm_sync::driver::ImapConnection::open(
+            &policy,
+            tls,
+            &account,
+            &record,
+            std::time::Duration::from_secs(20),
+            now,
+        ) {
+            Ok(conn) => {
+                conn.logout();
+                finish_connected("reconnect")
+            }
+            Err(lm_sync::driver::DriverError::Imap(e)) => {
+                if is_oauth_host
+                    && matches!(record, lm_secrets::SecretRecord::OAuth { .. })
+                {
+                    return run_browser_reconsent();
+                }
+                setup_ipc::SetupOutcome::SignInRejected {
+                    detail: format!(
+                        "The server rejected the saved password ({e}). Enter an updated password or App Password to reconnect."
+                    ),
+                }
+            }
+            Err(e) => setup_ipc::SetupOutcome::Failed {
+                detail: format!("Could not reach {}: {e}", account.host),
+            },
+        }
+    })
+    .await
+    .map_err(|e| format!("the reconnect did not finish: {e}"))
 }
 
 /// 03 §223's status dot, for the store-backed sidebar.
@@ -8622,6 +8892,7 @@ fn main() {
             create_account,
             start_oauth,
             reconsent_account,
+            reconnect_account,
             account_status,
             frame_report,
             account_footprint,

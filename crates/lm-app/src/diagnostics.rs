@@ -18,6 +18,8 @@ pub struct ConnectionDoctorItemDto {
     pub status: String,
     pub last_sync_at: Option<i64>,
     pub pending_ops: i64,
+    pub account_id: Option<i64>,
+    pub needs_reconsent: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
@@ -113,6 +115,11 @@ pub fn collect_connection_doctor(
             ("ok", format!("{email} · Healthy"))
         };
 
+        let needs_reconsent = parsed
+            .get("auth_expired_at")
+            .or_else(|| parsed.get("authExpiredAt"))
+            .is_some_and(|v| !v.is_null());
+
         items.push(ConnectionDoctorItemDto {
             kind: "account".into(),
             label: display_name,
@@ -120,6 +127,8 @@ pub fn collect_connection_doctor(
             status: status.into(),
             last_sync_at: Some(live_sync_err.map(|(ts, _)| *ts).unwrap_or(updated_at)),
             pending_ops: pending + failed,
+            account_id: Some(aid),
+            needs_reconsent,
         });
     }
 
@@ -177,6 +186,8 @@ pub fn collect_connection_doctor(
             status: status.into(),
             last_sync_at,
             pending_ops: 0,
+            account_id: None,
+            needs_reconsent: false,
         });
     }
 
@@ -212,6 +223,8 @@ pub fn collect_connection_doctor(
             status: status.into(),
             last_sync_at: am_cfg.last_sync_at,
             pending_ops: 0,
+            account_id: None,
+            needs_reconsent: false,
         });
     }
 
@@ -236,6 +249,8 @@ pub fn collect_connection_doctor(
         status: v_status.into(),
         last_sync_at: None,
         pending_ops: 0,
+        account_id: None,
+        needs_reconsent: false,
     });
 
     Ok(ConnectionDoctorReportDto {

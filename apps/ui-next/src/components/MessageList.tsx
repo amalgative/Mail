@@ -449,10 +449,6 @@ export function MessageList(p: Props) {
       // and the list held 200. A screen reader announced "row 3 of 200".
       aria-rowcount={virtual ? p.window!.total : p.messages.length}
     >
-      <div
-        className={`list-scroll${p.showResizeHandle ? " has-splitter" : ""}`}
-        ref={scroller}
-      >
       {/* §5 said this header "appears on hover". It did, by switching from
           `display: none` to `display: flex` — so it ENTERED THE LAYOUT and
           shoved every row down ~26px the moment the pointer crossed the list,
@@ -857,6 +853,10 @@ export function MessageList(p: Props) {
         </div>
       )}
 
+      <div
+        className={`list-scroll${p.showResizeHandle ? " has-splitter" : ""}`}
+        ref={scroller}
+      >
       {virtual ? (
         // 03 §5: "A 200k-row mailbox renders ~30 DOM rows."
         <div className="vrows" style={{ height: `${rowWindow.getTotalSize()}px` }}>

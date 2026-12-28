@@ -1246,6 +1246,7 @@ fn submission_policy(
                     )
                 })?;
         }
+        policy = crate::refreshing_creds::allow_oauth_host_for_account(policy, &a.host)?;
     }
     Ok(policy)
 }

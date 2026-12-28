@@ -23,6 +23,26 @@ use lm_secrets::SecretRecord;
 use lm_sync::driver::{CredentialError, Credentials, KeyringCredentials};
 use lm_sync::Account;
 
+/// Allowlist the constant OAuth token-refresh host for a configured OAuth IMAP
+/// host (`oauth2.googleapis.com` for Google, `login.microsoftonline.com` for
+/// Microsoft) under `EgressMode::Configured` so automatic token refresh never
+/// fails the egress allowlist after an access token expires.
+pub fn allow_oauth_host_for_account(
+    policy: lm_policy::EgressPolicy,
+    imap_host: &str,
+) -> Result<lm_policy::EgressPolicy, String> {
+    let Some(kind) = lm_oauth::providers::for_imap_host(imap_host) else {
+        return Ok(policy);
+    };
+    let token_host = match kind {
+        lm_oauth::providers::Kind::Google => "oauth2.googleapis.com",
+        lm_oauth::providers::Kind::Microsoft => "login.microsoftonline.com",
+    };
+    policy
+        .with(token_host, lm_policy::HostKind::Service)
+        .map_err(|e| format!("oauth token host {token_host:?} is unusable: {e}"))
+}
+
 /// A credential source that renews an OAuth token before it dies.
 pub struct RefreshingCredentials {
     keyring: KeyringCredentials,
@@ -215,5 +235,20 @@ mod tests {
         assert!(lm_oauth::providers::for_imap_host("imap.gmail.com").is_some());
         assert!(lm_oauth::providers::for_imap_host("imap.gmail.com.attacker.test").is_none());
         assert!(lm_oauth::providers::for_imap_host("imap.mail.me.com").is_none());
+    }
+
+    #[test]
+    fn allow_oauth_host_permits_google_and_microsoft_token_endpoints() {
+        let base = lm_policy::EgressPolicy::new(lm_policy::EgressMode::Configured);
+        let g = allow_oauth_host_for_account(base.clone(), "imap.gmail.com").expect("gmail");
+        assert!(g.check("https://oauth2.googleapis.com/token").is_ok());
+        assert!(g.check("https://login.microsoftonline.com/common/oauth2/v2.0/token").is_err());
+
+        let m = allow_oauth_host_for_account(base.clone(), "outlook.office365.com").expect("ms");
+        assert!(m.check("https://login.microsoftonline.com/common/oauth2/v2.0/token").is_ok());
+        assert!(m.check("https://oauth2.googleapis.com/token").is_err());
+
+        let ic = allow_oauth_host_for_account(base, "imap.mail.me.com").expect("icloud");
+        assert!(ic.check("https://oauth2.googleapis.com/token").is_err());
     }
 }

@@ -747,6 +747,13 @@ pub fn last_sync_errors() -> std::collections::BTreeMap<i64, (i64, String)> {
         .unwrap_or_default()
 }
 
+/// Clear a cached transient sync error for an account (e.g., before manual reconnect).
+pub fn clear_sync_error(account_id: i64) {
+    if let Ok(mut g) = LAST_SYNC_ERRORS.lock() {
+        g.remove(&account_id);
+    }
+}
+
 /// Emit an incremental `sync:progress` event as each chunk commits to SQLite
 /// so newly fetched messages show up immediately in the UI.
 fn emit_chunk_stored(account_id: i64, mailbox_id: i64, stored: usize) {
@@ -1177,6 +1184,7 @@ fn spawn(
         policy = policy
             .with(&a.host, lm_policy::HostKind::MailOrCalendar)
             .map_err(|e| format!("account {}: host {:?} is unusable: {e}", a.id, a.host))?;
+        policy = crate::refreshing_creds::allow_oauth_host_for_account(policy, &a.host)?;
     }
     let tls = lm_imap::client_config(&[]).map_err(|e| format!("TLS setup: {e}"))?;
 

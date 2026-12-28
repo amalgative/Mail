@@ -787,25 +787,14 @@ pub(crate) fn is_tracker_url(url: &str) -> Option<String> {
         "yesware.com",
         "streak.com",
         "awstrack.me",
-        "sparkpostmail.com",
-        "mailgun.org",
-        "dripemail2.com",
-        "activehosted.com",
         "emltrk.com",
         "litmus.com",
-        "sailthru.com",
-        "braze.com",
-        "customer.io",
-        "intercom.io",
-        "beehiiv.com",
     ];
     if known_host_only
         .iter()
         .any(|d| host_matches_domain(&host, d))
         || host.contains("sidekickopen")
-        || host.contains("klaviyo")
         || host.contains("klclick")
-        || host.contains("convertkit-mail")
         || host.starts_with("pixel.")
         || host.starts_with("trk.")
         || host.starts_with("track.")
@@ -823,10 +812,29 @@ pub(crate) fn is_tracker_url(url: &str) -> Option<String> {
         ("substack.com", "/o/"),
         ("exacttarget.com", "/open.aspx"),
         ("salesforce.com", "/servlet/servlet.imageserver"),
+        ("klaviyo.com", "/wf/open"),
+        ("klaviyo.com", "/o/"),
+        ("klaviyo.com", "/pixel"),
+        ("beehiiv.com", "/o/"),
+        ("beehiiv.com", "/pixel"),
+        ("beehiiv.com", "/track/"),
+        ("sailthru.com", "/img/"),
+        ("sailthru.com", "/o/"),
+        ("braze.com", "/o/"),
+        ("braze.com", "/pixel"),
+        ("customer.io", "/e/o/"),
+        ("customer.io", "/o/"),
+        ("intercom.io", "/o/"),
+        ("activehosted.com", "/o/"),
+        ("dripemail2.com", "/o/"),
+        ("mailgun.org", "/o/"),
+        ("sparkpostmail.com", "/q/"),
     ];
     if path_rules
         .iter()
         .any(|(d, p)| host_matches_domain(&host, d) && path.contains(p))
+        || (host.contains("convertkit-mail")
+            && (path.contains("/o/") || path.contains("/open") || path.contains("/pixel")))
         || (host.contains("hubspot") && (path.contains("/e2t/") || path.contains("/open")))
     {
         return Some(host);
@@ -901,6 +909,16 @@ fn extract_html_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     None
 }
 
+fn is_zero_css_len(val: &str) -> bool {
+    let v = val.split("!important").next().unwrap_or(val).trim();
+    matches!(v, "0" | "0px" | "0em" | "0rem" | "0%")
+}
+
+fn is_one_px_css_len(val: &str) -> bool {
+    let v = val.split("!important").next().unwrap_or(val).trim();
+    matches!(v, "1" | "1px")
+}
+
 fn is_tiny_pixel_img_tag(tag: &str) -> bool {
     let parse_dim = |v: &str| -> Option<u32> {
         let cleaned = v.trim().trim_end_matches("px").trim();
@@ -912,16 +930,25 @@ fn is_tiny_pixel_img_tag(tag: &str) -> bool {
         return true;
     }
     if let Some(style) = extract_html_attr(tag, "style") {
-        let s: String = style
-            .to_ascii_lowercase()
-            .chars()
-            .filter(|c| !c.is_ascii_whitespace())
-            .collect();
-        if s.contains("display:none")
-            || (s.contains("width:1px") && s.contains("height:1px"))
-            || s.contains("width:0")
-            || s.contains("height:0")
-        {
+        let mut css_w_one = false;
+        let mut css_h_one = false;
+        for decl in style.split(';') {
+            let Some((raw_prop, raw_val)) = decl.split_once(':') else {
+                continue;
+            };
+            let prop = raw_prop.trim().to_ascii_lowercase();
+            let val = raw_val.trim().to_ascii_lowercase();
+            match prop.as_str() {
+                "display" if val.starts_with("none") => return true,
+                "visibility" if val.starts_with("hidden") => return true,
+                "width" if is_zero_css_len(&val) => return true,
+                "height" if is_zero_css_len(&val) => return true,
+                "width" if is_one_px_css_len(&val) => css_w_one = true,
+                "height" if is_one_px_css_len(&val) => css_h_one = true,
+                _ => {}
+            }
+        }
+        if css_w_one && css_h_one {
             return true;
         }
     }
@@ -1005,7 +1032,7 @@ pub fn serve_remote(state: &BodyState, uri: &str) -> Res {
         .get_or_init(|| {
             lm_policy::HttpClient::new(
                 lm_policy::EgressPolicy::new(lm_policy::EgressMode::Open),
-                std::time::Duration::from_secs(5),
+                std::time::Duration::from_secs(15),
             )
             .ok()
         })
@@ -1013,7 +1040,23 @@ pub fn serve_remote(state: &BodyState, uri: &str) -> Res {
     else {
         return nothing();
     };
-    let Ok((mime, bytes)) = client.get_bytes(&want.url, 8 * 1024 * 1024) else {
+    const REMOTE_IMG_HEADERS: &[(&str, &str)] = &[
+        (
+            "User-Agent",
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        ),
+        (
+            "Accept",
+            "image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.8",
+        ),
+    ];
+    let Ok((mime, bytes)) = client.get_bytes_following_redirects(
+        &want.url,
+        REMOTE_IMG_HEADERS,
+        8 * 1024 * 1024,
+        5,
+        |hop| is_tracker_url(hop).is_none(),
+    ) else {
         return nothing();
     };
     if bytes.len() <= REMOTE_IMG_MAX_ITEM_BYTES {
@@ -1022,6 +1065,36 @@ pub fn serve_remote(state: &BodyState, uri: &str) -> Res {
         }
     }
     inline_resource(&mime, bytes)
+}
+
+/// Sniff safe raster image magic bytes for CDNs/S3 buckets that return
+/// `application/octet-stream`. Never sniffs SVG or HTML.
+fn sniff_safe_raster_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        return Some("image/jpeg");
+    }
+    if bytes.len() >= 8 && bytes[..8] == [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A] {
+        return Some("image/png");
+    }
+    if bytes.len() >= 6 && (&bytes[..6] == b"GIF87a" || &bytes[..6] == b"GIF89a") {
+        return Some("image/gif");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    if bytes.len() >= 2 && &bytes[0..2] == b"BM" {
+        return Some("image/bmp");
+    }
+    if bytes.len() >= 4 && bytes[0..4] == [0x00, 0x00, 0x01, 0x00] {
+        return Some("image/x-icon");
+    }
+    if bytes.len() >= 12
+        && &bytes[4..8] == b"ftyp"
+        && (&bytes[8..12] == b"avif" || &bytes[8..12] == b"avis")
+    {
+        return Some("image/avif");
+    }
+    None
 }
 
 /// Wraps blob bytes as a response the frame may render.
@@ -1035,6 +1108,8 @@ fn inline_resource(mime: &str, bytes: Vec<u8>) -> Res {
     let low = mime.to_ascii_lowercase();
     let safe = if low.starts_with("image/") && !low.contains("svg") {
         low
+    } else if let Some(sniffed) = sniff_safe_raster_mime(&bytes) {
+        sniffed.to_string()
     } else {
         // ⚠ SVG is an image that can carry script. `img-src` renders it in a
         // context where scripts do not run, but serving it as its own type is
@@ -4214,6 +4289,7 @@ pub fn download_attachment_blocking(
     let policy = EgressPolicy::new(EgressMode::Configured)
         .with(&account.host, HostKind::MailOrCalendar)
         .map_err(|e| e.to_string())?;
+    let policy = crate::refreshing_creds::allow_oauth_host_for_account(policy, &account.host)?;
     let creds = crate::refreshing_creds::RefreshingCredentials::new(
         lm_sync::driver::KeyringCredentials::open()
             .map_err(|e| format!("could not open OS keyring: {e}"))?,
@@ -5440,5 +5516,65 @@ Please confirm.\r\n";
         assert_eq!(list_remote_allowlist(s.conn()).unwrap().len(), 1);
         assert_eq!(clear_remote_allowlist(s.conn()).unwrap(), 1);
         assert!(list_remote_allowlist(s.conn()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn border_width_zero_is_not_flagged_as_tracking_pixel() {
+        assert!(!is_tiny_pixel_img_tag(
+            r#"<img src="x" style="border:0; border-width: 0px; outline-width: 0; display: block;" width="600">"#
+        ));
+        assert!(is_tiny_pixel_img_tag(r#"<img src="x" style="width:0; height:0">"#));
+        assert!(is_tiny_pixel_img_tag(r#"<img src="x" width="1" height="1">"#));
+        assert!(is_tiny_pixel_img_tag(r#"<img src="x" style="display: none">"#));
+        assert!(is_tiny_pixel_img_tag(r#"<img src="x" style="width: 1px; height: 1px">"#));
+    }
+
+    #[test]
+    fn esp_content_cdn_images_are_not_blocked_as_trackers() {
+        assert_eq!(
+            is_tracker_url("https://images.klaviyo.com/abc/hero.jpg"),
+            None
+        );
+        assert_eq!(
+            is_tracker_url("https://media.beehiiv.com/cdn-cgi/image/photo.png"),
+            None
+        );
+        assert_eq!(
+            is_tracker_url("https://d3k81ch9hvuctc.cloudfront.net/media/images/abc.jpg"),
+            None
+        );
+        assert!(is_tracker_url("https://trk.klclick.com/o/xyz").is_some());
+        assert!(is_tracker_url("https://u123.ct.sendgrid.net/wf/open?x=1").is_some());
+        assert!(is_tracker_url("https://a.klaviyo.com/wf/open?x=1").is_some());
+    }
+
+    #[test]
+    fn inline_resource_sniffs_raster_magic_bytes_from_octet_stream() {
+        let jpg = inline_resource("application/octet-stream", vec![0xFF, 0xD8, 0xFF, 0xE0]);
+        assert_eq!(
+            jpg.headers().get(http::header::CONTENT_TYPE).unwrap(),
+            "image/jpeg"
+        );
+        let png = inline_resource(
+            "application/octet-stream",
+            vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00],
+        );
+        assert_eq!(
+            png.headers().get(http::header::CONTENT_TYPE).unwrap(),
+            "image/png"
+        );
+        let webp = inline_resource(
+            "application/octet-stream",
+            b"RIFF\x00\x00\x00\x00WEBP".to_vec(),
+        );
+        assert_eq!(
+            webp.headers().get(http::header::CONTENT_TYPE).unwrap(),
+            "image/webp"
+        );
+        let svg = inline_resource("image/svg+xml", b"<svg></svg>".to_vec());
+        assert_eq!(
+            svg.headers().get(http::header::CONTENT_TYPE).unwrap(),
+            "application/octet-stream"
+        );
     }
 }

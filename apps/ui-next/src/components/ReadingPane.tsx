@@ -1010,7 +1010,8 @@ export function ReadingPane({
           )}
         </div>
         <div className="hdr-main">
-          <div className="who sender-anchor">
+          <div className="hdr-top">
+            <div className="who sender-anchor">
             {headerFrom.addr ? (
               <button
                 type="button"
@@ -1171,56 +1172,68 @@ export function ReadingPane({
               );
             })()}
           </div>
-          {resolvedTo.length > 0 && (
-            <div className="to">
-              To: {resolvedTo.map((t) => partyLabel(t, activeAddrMode)).join(", ")}
-            </div>
-          )}
+          <div className="hdr-top-right">
+            <div className="date">{headerDate}</div>
+            <span
+              className={`chev hdr-chev${open ? " open" : ""}`}
+              role="button"
+              tabIndex={0}
+              aria-expanded={open}
+              aria-label={open ? "Hide details" : "Show details"}
+              data-tip={open ? "Hide details" : "Show details"}
+              title={open ? "Hide details" : "Show details"}
+              onClick={onToggleHeader}
+            >
+              <Icon name="chevron" size={11} />
+            </span>
+          </div>
         </div>
-        {showAccountBadge && body?.accountEmail && (
-          <span
-            className="rp-acct-pill"
-            title={`Received by ${body.accountName ? `${body.accountName} (${body.accountEmail})` : body.accountEmail}`}
-          >
-            {body.accountEmail.includes("@")
-              ? body.accountEmail.split("@")[1]
-              : body.accountEmail}
-          </span>
+        {(resolvedTo.length > 0 ||
+          (showAccountBadge && body?.accountEmail) ||
+          readStats ||
+          (body?.attachments && body.attachments.length > 0)) && (
+          <div className="hdr-sub">
+            {resolvedTo.length > 0 && (
+              <div className="to">
+                To: {resolvedTo.map((t) => partyLabel(t, activeAddrMode)).join(", ")}
+              </div>
+            )}
+            <div className="hdr-pills">
+              {showAccountBadge && body?.accountEmail && (
+                <span
+                  className="rp-acct-pill"
+                  title={`Received by ${body.accountName ? `${body.accountName} (${body.accountEmail})` : body.accountEmail}`}
+                >
+                  {body.accountEmail.includes("@")
+                    ? body.accountEmail.split("@")[1]
+                    : body.accountEmail}
+                </span>
+              )}
+              {readStats && (
+                <span
+                  className="rp-readtime-pill"
+                  title={`${readStats.words.toLocaleString()} words`}
+                >
+                  ~{readStats.mins} min read
+                </span>
+              )}
+              {body?.attachments && body.attachments.length > 0 && (
+                <button
+                  type="button"
+                  className="rp-att-jump-pill"
+                  title="Jump to attachments"
+                  onClick={() =>
+                    attachmentsRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" })
+                  }
+                >
+                  <Icon name="paperclip" size={11} />
+                  <span>{body.attachments.length}</span>
+                </button>
+              )}
+            </div>
+          </div>
         )}
-        {readStats && (
-          <span
-            className="rp-readtime-pill"
-            title={`${readStats.words.toLocaleString()} words`}
-          >
-            ~{readStats.mins} min read
-          </span>
-        )}
-        {body?.attachments && body.attachments.length > 0 && (
-          <button
-            type="button"
-            className="rp-att-jump-pill"
-            title="Jump to attachments"
-            onClick={() =>
-              attachmentsRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" })
-            }
-          >
-            <Icon name="paperclip" size={11} />
-            <span>{body.attachments.length}</span>
-          </button>
-        )}
-        <div className="date">{headerDate}</div>
-        <span
-          className={`chev hdr-chev${open ? " open" : ""}`}
-          role="button"
-          tabIndex={0}
-          aria-expanded={open}
-          aria-label={open ? "Hide details" : "Show details"}
-          data-tip={open ? "Hide details" : "Show details"}
-          title={open ? "Hide details" : "Show details"}
-          onClick={onToggleHeader}
-        >
-          <Icon name="chevron" size={11} />
-        </span>
+      </div>
       </div>
 
       {open && (

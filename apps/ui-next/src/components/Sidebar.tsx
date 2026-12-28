@@ -281,7 +281,7 @@ function AccountSection(a: {
   dotProps?: Record<string, unknown>;
   chevron?: { open: boolean };
   pushBroken?: { title: string; data?: string };
-  localFault?: { title: string; data?: string };
+  localFault?: { title: string; data?: string; onClick?: () => void };
   backoff?: { step: number; title?: string; onClick?: () => void };
   count?: React.ReactNode;
   sectionProps?: Record<string, unknown>;
@@ -345,16 +345,31 @@ function AccountSection(a: {
           {/* A fault on OUR side — `Blocked::LocalFault`. ⚠ Gated on the local
               breaker being OPEN, not on a failed phase: the same anti-flap rule
               `pushBroken` uses. */}
-          {a.localFault && (
-            <span
-              className="acct-local-fault"
-              aria-label={`${a.label}: cannot sign in, retrying`}
-              title={a.localFault.title}
-              {...(a.localFault.data ? { "data-account-local-fault": a.localFault.data } : {})}
-            >
-              Can&rsquo;t sign in
-            </span>
-          )}
+          {a.localFault &&
+            (a.localFault.onClick ? (
+              <button
+                type="button"
+                className="acct-local-fault acct-local-fault-btn"
+                aria-label={`${a.label}: cannot sign in, click to reconnect`}
+                title={a.localFault.title}
+                {...(a.localFault.data ? { "data-account-local-fault": a.localFault.data } : {})}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  a.localFault!.onClick!();
+                }}
+              >
+                Can&rsquo;t sign in
+              </button>
+            ) : (
+              <span
+                className="acct-local-fault"
+                aria-label={`${a.label}: cannot sign in, retrying`}
+                title={a.localFault.title}
+                {...(a.localFault.data ? { "data-account-local-fault": a.localFault.data } : {})}
+              >
+                Can&rsquo;t sign in
+              </span>
+            ))}
           {/* 02 §8's breaker, surfaced rather than hidden. ⚠ The STEP, not a
               duration: the ladder lives in `lm_sync::schedule` and a copy here
               would be a second place for it to be wrong. */}
@@ -1512,8 +1527,13 @@ export function Sidebar(p: Props) {
                 localFault: {
                   data: String(localFault),
                   title: failDetail
-                    ? `Can't sign in to this account — retrying on a longer delay. Last error: ${failDetail}`
-                    : "Can't sign in to this account — retrying on a longer delay.",
+                    ? `Can't sign in to this account — click to reconnect. Last error: ${failDetail}`
+                    : "Can't sign in to this account — click to reconnect.",
+                  ...(st && p.onOpenError
+                    ? { onClick: () => p.onOpenError!(st) }
+                    : p.onOpenConnectionDoctor
+                      ? { onClick: p.onOpenConnectionDoctor }
+                      : {}),
                 },
               }
             : {})}

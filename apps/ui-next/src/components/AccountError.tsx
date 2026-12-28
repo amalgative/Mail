@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { AccountStatus } from "../ipc/AccountStatus";
 
 /**
@@ -20,6 +21,8 @@ export interface AccountErrorProps {
    *  pressed twice — a second authorization would race the first and, on a
    *  provider that rotates refresh tokens, invalidate it. */
   readonly onReconsent?: (id: bigint) => void;
+  readonly onReconnect?: (id: bigint, password?: string) => void;
+  readonly showPasswordPrompt?: boolean;
   readonly busy?: boolean;
   /** What the last attempt said, when one has been made. */
   readonly result?: string;
@@ -46,6 +49,9 @@ function when(since: bigint | null): string | null {
 export function AccountError(p: AccountErrorProps) {
   const a = p.account;
   const since = when(a.since);
+  const [pwOpen, setPwOpen] = useState(Boolean(p.showPasswordPrompt));
+  const [pw, setPw] = useState("");
+  const showPw = pwOpen || Boolean(p.showPasswordPrompt);
   return (
     <div className="acct-error" role="dialog" aria-label={`${a.displayName}: sync error`}>
       <div className="acct-error-head">
@@ -74,16 +80,61 @@ export function AccountError(p: AccountErrorProps) {
         </p>
       )}
 
-      {a.needsReconsent && p.onReconsent && (
-        <button
-          type="button"
-          className="acct-error-action"
-          data-reconsent={String(a.id)}
-          disabled={p.busy}
-          onClick={() => p.onReconsent?.(a.id)}
+      <div className="acct-error-actions">
+        {a.needsReconsent && p.onReconsent && (
+          <button
+            type="button"
+            className="acct-error-action"
+            data-reconsent={String(a.id)}
+            disabled={p.busy}
+            onClick={() => p.onReconsent?.(a.id)}
+          >
+            {p.busy ? "Waiting for your browser…" : "Sign in again"}
+          </button>
+        )}
+        {p.onReconnect && (
+          <button
+            type="button"
+            className={a.needsReconsent ? "btn" : "acct-error-action"}
+            disabled={p.busy}
+            onClick={() => p.onReconnect?.(a.id)}
+          >
+            {p.busy ? "Reconnecting…" : "Reconnect Now"}
+          </button>
+        )}
+        {p.onReconnect && (
+          <button
+            type="button"
+            className="btn"
+            disabled={p.busy}
+            onClick={() => setPwOpen((v) => !v)}
+          >
+            {showPw ? "Hide Password" : "Update Password"}
+          </button>
+        )}
+      </div>
+
+      {p.onReconnect && showPw && (
+        <form
+          className="acct-pw-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!pw.trim()) return;
+            p.onReconnect?.(a.id, pw);
+          }}
         >
-          {p.busy ? "Waiting for your browser…" : "Sign in again"}
-        </button>
+          <input
+            type="password"
+            aria-label="New password or App Password"
+            placeholder="Password or App Password"
+            value={pw}
+            onChange={(e) => setPw(e.currentTarget.value)}
+            disabled={p.busy}
+          />
+          <button type="submit" className="btn primary" disabled={p.busy || !pw.trim()}>
+            Save &amp; Reconnect
+          </button>
+        </form>
       )}
 
       {/* ⚠ The outcome is shown here rather than in a toast: the user is

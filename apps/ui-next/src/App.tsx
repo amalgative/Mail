@@ -4,7 +4,7 @@ import { MESSAGES } from "./lib/messages";
 import type { MessageBody } from "./ipc/MessageBody";
 import type { ImipInvite } from "./ipc/ImipInvite";
 import type { LinkClick } from "./ipc/LinkClick";
-import { allowRemoteFrom, amalgativeConfigSyncPull, amalgativeConfigSyncPush, amalgativeGetConfig, amalgativeListMentions, applyAppimageUpdate, archiveMessages, archiveSubscriptionSender, autoArchiveSubscriptionSender, buildPrintableMessagesHtml, cancelSubmission, checkForUpdates, composeAndQueue, createMailbox, deleteMailbox, deleteMessages, discardSubmission, dismissFollowUp, downloadAttachment, emptyMailbox, exportMailboxMbox, exportMessageEml, fetchMessageRawSource, getLocalVaultStatus, getMessageEmlAttachment, launchProfile, listFollowUps, listProfiles, listSavedDrafts, listSnoozed, listSubscriptions, listTasks, loadAccountStatus, loadAiSettings, loadBody, loadContacts, loadMailboxes, loadMessageImip, loadMessages, loadOccurrences, loadOutbox, loadSmartMailboxes, loadThreadMessages, loadUnifiedMessages, markAllRead, markMessagesJunk, moveMessages, notifyDesktop, oneClickUnsubscribe, openAttachment, openExternalUrl, openMessageWindow, parseNaturalEventText, previewAttachment, readEmlFilePreview, reconsentAccount, removeSavedDraft, removeSmartMailbox, renameMailbox, reportReady, rescheduleSubmission, resolveAmalgativeMailLink, respondToImip, restartIntoUpdate, retrySubmission, runRulesOnMailbox, runRulesOnMessages, saveAttachment, saveContactEntry, saveSmartMailbox, saveTask, searchCalendarEvents, searchImapServer, searchMessages, sendSubmissionNow, setFollowUp, setMessageFlagColour, setMessagesFlags, setWindowTitle, snoozeFollowUp, snoozeMessages, syncAllDavSources, syncMailboxNow, syncNow, takeLaunchAction, unlockLocalVault, unsnoozeMessages, type AttachmentPreviewDto, type CalendarSearchHit, type FollowUpItemDto, type Loaded, type SubscriptionSenderDto, type UnifiedKind, type UpdateInstallResultDto } from "./lib/store";
+import { allowRemoteFrom, amalgativeConfigSyncPull, amalgativeConfigSyncPush, amalgativeGetConfig, amalgativeListMentions, applyAppimageUpdate, archiveMessages, archiveSubscriptionSender, autoArchiveSubscriptionSender, buildPrintableMessagesHtml, cancelSubmission, checkForUpdates, composeAndQueue, createMailbox, deleteMailbox, deleteMessages, discardSubmission, dismissFollowUp, downloadAttachment, emptyMailbox, exportMailboxMbox, exportMessageEml, fetchMessageRawSource, getLocalVaultStatus, getMessageEmlAttachment, launchProfile, listFollowUps, listProfiles, listSavedDrafts, listSnoozed, listSubscriptions, listTasks, loadAccountStatus, loadAiSettings, loadBody, loadContacts, loadMailboxes, loadMessageImip, loadMessages, loadOccurrences, loadOutbox, loadSmartMailboxes, loadThreadMessages, loadUnifiedMessages, markAllRead, markMessagesJunk, moveMessages, notifyDesktop, oneClickUnsubscribe, openAttachment, openExternalUrl, openMessageWindow, parseNaturalEventText, previewAttachment, readEmlFilePreview, reconsentAccount, reconnectAccount, removeSavedDraft, removeSmartMailbox, renameMailbox, reportReady, rescheduleSubmission, resolveAmalgativeMailLink, respondToImip, restartIntoUpdate, retrySubmission, runRulesOnMailbox, runRulesOnMessages, saveAttachment, saveContactEntry, saveSmartMailbox, saveTask, searchCalendarEvents, searchImapServer, searchMessages, sendSubmissionNow, setFollowUp, setMessageFlagColour, setMessagesFlags, setWindowTitle, snoozeFollowUp, snoozeMessages, syncAllDavSources, syncMailboxNow, syncNow, takeLaunchAction, unlockLocalVault, unsnoozeMessages, type AttachmentPreviewDto, type CalendarSearchHit, type FollowUpItemDto, type Loaded, type SubscriptionSenderDto, type UnifiedKind, type UpdateInstallResultDto } from "./lib/store";
 import { printHtmlDocument } from "./lib/printMessages";
 import type { UpdateCheckResultDto } from "./ipc/UpdateCheckResultDto";
 import { exportAppPrefsSnapshot, formatHoldDuration, getAiEnabledPref, getAutoCheckUpdatesPref, getAutoDownloadUpdatesPref, getCollapsedSectionsPref, getCompactMsgButtonsPref, getDarkMessagesPref, getDateGroupsPref, getHeaderAddressModePref, getInboxCategoriesPref, getMailTags, getMarkReadDelayMs, getMessageTagsMap, getMinimizeOnClosePref, getMutedThreads, getNotificationsPref, getPinnedFoldersPref, getQuietHoursPref, getShortcutPrefs, getShowAvatarsPref, getSkippedUpdateVersionPref, getUndoHoldSecs, getWorkOfflinePref, hasAiEnabledPref, importAppPrefsSnapshot, isNotificationsQuietNow, removeTagFromAllMessages, saveMailTags, setAiEnabledPref, setCollapsedSectionsPref, setCompactMsgButtonsPref, setDarkMessagesPref, setHeaderAddressModePref, setInboxCategoriesPref, setQuietHoursPref, setSkippedUpdateVersionPref, setWorkOfflinePref, toggleMessageTag, togglePinnedFolderPref, togglePinnedMessage, toggleThreadMuted, type AppPrefsSnapshot, type MailTag, type QuietHoursPref } from "./lib/prefs";
@@ -257,6 +257,7 @@ export function App() {
   const [errorFor, setErrorFor] = useState<AccountStatus | undefined>(undefined);
   const [reconsentBusy, setReconsentBusy] = useState(false);
   const [reconsentResult, setReconsentResult] = useState<string | undefined>(undefined);
+  const [reconnectNeedsPw, setReconnectNeedsPw] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [mailUndoToast, setMailUndoToast] = useState<{
     label: string;
@@ -4706,6 +4707,7 @@ export function App() {
                 statuses,
                 onOpenError: (a: AccountStatus) => {
                   setReconsentResult(undefined);
+                  setReconnectNeedsPw(false);
                   setErrorFor(a);
                 },
               }
@@ -4715,23 +4717,41 @@ export function App() {
           <AccountError
             account={errorFor}
             busy={reconsentBusy}
+            showPasswordPrompt={reconnectNeedsPw}
             {...(reconsentResult ? { result: reconsentResult } : {})}
-            onClose={() => setErrorFor(undefined)}
+            onClose={() => {
+              setReconnectNeedsPw(false);
+              setErrorFor(undefined);
+            }}
             onReconsent={(id) => {
               setReconsentBusy(true);
               setReconsentResult(undefined);
+              setReconnectNeedsPw(false);
               void reconsentAccount(id)
                 .then(async (r) => {
                   setReconsentResult(r.detail);
-                  // ⚠ Re-read rather than assume. The command can succeed and
-                  // the account still be marked — a keyring that refused the
-                  // write leaves the marker set on purpose — so the dot must
-                  // come from the store, never from "we just pressed the
-                  // button".
                   const st = await loadAccountStatus();
                   if (st) {
                     setStatuses(st);
                     setErrorFor(st.find((a) => a.id === id && a.state === "error"));
+                  }
+                })
+                .finally(() => setReconsentBusy(false));
+            }}
+            onReconnect={(id, password) => {
+              setReconsentBusy(true);
+              setReconsentResult(undefined);
+              void reconnectAccount(id, password)
+                .then(async (r) => {
+                  setReconsentResult(r.detail);
+                  setReconnectNeedsPw(Boolean(r.needsPassword));
+                  const st = await loadAccountStatus();
+                  if (st) {
+                    setStatuses(st);
+                    if (r.ok) {
+                      setReconnectNeedsPw(false);
+                      setErrorFor(st.find((a) => a.id === id && a.state === "error"));
+                    }
                   }
                 })
                 .finally(() => setReconsentBusy(false));
@@ -6045,7 +6065,14 @@ export function App() {
       )}
       {doctorOpen && (
         <Suspense fallback={null}>
-        <ConnectionDoctorModal onClose={() => setDoctorOpen(false)} />
+        <ConnectionDoctorModal
+          onClose={() => setDoctorOpen(false)}
+          onAccountsChanged={() => {
+            void loadAccountStatus().then((st) => {
+              if (st) setStatuses(st);
+            });
+          }}
+        />
         </Suspense>
       )}
       {rawSourceOpen && (
