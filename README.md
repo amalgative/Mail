@@ -26,9 +26,13 @@ Amalgative Mail stores your mail, schedules, and contacts locally on your machin
 | :---: | :---: |
 | ![Amalgative Mail Dark Mode](docs/screenshots/mail-dark.png) | ![Amalgative Mail Light Mode](docs/screenshots/mail-light.png) |
 
-| Calendar | Contacts | Settings |
-| :---: | :---: | :---: |
-| ![Amalgative Mail Calendar](docs/screenshots/calendar-dark.png) | ![Amalgative Mail Contacts](docs/screenshots/contacts-dark.png) | ![Amalgative Mail Settings](docs/screenshots/settings-dark.png) |
+| Calendar | Tasks |
+| :---: | :---: |
+| ![Amalgative Mail Calendar](docs/screenshots/calendar-dark.png) | ![Amalgative Mail Tasks](docs/screenshots/tasks-dark.png) |
+
+| Contacts | Settings |
+| :---: | :---: |
+| ![Amalgative Mail Contacts](docs/screenshots/contacts-dark.png) | ![Amalgative Mail Settings](docs/screenshots/settings-dark.png) |
 
 ## Features
 
