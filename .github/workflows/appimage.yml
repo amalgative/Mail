@@ -380,7 +380,10 @@ jobs:
 
   build-macos:
     name: Build macOS (aarch64 + x64)
-    runs-on: macos-latest
+    # Use Intel runner to avoid congested GitHub arm64 macOS queues
+    # (supported until Aug 2027 deprecation / Nov 2027 retirement);
+    # both aarch64-apple-darwin and x86_64-apple-darwin targets build cleanly.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
@@ -390,10 +393,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: cargo-macos-all-${{ hashFiles('Cargo.lock') }}
+          key: cargo-macos-intel-all-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            cargo-macos-all-
-            cargo-macos-aarch64-
+            cargo-macos-intel-all-
 
       - uses: dtolnay/rust-toolchain@master
         with:
