@@ -29,6 +29,7 @@ import {
   updateCalendar,
   type TaskDto,
 } from "../lib/store";
+import { buildVideoCallUrl, getVideoProviderPref } from "../lib/videoCall";
 import {
   COMMON_TIMEZONES,
   getCalendarEventTemplatesPref,
@@ -3626,15 +3627,32 @@ export function CalendarView({
                   ))}
               </select>
             </label>
-            <label className="cal-f">
-              <span>Location</span>
+            <div className="cal-f">
+              <div className="cal-loc-hdr">
+                <label htmlFor="cal-ev-location">Location</label>
+                {!eventDraft.readOnly && (
+                  <button
+                    type="button"
+                    className="btn cal-video-link-btn"
+                    onClick={() => {
+                      const url = buildVideoCallUrl(getVideoProviderPref(), {
+                        title: eventDraft.summary,
+                      });
+                      setEventDraft({ ...eventDraft, location: url });
+                    }}
+                  >
+                    + Video Link
+                  </button>
+                )}
+              </div>
               <input
+                id="cal-ev-location"
                 type="text"
                 disabled={eventDraft.readOnly}
                 value={eventDraft.location}
                 onChange={(e) => setEventDraft({ ...eventDraft, location: e.target.value })}
               />
-            </label>
+            </div>
             <label className="cal-f">
               <span>Reminder</span>
               <select

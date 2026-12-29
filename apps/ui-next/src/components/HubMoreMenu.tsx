@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 interface HubMoreMenuProps {
-  readonly label?: string;
+  readonly label?: ReactNode;
   readonly ariaLabel: string;
   readonly active?: boolean;
   readonly align?: "right" | "left";

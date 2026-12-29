@@ -6,6 +6,11 @@ import type { ThreadMember } from "../ipc/ThreadMember";
 import { parseParties, partyLabel, type HeaderAddressMode } from "../lib/format";
 import { FLAG_COLOURS, flagColourHex, flagColourLabel } from "../lib/flags";
 import {
+  buildVideoCallUrl,
+  getVideoProviderPref,
+  launchExternalCall,
+} from "../lib/videoCall";
+import {
   getAccountColoursMap,
   getMessageNote,
   getQuickReplyChipsPref,
@@ -1171,6 +1176,36 @@ export function ReadingPane({
                     >
                       Copy Email
                     </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        setSenderPopOpen(false);
+                        void launchExternalCall(
+                          buildVideoCallUrl(getVideoProviderPref(), {
+                            title: headerFrom.name || headerFrom.addr,
+                            email: headerFrom.addr,
+                          }),
+                        );
+                      }}
+                    >
+                      Video Call
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        const prov = getVideoProviderPref();
+                        const url = buildVideoCallUrl(prov === "custom" ? "custom" : "jitsi", {
+                          title: headerFrom.name || headerFrom.addr,
+                        });
+                        void navigator.clipboard?.writeText(url).then(() =>
+                          setSenderNote("Meeting link copied"),
+                        );
+                      }}
+                    >
+                      Copy Call Link
+                    </button>
                   </div>
                   {senderNote && <div className="sc-note">{senderNote}</div>}
                 </div>
@@ -1620,6 +1655,40 @@ export function ReadingPane({
                   }}
                 >
                   {copiedRecips ? "Recipients Copied" : "Copy All Recipients"}
+                </button>
+                <button
+                  type="button"
+                  className="rp-snooze-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    void launchExternalCall(
+                      buildVideoCallUrl(getVideoProviderPref(), {
+                        title: m.subject || headerFrom.name || headerFrom.addr,
+                        email: headerFrom.addr,
+                      }),
+                    );
+                  }}
+                >
+                  Start Video Call
+                </button>
+                <button
+                  type="button"
+                  className="rp-snooze-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    const prov = getVideoProviderPref();
+                    const url = buildVideoCallUrl(prov === "custom" ? "custom" : "jitsi", {
+                      title: m.subject || headerFrom.name || headerFrom.addr,
+                    });
+                    void navigator.clipboard?.writeText(url).then(
+                      () => setExportNote("Copied meeting link."),
+                      () => setExportNote("Clipboard unavailable."),
+                    );
+                  }}
+                >
+                  Copy Meeting Link
                 </button>
                 <button
                   type="button"

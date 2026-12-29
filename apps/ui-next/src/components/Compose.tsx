@@ -27,6 +27,7 @@ import {
 import { markdownToSafeHtml } from "../lib/markdown";
 import { evaluateComposeSafety } from "../lib/composeSafety";
 import { computeFreeSlots, formatAvailabilityText } from "../lib/availability";
+import { buildVideoCallUrl, getVideoProviderPref } from "../lib/videoCall";
 import {
   amalgativeGetConfig,
   amalgativeOffloadAttachment,
@@ -3214,6 +3215,28 @@ export function Compose() {
           onClick={() => setLinkOpen((v) => !v)}
         >
           <Icon name="link" size={14} />
+        </button>
+        <button
+          type="button"
+          className="tb fmt-btn"
+          aria-label="Insert video call link"
+          title="Insert instant video call link"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            const url = buildVideoCallUrl(getVideoProviderPref(), { title: subject });
+            const safeUrl = url.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+            if (!richText) setRichText(true);
+            bodyRef.current?.focus();
+            document.execCommand(
+              "insertHTML",
+              false,
+              `<p>Join video call: <a href="${safeUrl}">${safeUrl}</a></p>`,
+            );
+            markDirty();
+            setStatus("Inserted video call link");
+          }}
+        >
+          <Icon name="video" size={14} />
         </button>
         <button
           type="button"

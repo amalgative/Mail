@@ -2,6 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ContactInfo } from "../ipc/ContactInfo";
 import { HubMoreMenu } from "./HubMoreMenu";
 import {
+  buildChatUrl,
+  buildVideoCallUrl,
+  getVideoProviderPref,
+  launchExternalCall,
+  videoProviderLabel,
+} from "../lib/videoCall";
+import {
   createMicrosoftGraphContact,
   deleteContactEntry,
   deleteContactPhoto,
@@ -1713,6 +1720,106 @@ export function ContactsView({
                 <button type="button" className="btn" onClick={() => startEdit(selected)}>
                   Edit
                 </button>
+                <HubMoreMenu
+                  ariaLabel="Start video call or chat"
+                  label={
+                    <>
+                      <Icon name="video" size={14} />
+                      <span>Call</span>
+                    </>
+                  }
+                >
+                  {(close) => {
+                    const defProv = getVideoProviderPref();
+                    const primaryEmail = selected.emails[0] ?? "";
+                    const callTitle = selected.displayName || primaryEmail;
+                    return (
+                      <>
+                        <button
+                          type="button"
+                          className="rp-snooze-item"
+                          onClick={() => {
+                            close();
+                            void launchExternalCall(
+                              buildVideoCallUrl(defProv, { title: callTitle, email: primaryEmail }),
+                            );
+                          }}
+                        >
+                          Start Video Call ({videoProviderLabel(defProv)})
+                        </button>
+                        <button
+                          type="button"
+                          className="rp-snooze-item"
+                          onClick={() => {
+                            const url = buildVideoCallUrl(defProv === "custom" ? "custom" : "jitsi", {
+                              title: callTitle,
+                            });
+                            void navigator.clipboard?.writeText(url).then(() =>
+                              setStatusInfo("Copied meeting link."),
+                            );
+                            close();
+                          }}
+                        >
+                          Copy Meeting Link
+                        </button>
+                        <div className="tasks-pop-div" />
+                        <button
+                          type="button"
+                          className="rp-snooze-item"
+                          onClick={() => {
+                            close();
+                            void launchExternalCall(buildVideoCallUrl("google_meet"));
+                          }}
+                        >
+                          Google Meet
+                        </button>
+                        <button
+                          type="button"
+                          className="rp-snooze-item"
+                          onClick={() => {
+                            close();
+                            void launchExternalCall(
+                              buildVideoCallUrl("teams", { email: primaryEmail }),
+                            );
+                          }}
+                        >
+                          Microsoft Teams Call
+                        </button>
+                        <button
+                          type="button"
+                          className="rp-snooze-item"
+                          onClick={() => {
+                            close();
+                            void launchExternalCall(buildVideoCallUrl("zoom"));
+                          }}
+                        >
+                          Zoom Meeting
+                        </button>
+                        <div className="tasks-pop-div" />
+                        <button
+                          type="button"
+                          className="rp-snooze-item"
+                          onClick={() => {
+                            close();
+                            void launchExternalCall(buildChatUrl("teams", primaryEmail));
+                          }}
+                        >
+                          Chat in Microsoft Teams
+                        </button>
+                        <button
+                          type="button"
+                          className="rp-snooze-item"
+                          onClick={() => {
+                            close();
+                            void launchExternalCall(buildChatUrl("google_chat", primaryEmail));
+                          }}
+                        >
+                          Open Google Chat
+                        </button>
+                      </>
+                    );
+                  }}
+                </HubMoreMenu>
                 <HubMoreMenu ariaLabel="More contact actions">
                   {(close) => (
                     <>

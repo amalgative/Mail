@@ -3,6 +3,14 @@ import { LOCALE_OPTIONS, t, type AppLocale } from "../i18n";
 import { modLabel, type MenuState, type Theme } from "../lib/menus";
 import { resolveSingleKeyMap, SINGLE_KEY_LABELS } from "../lib/shortcuts";
 import { FLAG_COLOURS, getFlagLabelsPref, setFlagLabelsPref } from "../lib/flags";
+import {
+  getVideoCustomBasePref,
+  getVideoProviderPref,
+  setVideoCustomBasePref,
+  setVideoProviderPref,
+  VIDEO_CALL_PROVIDERS,
+  type VideoCallProvider,
+} from "../lib/videoCall";
 import type { HeaderAddressMode } from "../lib/format";
 import {
   ACCENT_SWATCHES,
@@ -294,6 +302,8 @@ export function Settings({
   const [oauthMGraph, setOauthMGraph] = useState(false);
   const [oauthStatus, setOauthStatus] = useState("");
   const [itConsentCopied, setItConsentCopied] = useState(false);
+  const [videoProvider, setVideoProvider] = useState<VideoCallProvider>(() => getVideoProviderPref());
+  const [videoCustomBase, setVideoCustomBase] = useState<string>(() => getVideoCustomBasePref());
   const [vaultStatus, setVaultStatus] = useState<VaultStatusDto | null>(null);
   const [vaultPass, setVaultPass] = useState("");
   const [vaultRekeyOpen, setVaultRekeyOpen] = useState(false);
@@ -4521,6 +4531,53 @@ export function Settings({
                   </div>
                 )}
               </div>
+              </div>
+
+              <div className="prefs-card">
+                <h3 className="prefs-card-title" style={{ marginBottom: 4 }}>Video Calls &amp; Chat</h3>
+                <p className="prefs-card-desc">
+                  Choose the default provider used by one-click <strong>Call</strong> buttons in Contacts, Mail, Calendar, and Compose. No extra accounts or background daemons required.
+                </p>
+                <div className="prefs-form">
+                  <label className="prefs-label" htmlFor="set-video-prov">Default provider:</label>
+                  <div className="prefs-control">
+                    <select
+                      id="set-video-prov"
+                      value={videoProvider}
+                      onChange={(e) => {
+                        const next = e.target.value as VideoCallProvider;
+                        setVideoProvider(next);
+                        setVideoProviderPref(next);
+                      }}
+                    >
+                      {VIDEO_CALL_PROVIDERS.map((vp) => (
+                        <option key={vp.id} value={vp.id}>
+                          {vp.label}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="prefs-note">
+                      {VIDEO_CALL_PROVIDERS.find((vp) => vp.id === videoProvider)?.hint}
+                    </span>
+                  </div>
+                  {videoProvider === "custom" && (
+                    <>
+                      <label className="prefs-label" htmlFor="set-video-base">Custom base URL:</label>
+                      <div className="prefs-control full">
+                        <input
+                          id="set-video-base"
+                          type="text"
+                          value={videoCustomBase}
+                          placeholder="https://meet.yourdomain.com"
+                          onChange={(e) => {
+                            setVideoCustomBase(e.target.value);
+                            setVideoCustomBasePref(e.target.value);
+                          }}
+                        />
+                      </div>
+                    </>
+                  )}
+                </div>
               </div>
             </div>
           )}

@@ -20,13 +20,22 @@
   background: var(--text-secondary);
 }
 
-.shell { display: grid; grid-template-rows: auto auto 1fr auto; height: 100%; }
+.shell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto 1fr auto;
+  height: 100%;
+  width: 100%;
+  max-width: 100vw;
+  overflow: hidden;
+}
 
 /* --- menu bar (03 §3.2) — in-window, because Linux has no global menu bar
        to put it in and an app that assumes otherwise ships with File, Edit and
        View simply missing. --- */
 .menubar {
   display: flex; align-items: stretch; min-height: 26px;
+  min-width: 0; max-width: 100%; overflow: hidden;
   background: var(--bg-chrome);
   backdrop-filter: var(--sidebar-blur); -webkit-backdrop-filter: var(--sidebar-blur);
   border-bottom: 1px solid var(--separator);
@@ -56,6 +65,7 @@
 /* --- toolbar (§3.3) --- */
 .toolbar {
   display: flex; align-items: center; gap: 4px; min-height: 48px;
+  min-width: 0; max-width: 100%; overflow: hidden;
   padding-inline: 12px; background: var(--bg-chrome);
   backdrop-filter: var(--sidebar-blur); -webkit-backdrop-filter: var(--sidebar-blur);
   border-bottom: 1px solid var(--separator); position: relative; z-index: 30;
@@ -64,12 +74,12 @@
 .tb {
   display: flex; align-items: center; justify-content: center;
   width: 28px; min-height: 28px; border-radius: var(--radius-selection);
-  color: var(--text-primary); cursor: default;
+  color: var(--text-primary); cursor: default; flex-shrink: 0;
 }
 .tb:hover { background: var(--fill-hover); }
 .tb.accent { color: var(--fill-selected); }
 .search {
-  display: flex; align-items: center; gap: 6px; width: clamp(150px, 22vw, 320px); min-width: 110px; flex-shrink: 1; min-height: 26px;
+  display: flex; align-items: center; gap: 6px; flex: 0 1 clamp(110px, 22vw, 320px); min-width: 80px; min-height: 26px;
   padding-inline: 8px; margin-inline-start: auto;
   /* ⚠ The suggestion list is absolutely positioned against this. Without it
      the list anchors to the nearest positioned ancestor — the toolbar — and
@@ -494,7 +504,8 @@
 .blocked {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
   margin-bottom: 12px;
   padding: 7px 10px;
   border: 1px solid var(--separator);
@@ -502,7 +513,7 @@
   background: var(--bg-raised);
   font-size: 0.8125rem;
 }
-.blocked-n { flex: 1; }
+.blocked-n { flex: 1 1 160px; min-width: 0; }
 .blocked-btn {
   font: inherit;
   color: var(--fill-selected);
@@ -558,7 +569,8 @@
    measure identically — the check that says they must be distinguishable was
    right, and the class collision was the bug. */
 .statusbar {
-  display: flex; align-items: center; gap: 14px; min-height: 24px; padding-inline: 14px;
+  display: flex; align-items: center; gap: 10px; min-height: 24px; padding-inline: 14px;
+  min-width: 0; max-width: 100%; overflow: hidden; white-space: nowrap;
   font-size: 0.71875rem; color: var(--text-secondary); background: var(--bg-chrome);
   backdrop-filter: var(--sidebar-blur); -webkit-backdrop-filter: var(--sidebar-blur);
   border-top: 1px solid var(--separator);
@@ -1578,9 +1590,10 @@ button.linklike:hover {
 }
 .cal-month-grid {
   display: grid;
-  grid-template-columns: repeat(7, 1fr);
+  grid-template-columns: repeat(7, minmax(0, 1fr));
   grid-template-rows: auto repeat(6, minmax(76px, 1fr));
   flex: 1 1 auto;
+  min-width: 0;
   min-height: 100%;
 }
 .cal-dow {
@@ -1595,6 +1608,7 @@ button.linklike:hover {
 }
 .cal-dow:nth-child(7n) { border-right: none; }
 .cal-cell {
+  min-width: 0;
   min-height: 76px;
   padding: 4px 6px 5px;
   border-right: 1px solid var(--separator);
@@ -1603,6 +1617,7 @@ button.linklike:hover {
   flex-direction: column;
   gap: 4px;
   cursor: pointer;
+  overflow: hidden;
 }
 .cal-cell:nth-child(7n) { border-right: none; }
 .cal-cell.dim { opacity: 0.55; }
@@ -2610,9 +2625,12 @@ button.linklike:hover {
 /* --- Dedicated 2-pane Contacts workspace --- */
 .contacts-shell {
   grid-column: 1 / -1;
+  grid-row: 1 / -1;
   display: flex;
   width: 100%;
   height: 100%;
+  min-width: 0;
+  min-height: 0;
   overflow: hidden;
   background: var(--bg-content);
 }
@@ -2809,12 +2827,16 @@ button.linklike:hover {
 }
 .contacts-main {
   flex: 1 1 auto;
+  min-width: 0;
   overflow-y: auto;
   padding: 20px 24px;
   background: var(--bg-content);
 }
 .contact-card {
+  width: 100%;
   max-width: 680px;
+  min-width: 0;
+  box-sizing: border-box;
   border: 1px solid var(--separator);
   border-radius: 10px;
   background: var(--bg-raised);
@@ -2908,12 +2930,12 @@ button.linklike:hover {
 .contact-fields {
   margin: 0;
   display: grid;
-  grid-template-columns: 110px 1fr;
+  grid-template-columns: 88px minmax(0, 1fr);
   gap: 8px 12px;
   font-size: 0.8125rem;
 }
 .contact-fields dt { color: var(--text-secondary); font-weight: 500; }
-.contact-fields dd { margin: 0; display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.contact-fields dd { margin: 0; display: flex; flex-direction: column; gap: 4px; align-items: flex-start; min-width: 0; max-width: 100%; }
 .contact-email-link {
   border: none;
   background: transparent;
@@ -2924,6 +2946,11 @@ button.linklike:hover {
   cursor: pointer;
   text-decoration: underline;
   text-decoration-color: transparent;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  text-align: left;
 }
 .contact-email-link:hover {
   text-decoration-color: currentColor;
@@ -3248,9 +3275,31 @@ button.linklike:hover {
     min-width: 28px;
   }
 }
-@container reading-pane (max-width: 460px) {
+@container reading-pane (max-width: 540px) {
   .rp-zoom-inline {
     display: none;
+  }
+  .reading {
+    padding: 14px 16px;
+  }
+  .reading h1 {
+    font-size: 0.96rem;
+    margin-bottom: 10px;
+  }
+  .hdr {
+    padding-bottom: 10px;
+    margin-bottom: 12px;
+  }
+  .hdr-top {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
+  }
+  .hdr-pills {
+    margin-inline-start: 0;
+  }
+  .hdr .to {
+    flex: 1 1 100%;
   }
 }
 @container reading-pane (max-width: 380px) {
@@ -5054,6 +5103,7 @@ button.acct-backoff-btn:hover {
   position: relative;
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
 }
 
@@ -7521,7 +7571,7 @@ button.acct-backoff-btn:hover {
 
 .tasks-main {
   flex: 1 1 auto;
-  min-width: 280px;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   background: var(--bg-content);
@@ -7587,11 +7637,15 @@ button.acct-backoff-btn:hover {
 
 .tasks-qa-top {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
 }
 
 .tasks-qa-input {
-  flex: 1 1 auto;
+  flex: 1 1 130px;
+  min-width: 0;
+  width: 0;
   border: 1px solid var(--separator);
   border-radius: 8px;
   padding: 7px 11px;
@@ -9591,7 +9645,16 @@ button.acct-backoff-btn:hover {
 .contact-val-row {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.contact-val-row > a,
+.contact-val-row > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .contact-copy-btn {
   display: inline-flex;
@@ -10510,6 +10573,7 @@ button.acct-backoff-btn:hover {
   flex-wrap: nowrap;
   overflow: visible;
   flex-shrink: 0;
+  min-width: 0;
 }
 .ml-slim-tabs {
   display: flex;
@@ -10936,4 +11000,137 @@ button.acct-backoff-btn:hover {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.cal-loc-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.cal-video-link-btn {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 0.68rem;
+  line-height: 1;
+}
+
+/* ── Narrow-window responsive anti-clipping guards (v0.2.61) ─────────────── */
+@media (max-width: 1120px) {
+  .ml-view-count {
+    display: none;
+  }
+}
+
+@media (max-width: 1060px) {
+  .shell {
+    --sidebar-width: 188px;
+    --list-width: 270px;
+  }
+  .tasks-rail {
+    width: 190px;
+    flex: 0 0 190px;
+    padding: 10px;
+  }
+  .tasks-inspector {
+    width: 250px;
+    flex: 0 0 250px;
+    padding: 10px;
+  }
+  .contacts-groups-rail {
+    width: 168px;
+  }
+  .contacts-rail {
+    width: 215px;
+  }
+  .contacts-main {
+    padding: 14px 16px;
+  }
+  .contact-card {
+    padding: 14px;
+  }
+}
+
+@media (max-width: 960px) {
+  .cal-rail {
+    width: 196px;
+    padding: 8px 8px 16px;
+  }
+  .cal-view-btn {
+    padding: 3px 6px;
+    font-size: 0.72rem;
+  }
+  .cal-tb-heading {
+    font-size: 0.84rem;
+  }
+  .cal-month-wrap,
+  .cal-month-weeks {
+    min-width: 0;
+  }
+}
+
+@media (max-width: 860px) {
+  .toolbar {
+    flex-wrap: wrap;
+    padding-block: 6px;
+    row-gap: 6px;
+  }
+  .toolbar .search {
+    flex: 1 1 120px;
+  }
+  .tasks-rail {
+    width: 170px;
+    flex: 0 0 170px;
+    padding: 8px;
+  }
+  .tasks-smart-card {
+    padding: 7px 8px;
+  }
+  .tasks-smart-label {
+    font-size: 10px;
+    white-space: nowrap;
+  }
+  .tasks-inspector {
+    width: 240px;
+    flex: 0 0 240px;
+    padding: 8px;
+  }
+  .tasks-inspector:has(> .empty) {
+    display: none;
+  }
+  .tasks-main-hdr {
+    padding: 10px 12px 8px;
+    gap: 8px;
+  }
+  .tasks-quickadd {
+    padding: 8px 12px;
+  }
+}
+
+@media (max-width: 840px) {
+  .shell[data-layout="classic"] .panes {
+    grid-template-columns: var(--sidebar-col, 178px) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 2fr) minmax(0, 3fr);
+  }
+  .shell[data-layout="classic"] .sidebar {
+    grid-row: 1 / span 2;
+  }
+  .shell[data-layout="classic"] .list {
+    border-inline-end: none;
+    border-bottom: 1px solid var(--separator);
+  }
+  .contacts-groups-rail {
+    width: 144px;
+  }
+  .contacts-rail {
+    width: 190px;
+  }
+  .contacts-rail-foot {
+    padding: 6px;
+    gap: 4px;
+  }
+  .contacts-rail-foot .btn {
+    padding: 0 6px;
+    font-size: 0.68rem;
+  }
 }

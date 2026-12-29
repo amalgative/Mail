@@ -1,0 +1,140 @@
+import { openExternalUrl } from "./store";
+
+export type VideoCallProvider = "jitsi" | "google_meet" | "teams" | "zoom" | "custom";
+
+export interface VideoCallProviderMeta {
+  readonly id: VideoCallProvider;
+  readonly label: string;
+  readonly hint: string;
+}
+
+export const VIDEO_CALL_PROVIDERS: readonly VideoCallProviderMeta[] = [
+  { id: "jitsi", label: "Jitsi Meet", hint: "Instant WebRTC room, no account needed" },
+  { id: "google_meet", label: "Google Meet", hint: "Opens meet.google.com/new" },
+  { id: "teams", label: "Microsoft Teams", hint: "Calls or chats directly via Teams" },
+  { id: "zoom", label: "Zoom", hint: "Starts a new Zoom meeting" },
+  { id: "custom", label: "Custom / Amalgative Huddle", hint: "Uses your custom Jitsi or Huddle base URL" },
+] as const;
+
+const KV_PROVIDER = "lm-mail:video-provider";
+const KV_CUSTOM_BASE = "lm-mail:video-custom-base";
+
+function isValidProvider(v: string | null): v is VideoCallProvider {
+  return v === "jitsi" || v === "google_meet" || v === "teams" || v === "zoom" || v === "custom";
+}
+
+export function getVideoProviderPref(): VideoCallProvider {
+  try {
+    const raw = localStorage.getItem(KV_PROVIDER);
+    return isValidProvider(raw) ? raw : "jitsi";
+  } catch {
+    return "jitsi";
+  }
+}
+
+export function setVideoProviderPref(provider: VideoCallProvider): void {
+  try {
+    localStorage.setItem(KV_PROVIDER, provider);
+    window.dispatchEvent(new CustomEvent("lm-video-prefs-changed"));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function getVideoCustomBasePref(): string {
+  try {
+    return (localStorage.getItem(KV_CUSTOM_BASE) ?? "").trim();
+  } catch {
+    return "";
+  }
+}
+
+export function setVideoCustomBasePref(url: string): void {
+  try {
+    const trimmed = url.trim().replace(/\/+$/, "");
+    if (trimmed) {
+      localStorage.setItem(KV_CUSTOM_BASE, trimmed);
+    } else {
+      localStorage.removeItem(KV_CUSTOM_BASE);
+    }
+    window.dispatchEvent(new CustomEvent("lm-video-prefs-changed"));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function videoProviderLabel(id: VideoCallProvider): string {
+  return VIDEO_CALL_PROVIDERS.find((p) => p.id === id)?.label ?? "Jitsi Meet";
+}
+
+function randomSuffix(len = 6): string {
+  const alphabet = "abcdefghjkmnpqrstuvwxyz23456789";
+  try {
+    const bytes = new Uint8Array(len);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => alphabet[b % alphabet.length]).join("");
+  } catch {
+    let out = "";
+    for (let i = 0; i < len; i++) {
+      out += alphabet[Math.floor(Math.random() * alphabet.length)];
+    }
+    return out;
+  }
+}
+
+export function generateRoomSlug(title?: string): string {
+  const cleaned = (title ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 28)
+    .replace(/-+$/g, "");
+  const suffix = randomSuffix(6);
+  return cleaned ? `amalgative-${cleaned}-${suffix}` : `amalgative-${suffix}`;
+}
+
+export function buildVideoCallUrl(
+  provider: VideoCallProvider,
+  opts?: { title?: string; email?: string; customBaseUrl?: string },
+): string {
+  const email = (opts?.email ?? "").trim();
+  switch (provider) {
+    case "jitsi":
+      return `https://meet.jit.si/${generateRoomSlug(opts?.title)}`;
+    case "google_meet":
+      return "https://meet.google.com/new";
+    case "teams":
+      return email
+        ? `https://teams.microsoft.com/l/call/0/0?users=${encodeURIComponent(email)}`
+        : "https://teams.microsoft.com/l/meeting/new";
+    case "zoom":
+      return "https://zoom.us/start/videomeeting";
+    case "custom": {
+      const raw = (opts?.customBaseUrl ?? getVideoCustomBasePref()).trim().replace(/\/+$/, "");
+      const safeBase = /^https?:\/\//i.test(raw) ? raw : "https://meet.jit.si";
+      return `${safeBase}/${generateRoomSlug(opts?.title)}`;
+    }
+  }
+}
+
+export function buildChatUrl(kind: "teams" | "google_chat", email?: string): string {
+  const addr = (email ?? "").trim();
+  if (kind === "teams") {
+    return addr
+      ? `https://teams.microsoft.com/l/chat/0/0?users=${encodeURIComponent(addr)}`
+      : "https://teams.microsoft.com/";
+  }
+  return "https://chat.google.com/";
+}
+
+export async function launchExternalCall(url: string): Promise<void> {
+  try {
+    if (typeof window !== "undefined" && "__TAURI__" in window) {
+      await openExternalUrl(url);
+      return;
+    }
+    window.open(url, "_blank", "noopener,noreferrer");
+  } catch {
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+}
