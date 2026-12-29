@@ -1,6 +1,7 @@
 import { lazy, StrictMode, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { isMacPlatform } from "./lib/menus";
 import { applyAppearancePrefs } from "./lib/prefs";
 import { setPageSize } from "./lib/window";
 import "./tokens.css";
@@ -115,6 +116,7 @@ const el = document.getElementById("root");
 if (!el) throw new Error("#root missing from index.html");
 
 applyAppearancePrefs();
+document.documentElement.dataset["platform"] = isMacPlatform() ? "macos" : "other";
 document.body.dataset["window"] = isCompose
   ? "compose"
   : popoutMessageId

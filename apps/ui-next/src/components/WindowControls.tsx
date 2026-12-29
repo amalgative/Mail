@@ -1,4 +1,5 @@
 import { Icon } from "./Icon";
+import { isMacPlatform } from "../lib/menus";
 
 export type WinAction = "minimise" | "maximise" | "close";
 
@@ -29,6 +30,7 @@ export function WindowControls({
   order: readonly string[];
   onAction: (a: WinAction) => void;
 }) {
+  if (isMacPlatform()) return null;
   return (
     <div id="wincontrols" data-side={side}>
       {order.map((k) => (

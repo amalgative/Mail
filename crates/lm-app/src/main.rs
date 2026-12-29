@@ -691,14 +691,18 @@ fn open_compose(
         _ => "New Message",
     };
 
-    tauri::WebviewWindowBuilder::new(&app, "compose", WebviewUrl::App(url.into()))
+    let builder = tauri::WebviewWindowBuilder::new(&app, "compose", WebviewUrl::App(url.into()))
         .title(title)
         .inner_size(720.0, 560.0)
-        .min_inner_size(480.0, 360.0)
-        .decorations(false)
-        .build()
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+        .min_inner_size(480.0, 360.0);
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .decorations(true)
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true);
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.decorations(false);
+    builder.build().map(|_| ()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -720,14 +724,254 @@ fn open_message_window(
     if let Some(t @ ("light" | "dark" | "oled")) = theme.as_deref() {
         url.push_str(&format!("&theme={t}"));
     }
-    tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App(url.into()))
-        .title("Message")
-        .inner_size(820.0, 660.0)
-        .min_inner_size(520.0, 400.0)
-        .decorations(false)
-        .build()
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    let builder =
+        tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App(url.into()))
+            .title("Message")
+            .inner_size(820.0, 660.0)
+            .min_inner_size(520.0, 400.0);
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .decorations(true)
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true);
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.decorations(false);
+    builder.build().map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn build_macos_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, MenuItem, SubmenuBuilder};
+
+    fn mi(
+        app: &tauri::AppHandle,
+        id: &str,
+        text: &str,
+        accel: Option<&str>,
+    ) -> tauri::Result<MenuItem<tauri::Wry>> {
+        MenuItem::with_id(app, id, text, true, accel)
+    }
+
+    let app_menu = SubmenuBuilder::new(app, "Amalgative Mail")
+        .item(&mi(app, "app.about", "About Amalgative Mail", None)?)
+        .item(&mi(app, "app.check_updates", "Check for Updates…", None)?)
+        .separator()
+        .item(&mi(app, "app.settings", "Settings…", Some("CmdOrCtrl+,"))?)
+        .separator()
+        .services()
+        .separator()
+        .hide()
+        .hide_others()
+        .show_all()
+        .separator()
+        .quit()
+        .build()?;
+
+    let file_menu = SubmenuBuilder::new(app, "File")
+        .item(&mi(
+            app,
+            "file.new_message",
+            "New Message",
+            Some("CmdOrCtrl+N"),
+        )?)
+        .item(&mi(app, "file.add_account", "Add Account…", None)?)
+        .item(&mi(app, "file.profiles", "Profiles…", None)?)
+        .item(&mi(
+            app,
+            "file.command_palette",
+            "Command Palette…",
+            Some("CmdOrCtrl+K"),
+        )?)
+        .item(&mi(app, "file.work_offline", "Work Offline", None)?)
+        .separator()
+        .close_window()
+        .build()?;
+
+    let edit_menu = SubmenuBuilder::new(app, "Edit")
+        .undo()
+        .redo()
+        .separator()
+        .cut()
+        .copy()
+        .paste()
+        .select_all()
+        .build()?;
+
+    let view_menu = SubmenuBuilder::new(app, "View")
+        .item(&mi(app, "view.mode.mail", "Mail", Some("CmdOrCtrl+1"))?)
+        .item(&mi(
+            app,
+            "view.mode.calendar",
+            "Calendar",
+            Some("CmdOrCtrl+2"),
+        )?)
+        .item(&mi(
+            app,
+            "view.mode.contacts",
+            "Contacts",
+            Some("CmdOrCtrl+3"),
+        )?)
+        .item(&mi(app, "view.mode.tasks", "Tasks", Some("CmdOrCtrl+4"))?)
+        .item(&mi(app, "view.attachments", "Attachments Browser", None)?)
+        .item(&mi(app, "view.insights", "Mail Insights & Hygiene", None)?)
+        .separator()
+        .item(&mi(app, "view.layout.classic", "Classic Layout", None)?)
+        .item(&mi(app, "view.layout.wide", "Wide Layout", None)?)
+        .item(&mi(app, "view.layout.list", "List Only", None)?)
+        .separator()
+        .item(&mi(
+            app,
+            "view.toggle_sidebar",
+            "Toggle Sidebar",
+            Some("CmdOrCtrl+Alt+S"),
+        )?)
+        .item(&mi(app, "view.toggle_sortbar", "Toggle Sort Bar", None)?)
+        .item(&mi(
+            app,
+            "view.toggle_addresses",
+            "Toggle Email Addresses",
+            None,
+        )?)
+        .item(&mi(
+            app,
+            "view.toggle_compact_buttons",
+            "Toggle Icon-Only Message Buttons",
+            None,
+        )?)
+        .separator()
+        .item(&mi(app, "view.theme.light", "Light Theme", None)?)
+        .item(&mi(app, "view.theme.dark", "Dark Theme", None)?)
+        .item(&mi(app, "view.theme.oled", "OLED Theme", None)?)
+        .item(&mi(
+            app,
+            "view.toggle_dark_messages",
+            "Toggle Dark Mode for Messages",
+            None,
+        )?)
+        .separator()
+        .item(&mi(app, "view.sort.date", "Sort by Date", None)?)
+        .item(&mi(app, "view.sort.from", "Sort by Sender", None)?)
+        .item(&mi(app, "view.sort.subject", "Sort by Subject", None)?)
+        .item(&mi(
+            app,
+            "view.toggle_grouped",
+            "Toggle Group by Thread",
+            None,
+        )?)
+        .item(&mi(
+            app,
+            "view.toggle_inbox_categories",
+            "Toggle Inbox Categories",
+            None,
+        )?)
+        .separator()
+        .fullscreen()
+        .build()?;
+
+    let mailbox_menu = SubmenuBuilder::new(app, "Mailbox")
+        .item(&mi(
+            app,
+            "mailbox.sync_now",
+            "Get New Mail",
+            Some("CmdOrCtrl+Shift+N"),
+        )?)
+        .item(&mi(
+            app,
+            "mailbox.sync_dav",
+            "Sync Calendars & Contacts",
+            None,
+        )?)
+        .separator()
+        .item(&mi(app, "mailbox.mark_all_read", "Mark All as Read", None)?)
+        .build()?;
+
+    let message_menu = SubmenuBuilder::new(app, "Message")
+        .item(&mi(app, "message.reply", "Reply", Some("CmdOrCtrl+R"))?)
+        .item(&mi(
+            app,
+            "message.reply_all",
+            "Reply All",
+            Some("CmdOrCtrl+Shift+R"),
+        )?)
+        .item(&mi(
+            app,
+            "message.forward",
+            "Forward",
+            Some("CmdOrCtrl+Shift+F"),
+        )?)
+        .separator()
+        .item(&mi(
+            app,
+            "message.toggle_read",
+            "Mark as Read / Unread",
+            Some("CmdOrCtrl+Shift+U"),
+        )?)
+        .item(&mi(
+            app,
+            "message.toggle_flag",
+            "Flag / Unflag",
+            Some("CmdOrCtrl+Shift+L"),
+        )?)
+        .separator()
+        .item(&mi(
+            app,
+            "message.archive",
+            "Archive",
+            Some("CmdOrCtrl+Alt+A"),
+        )?)
+        .item(&mi(
+            app,
+            "message.delete",
+            "Delete",
+            Some("CmdOrCtrl+Backspace"),
+        )?)
+        .separator()
+        .item(&mi(app, "message.mark_junk", "Mark as Junk", None)?)
+        .item(&mi(app, "message.mark_not_junk", "Mark as Not Junk", None)?)
+        .item(&mi(app, "message.apply_rules", "Apply Rules", None)?)
+        .separator()
+        .item(&mi(app, "message.view_source", "View Raw Source", None)?)
+        .build()?;
+
+    let window_menu = SubmenuBuilder::new(app, "Window")
+        .minimize()
+        .maximize()
+        .separator()
+        .item(&mi(
+            app,
+            "window.connection_doctor",
+            "Connection Doctor…",
+            None,
+        )?)
+        .separator()
+        .bring_all_to_front()
+        .build()?;
+
+    let help_menu = SubmenuBuilder::new(app, "Help")
+        .item(&mi(app, "help.docs", "Amalgative Mail Help", None)?)
+        .item(&mi(app, "help.shortcuts", "Keyboard Shortcuts", None)?)
+        .separator()
+        .item(&mi(
+            app,
+            "help.support",
+            "Support Development (Ko-fi)…",
+            None,
+        )?)
+        .build()?;
+
+    Menu::with_items(
+        app,
+        &[
+            &app_menu,
+            &file_menu,
+            &edit_menu,
+            &view_menu,
+            &mailbox_menu,
+            &message_menu,
+            &window_menu,
+            &help_menu,
+        ],
+    )
 }
 
 /// The compose window's own liveness signal.
@@ -8851,8 +9095,23 @@ fn main() {
         builder = builder.manage(amalgative::MentionsStreamHandle::default());
         builder = builder.manage(h);
     }
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder.on_menu_event(|app, event| {
+            let id = event.id().as_ref().to_string();
+            if let Some(win) = tauri::Manager::get_webview_window(app, "main") {
+                let _ = win.unminimize();
+                let _ = win.set_focus();
+            }
+            let _ = tauri::Emitter::emit(app, "native:menu", id);
+        });
+    }
     let app = builder
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            if let Ok(menu) = build_macos_menu(app.handle()) {
+                let _ = app.set_menu(menu);
+            }
             if let (Some(h), Some(sse)) = (
                 app.try_state::<StoreHandles>(),
                 app.try_state::<amalgative::MentionsStreamHandle>(),

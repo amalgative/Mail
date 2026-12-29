@@ -75,7 +75,7 @@ import type { SmartMailbox } from "./ipc/SmartMailbox";
 async function fetchSuggestions(prefix: string): Promise<SearchSuggestionGroup[]> {
   return (await callHost<SearchSuggestionGroup[]>("search_suggestions", { prefix })) ?? [];
 }
-import { buildMenus, type AppMode, type MenuState, type Theme } from "./lib/menus";
+import { buildMenus, isMacPlatform, type AppMode, type MenuActions, type MenuState, type Theme } from "./lib/menus";
 import { buttonLayout, modifierDefault, selftestRequested, windowCommand } from "./lib/host";
 import { matchShortcut, matchSingleKeyShortcut } from "./lib/shortcuts";
 import { runSelfTest, reportSelfTest } from "./selftest/run";
@@ -3254,10 +3254,11 @@ export function App() {
     ],
   );
 
+  const nativeMac = isMacPlatform();
   const menuState: MenuState = {
     mode, layout, sidebar, menubar, addresses, headerAddressMode, compactMsgButtons, theme, darkMessages, sort, grouped, inboxCategories: inboxCatsEnabled, workOffline, modifier, sortbar,
   };
-  const menus = buildMenus(menuState, {
+  const menuActions: MenuActions = {
     setMode,
     setLayout,
     setSidebar,
@@ -3357,7 +3358,91 @@ export function App() {
           applyRulesSelected: onApplyRulesSelected,
         }
       : {}),
-  });
+  };
+  const menus = buildMenus(menuState, menuActions);
+  const nativeMenuDispatchRef = useRef<(id: string) => void>(() => {});
+  nativeMenuDispatchRef.current = (id: string) => {
+    switch (id) {
+      case "app.about": menuActions.openAbout(); break;
+      case "app.check_updates": menuActions.checkForUpdates?.(); break;
+      case "app.settings": menuActions.openSettings(); break;
+      case "file.new_message": menuActions.openCompose(); break;
+      case "file.add_account": menuActions.openOnboarding(); break;
+      case "file.profiles": menuActions.openProfilesSettings?.(); break;
+      case "file.command_palette": menuActions.openCommandPalette?.(); break;
+      case "file.work_offline": menuActions.toggleWorkOffline?.(); break;
+      case "view.mode.mail": menuActions.setMode("mail"); break;
+      case "view.mode.calendar": menuActions.setMode("calendar"); break;
+      case "view.mode.contacts": menuActions.setMode("contacts"); break;
+      case "view.mode.tasks": menuActions.setMode("tasks"); break;
+      case "view.attachments": menuActions.openAttachments?.(); break;
+      case "view.insights": menuActions.openInsights?.(); break;
+      case "view.layout.classic": menuActions.setLayout("classic"); break;
+      case "view.layout.wide": menuActions.setLayout("wide"); break;
+      case "view.layout.list": menuActions.setLayout("list"); break;
+      case "view.toggle_sidebar": menuActions.setSidebar(!sidebar); break;
+      case "view.toggle_sortbar": menuActions.setSortbar(!sortbar); break;
+      case "view.toggle_addresses": menuActions.setAddresses(!addresses); break;
+      case "view.toggle_compact_buttons": menuActions.setCompactMsgButtons(!compactMsgButtons); break;
+      case "view.theme.light": menuActions.setTheme("light"); break;
+      case "view.theme.dark": menuActions.setTheme("dark"); break;
+      case "view.theme.oled": menuActions.setTheme("oled"); break;
+      case "view.toggle_dark_messages": menuActions.setDarkMessages(!darkMessages); break;
+      case "view.sort.date": menuActions.setSort("date"); break;
+      case "view.sort.from": menuActions.setSort("from"); break;
+      case "view.sort.subject": menuActions.setSort("subject"); break;
+      case "view.toggle_grouped": menuActions.setGrouped(!grouped); break;
+      case "view.toggle_inbox_categories": menuActions.setInboxCategories?.(!inboxCatsEnabled); break;
+      case "mailbox.sync_now": menuActions.syncNow?.(); break;
+      case "mailbox.sync_dav": menuActions.syncAllDav?.(); break;
+      case "mailbox.mark_all_read": menuActions.markAllRead?.(); break;
+      case "message.reply": menuActions.replySelected?.(); break;
+      case "message.reply_all": menuActions.replyAllSelected?.(); break;
+      case "message.forward": menuActions.forwardSelected?.(); break;
+      case "message.toggle_read": menuActions.toggleReadSelected?.(); break;
+      case "message.toggle_flag": menuActions.toggleFlagSelected?.(); break;
+      case "message.archive": menuActions.archiveSelected?.(); break;
+      case "message.delete": menuActions.deleteSelected?.(); break;
+      case "message.mark_junk": menuActions.markJunkSelected?.(); break;
+      case "message.mark_not_junk": menuActions.markNotJunkSelected?.(); break;
+      case "message.apply_rules": menuActions.applyRulesSelected?.(); break;
+      case "message.view_source": menuActions.viewRawSourceSelected?.(); break;
+      case "window.connection_doctor": menuActions.openConnectionDoctor?.(); break;
+      case "help.docs": menuActions.openHelp(); break;
+      case "help.shortcuts": menuActions.openShortcuts?.(); break;
+      case "help.support": menuActions.supportDev?.(); break;
+      default: break;
+    }
+  };
+  useEffect(() => {
+    if (!nativeMac) return;
+    const ev = (window as unknown as {
+      __TAURI__?: {
+        event?: {
+          listen: (e: string, h: (evt: { payload: string }) => void) => Promise<() => void>;
+        };
+      };
+    }).__TAURI__?.event;
+    if (!ev) return;
+    let live = true;
+    let off: (() => void) | undefined;
+    void ev
+      .listen("native:menu", (evt) => {
+        if (live && typeof evt.payload === "string") {
+          nativeMenuDispatchRef.current(evt.payload);
+        }
+      })
+      .then((u) => {
+        off = u;
+      })
+      .catch(() => {
+        // optional event
+      });
+    return () => {
+      live = false;
+      off?.();
+    };
+  }, [nativeMac]);
 
   // §12. Bound on the document so the shortcut works wherever focus is, except
   // inside a text field — a user typing "n" in the search box wants the letter,
@@ -3921,7 +4006,7 @@ export function App() {
       {/* §3.1: decorations are off, so the window controls are the only mouse
           affordance for moving/closing — and they must survive hiding the bar,
           which is why they move into the toolbar rather than disappearing. */}
-      {menubar && (
+      {!nativeMac && menubar && (
         <Menus
           menus={menus}
           trailing={<WindowControls side={wm.side} order={wm.order} onAction={onWindowAction} />}
@@ -3929,7 +4014,7 @@ export function App() {
       )}
 
       <div className="toolbar" data-tauri-drag-region>
-        {!menubar && <WindowControls side={wm.side} order={wm.order} onAction={onWindowAction} />}
+        {!nativeMac && !menubar && <WindowControls side={wm.side} order={wm.order} onAction={onWindowAction} />}
         <div className="tb" role="button" tabIndex={0} aria-label="Sidebar"
              title="Toggle Sidebar" data-tip="Toggle Sidebar"
              onClick={() => setSidebar((s) => !s)}>

@@ -75,7 +75,10 @@ export function Menus({ menus, trailing }: Props) {
             aria-haspopup="menu"
             aria-expanded={open === i}
             style={i === 0 ? { fontWeight: 600 } : undefined}
-            onClick={() => setOpen(open === i ? null : i)}
+            onClick={(e) => {
+              e.stopPropagation();
+              setOpen(open === i ? null : i);
+            }}
             // The switch-on-hover behaviour, and only while a menu is already
             // open — hovering the bar with everything closed must not open
             // anything, or the bar becomes a tripwire across the top of the app.

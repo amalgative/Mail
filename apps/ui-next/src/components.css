@@ -35,7 +35,7 @@
        View simply missing. --- */
 .menubar {
   display: flex; align-items: stretch; min-height: 26px;
-  min-width: 0; max-width: 100%; overflow: hidden;
+  min-width: 0; max-width: 100%; overflow: visible;
   background: var(--bg-chrome);
   backdrop-filter: var(--sidebar-blur); -webkit-backdrop-filter: var(--sidebar-blur);
   border-bottom: 1px solid var(--separator);
@@ -65,10 +65,19 @@
 /* --- toolbar (§3.3) --- */
 .toolbar {
   display: flex; align-items: center; gap: 4px; min-height: 48px;
-  min-width: 0; max-width: 100%; overflow: hidden;
+  min-width: 0; max-width: 100%; overflow: visible;
   padding-inline: 12px; background: var(--bg-chrome);
   backdrop-filter: var(--sidebar-blur); -webkit-backdrop-filter: var(--sidebar-blur);
   border-bottom: 1px solid var(--separator); position: relative; z-index: 30;
+}
+[data-platform="macos"] .toolbar {
+  padding-inline-start: 78px;
+}
+[data-platform="macos"] #compose-bar {
+  padding-inline-start: 78px;
+}
+[data-platform="macos"] .popout-reader-head {
+  padding-inline-start: 78px;
 }
 [data-tauri-drag-region] { cursor: default; }
 .tb {
