@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Icon, type IconName } from "./Icon";
-import { DEFAULT_SIDEBAR_W, setSidebarWidthPref, TAG_COLOURS, type MailTag } from "../lib/prefs";
+import { DEFAULT_SIDEBAR_W, getAccountColoursMap, setSidebarWidthPref, TAG_COLOURS, type MailTag } from "../lib/prefs";
 import type { AccountStatus } from "../ipc/AccountStatus";
 import type { SyncProgress } from "../ipc/SyncProgress";
 import type { SmartMailbox } from "../ipc/SmartMailbox";
@@ -284,6 +284,7 @@ function AccountSection(a: {
   localFault?: { title: string; data?: string; onClick?: () => void };
   backoff?: { step: number; title?: string; onClick?: () => void };
   count?: React.ReactNode;
+  accountColour?: string;
   sectionProps?: Record<string, unknown>;
   /** ⚠ EXPLICIT, not inferred from `dot`/`chevron`. The first draft derived it
    *  and silently dropped `.sec-acct` — and with it the padding and the hover
@@ -307,6 +308,13 @@ function AccountSection(a: {
           <span className={`chev${a.chevron.open ? " open" : ""}`}>
             <Icon name="chevron" size={10} />
           </span>
+        )}
+        {a.accountColour && (
+          <span
+            className="acct-hdr-dot"
+            style={{ background: a.accountColour }}
+            aria-hidden="true"
+          />
         )}
         <span className="lbl">{a.label}</span>
         {a.dot !== undefined && (
@@ -445,6 +453,16 @@ export function Sidebar(p: Props) {
   const [addingTag, setAddingTag] = useState(false);
   const [newTagName, setNewTagName] = useState("");
   const [newTagColour, setNewTagColour] = useState<string>(TAG_COLOURS[0]);
+  const [acctColours, setAcctColours] = useState<Record<string, string>>(() => getAccountColoursMap());
+  useEffect(() => {
+    const sync = () => setAcctColours(getAccountColoursMap());
+    window.addEventListener("lm-account-colours-changed", sync);
+    return () => window.removeEventListener("lm-account-colours-changed", sync);
+  }, []);
+  const customAcctColour = (accountId: number): string | undefined => {
+    const v = acctColours[String(accountId)];
+    return typeof v === "string" && v.trim() ? v.trim() : undefined;
+  };
   const [newFolderName, setNewFolderName] = useState("");
   const [newSubfolderName, setNewSubfolderName] = useState("");
   const [renamingId, setRenamingId] = useState<number | null>(null);
@@ -675,10 +693,13 @@ export function Sidebar(p: Props) {
       );
       if (favOpen && inboxes.length > 1) {
         for (const ib of inboxes) {
+          const ac = customAcctColour(ib.accountId);
           out.push(
             <div
               key={`fav-ib-${ib.id}`}
               className="row kid"
+              style={ac ? ({ "--acct-color": ac } as React.CSSProperties) : undefined}
+              data-account-colored={ac ? "true" : undefined}
               role="button"
               tabIndex={0}
               aria-selected={isMailboxSelected(ib)}
@@ -1441,6 +1462,9 @@ export function Sidebar(p: Props) {
           key={`sec-${account}`}
           label={account}
           isAccount
+          {...(acctId !== null && customAcctColour(acctId)
+            ? { accountColour: customAcctColour(acctId) }
+            : {})}
           chevron={{ open: !isCollapsed }}
           sectionProps={{
             "data-sec": account,
@@ -1664,11 +1688,16 @@ export function Sidebar(p: Props) {
           const unreadTitle = showRolledUp
             ? `${b.unread} unread here, ${node.subtreeUnread} including subfolders`
             : undefined;
+          const ac = customAcctColour(b.accountId);
+          const mbStyle = ac
+            ? ({ ...(rowStyle ?? {}), "--acct-color": ac } as React.CSSProperties)
+            : rowStyle;
           out.push(
             <div
               key={`mb-${b.id}`}
               className={`row${dropTargetId === b.id ? " drop-target" : ""}`}
-              style={rowStyle}
+              style={mbStyle}
+              data-account-colored={ac ? "true" : undefined}
               role="button"
               tabIndex={0}
               aria-selected={isMailboxSelected(b)}

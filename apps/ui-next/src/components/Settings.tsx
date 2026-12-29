@@ -1803,7 +1803,7 @@ export function Settings({
                 <div className="prefs-card">
                   <h3 className="prefs-card-title" style={{ marginBottom: 4 }}>Account Colors</h3>
                   <p className="prefs-card-desc">
-                    Customize the color dot used for each account in unified inboxes and message rows.
+                    Assign an optional color to an account (styles only that account&apos;s sidebar folders, active highlight, and All Inboxes dots without changing the app&apos;s global theme).
                   </p>
                   <div className="acct-color-list">
                     {accounts.map((a) => {
@@ -1825,7 +1825,7 @@ export function Settings({
                           </div>
                           <div className="acct-color-swatches">
                             {ACCOUNT_PALETTE.map((hex) => {
-                              const active = current.toLowerCase() === hex.toLowerCase();
+                              const active = hasOverride && current.toLowerCase() === hex.toLowerCase();
                               return (
                                 <button
                                   key={hex}

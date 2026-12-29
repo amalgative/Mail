@@ -1488,60 +1488,60 @@ export function CalendarView({
         <div className="cal-list-section">
           <div className="cal-list-head">
             <div className="s-label">Calendars</div>
-            <div className="cal-head-acts">
-              <button
-                type="button"
-                className="cal-import-btn"
-                title="Sync CalDAV calendars now"
-                onClick={() => {
-                  setCalNotice("Syncing calendars…");
-                  void syncAllDavSources("caldav")
-                    .then(async (r) => {
-                      if (r.errors.length > 0) {
-                        setCalNotice(`Sync warning: ${r.errors[0]}`);
-                      } else {
-                        setCalNotice(
-                          r.synced > 0
-                            ? `Synced ${r.synced} source${r.synced === 1 ? "" : "s"}.`
-                            : "No enabled CalDAV sources.",
-                        );
-                      }
-                      await reload();
-                    })
-                    .catch((e) => setCalNotice(String(e)));
-                }}
-              >
-                Sync
-              </button>
-              <button
-                type="button"
-                className="cal-import-btn"
-                title="Subscribe to a webcal:// or .ics calendar feed URL"
-                onClick={() => {
-                  setAddingCal(false);
-                  setSubscribingCal((v) => !v);
-                }}
-              >
-                Subscribe
-              </button>
-              <button
-                type="button"
-                className="cal-import-btn"
-                title="Import .ics calendar file"
-                onClick={() => void onClickImportIcs()}
-              >
-                Import
-              </button>
-              <button
-                type="button"
-                className="cal-add-btn"
-                title="New Calendar"
-                aria-label="New Calendar"
-                onClick={() => setAddingCal((v) => !v)}
-              >
-                +
-              </button>
-            </div>
+            <button
+              type="button"
+              className="cal-add-btn"
+              title="New Calendar"
+              aria-label="New Calendar"
+              onClick={() => setAddingCal((v) => !v)}
+            >
+              +
+            </button>
+          </div>
+          <div className="cal-list-tools">
+            <button
+              type="button"
+              className="cal-import-btn"
+              title="Sync CalDAV calendars now"
+              onClick={() => {
+                setCalNotice("Syncing calendars…");
+                void syncAllDavSources("caldav")
+                  .then(async (r) => {
+                    if (r.errors.length > 0) {
+                      setCalNotice(`Sync warning: ${r.errors[0]}`);
+                    } else {
+                      setCalNotice(
+                        r.synced > 0
+                          ? `Synced ${r.synced} source${r.synced === 1 ? "" : "s"}.`
+                          : "No enabled CalDAV sources.",
+                      );
+                    }
+                    await reload();
+                  })
+                  .catch((e) => setCalNotice(String(e)));
+              }}
+            >
+              Sync
+            </button>
+            <button
+              type="button"
+              className="cal-import-btn"
+              title="Subscribe to a webcal:// or .ics calendar feed URL"
+              onClick={() => {
+                setAddingCal(false);
+                setSubscribingCal((v) => !v);
+              }}
+            >
+              Subscribe
+            </button>
+            <button
+              type="button"
+              className="cal-import-btn"
+              title="Import .ics calendar file"
+              onClick={() => void onClickImportIcs()}
+            >
+              Import
+            </button>
           </div>
           {calNotice && <div className="cal-notice">{calNotice}</div>}
           {subscribingCal && (

@@ -1075,10 +1075,10 @@ export function TasksView({
             <span className="tasks-main-count">{visibleTasks.length}</span>
           </div>
           <div className="tasks-main-acts">
-            <div className="att-browser-sort" role="group" aria-label="Tasks view mode">
+            <div className="tasks-view-seg" role="group" aria-label="Tasks view mode">
               <button
                 type="button"
-                className={`qf-pill${viewMode === "list" ? " active" : ""}`}
+                className={`tasks-view-seg-btn${viewMode === "list" ? " active" : ""}`}
                 aria-pressed={viewMode === "list"}
                 onClick={() => setViewMode("list")}
               >
@@ -1086,7 +1086,7 @@ export function TasksView({
               </button>
               <button
                 type="button"
-                className={`qf-pill${viewMode === "board" ? " active" : ""}`}
+                className={`tasks-view-seg-btn${viewMode === "board" ? " active" : ""}`}
                 aria-pressed={viewMode === "board"}
                 onClick={() => setViewMode("board")}
               >
@@ -1096,7 +1096,7 @@ export function TasksView({
             <div className="rp-pop-anchor" ref={focusPopRef}>
               <button
                 type="button"
-                className={`btn${focusRunning || focusPopOpen ? " active" : ""}`}
+                className={`btn tasks-hdr-btn${focusRunning || focusPopOpen ? " active" : ""}`}
                 aria-expanded={focusPopOpen}
                 aria-label="Focus timer"
                 onClick={() => {
@@ -1169,7 +1169,7 @@ export function TasksView({
             <div className="rp-pop-anchor" ref={morePopRef}>
               <button
                 type="button"
-                className={`btn tasks-more-btn${moreActionsOpen ? " active" : ""}`}
+                className={`btn tasks-hdr-btn tasks-more-btn${moreActionsOpen ? " active" : ""}`}
                 aria-label="More task actions"
                 aria-expanded={moreActionsOpen}
                 onClick={() => {

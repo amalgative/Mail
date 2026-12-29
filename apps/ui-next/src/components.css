@@ -511,7 +511,8 @@
 .linkbar-idn { margin-top: 6px; color: var(--text-secondary); }
 .linkbar-note { margin: 6px 0; color: var(--text-secondary); }
 .chips {
-  display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; padding-top: 16px;
+  display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; padding-top: 10px;
+  padding-bottom: 12px;
   border-top: 1px solid var(--separator);
 }
 .chip {
@@ -1264,7 +1265,8 @@
   background: var(--bg-sidebar);
   backdrop-filter: var(--sidebar-blur);
   -webkit-backdrop-filter: var(--sidebar-blur);
-  padding: 10px;
+  padding: 10px 10px 18px;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -3007,7 +3009,24 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
   margin-bottom: 4px;
+}
+.cal-list-tools {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  margin-bottom: 4px;
+}
+.cal-list-tools .cal-import-btn {
+  height: 24px;
+  padding: 0 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .cal-add-btn,
 .mb-add-btn {
@@ -3165,14 +3184,18 @@
   display: none;
 }
 .rp-actions.is-compact .rp-act-btn {
-  padding: 4px 7px;
+  padding: 0 7px;
+  height: 28px;
+  min-width: 28px;
 }
 @container reading-pane (max-width: 620px) {
   .rp-actions .rp-act-lbl {
     display: none;
   }
   .rp-actions .rp-act-btn {
-    padding: 4px 7px;
+    padding: 0 7px;
+    height: 28px;
+    min-width: 28px;
   }
 }
 @container reading-pane (max-width: 480px) {
@@ -3184,13 +3207,18 @@
   appearance: none;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
+  height: 28px;
+  min-width: 28px;
+  box-sizing: border-box;
   border: 1px solid var(--separator);
   background: var(--bg-raised);
   color: var(--text-primary);
   font: inherit;
   font-size: 0.72rem;
-  padding: 3px 8px;
+  line-height: 1;
+  padding: 0 8px;
   border-radius: 5px;
   cursor: pointer;
   white-space: nowrap;
@@ -3325,6 +3353,11 @@
   font-size: 0.6875rem;
   color: var(--text-secondary);
   min-width: 34px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
   text-align: center;
 }
 .rp-export-note {
@@ -4881,14 +4914,15 @@ button.acct-backoff-btn:hover {
 .cal-upcoming-section {
   display: flex;
   flex-direction: column;
-  min-height: 0;
-  flex: 1 1 auto;
+  min-height: auto;
+  flex: 0 0 auto;
   margin-top: 10px;
   padding-top: 8px;
   border-top: 1px solid var(--separator);
 }
 
 .cal-upcoming-scroll {
+  max-height: 280px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -7605,10 +7639,18 @@ button.acct-backoff-btn:hover {
 .tasks-insp-foot {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding-top: 8px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 10px;
   border-top: 1px solid var(--separator);
+}
+.tasks-insp-foot .btn.danger {
+  margin-inline-end: auto;
+}
+.tasks-insp-foot .btn.primary {
+  flex: 1 0 100%;
+  justify-content: center;
 }
 
 .att-browser {
@@ -9448,6 +9490,23 @@ button.acct-backoff-btn:hover {
 }
 
 /* v0.2.45: per-account colour customization */
+.acct-hdr-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+.row[data-account-colored="true"] svg {
+  color: var(--acct-color);
+}
+.row[data-account-colored="true"][aria-selected="true"] {
+  background: var(--acct-color);
+  color: #fff;
+}
+.row[data-account-colored="true"][aria-selected="true"] svg,
+.row[data-account-colored="true"][aria-selected="true"] .count {
+  color: #fff;
+}
 .acct-color-list {
   display: flex;
   flex-direction: column;
@@ -10201,7 +10260,7 @@ button.acct-backoff-btn:hover {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   flex-wrap: nowrap;
   overflow: visible;
   flex-shrink: 0;
@@ -10209,10 +10268,16 @@ button.acct-backoff-btn:hover {
 .ml-slim-tabs {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   min-width: 0;
+  flex-shrink: 1;
   overflow-x: auto;
   scrollbar-width: none;
+}
+.ml-slim-tabs .qf-pill {
+  padding: 2px 7px;
+  font-size: 0.7rem;
+  flex-shrink: 0;
 }
 .ml-slim-tabs::-webkit-scrollbar {
   display: none;
@@ -10220,7 +10285,7 @@ button.acct-backoff-btn:hover {
 .ml-slim-right {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   flex-shrink: 0;
 }
 .ml-filter-anchor {
@@ -10228,6 +10293,8 @@ button.acct-backoff-btn:hover {
 }
 .ml-filter-btn {
   white-space: nowrap;
+  padding: 2px 7px;
+  font-size: 0.7rem;
 }
 .ml-filter-pop {
   position: absolute;
@@ -10299,8 +10366,56 @@ button.acct-backoff-btn:hover {
   background: var(--separator);
   margin: 2px 0;
 }
+.tasks-view-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 30px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--fill-hover);
+  border: 1px solid var(--separator);
+  box-sizing: border-box;
+}
+.tasks-view-seg-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 500;
+  height: 24px;
+  padding: 0 12px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.tasks-view-seg-btn:hover {
+  color: var(--text-primary);
+}
+.tasks-view-seg-btn.active {
+  background: var(--bg-content);
+  color: var(--text-primary);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+}
+.tasks-hdr-btn {
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 7px;
+  font-size: 0.75rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  box-sizing: border-box;
+}
 .tasks-more-btn {
-  padding: 0 9px;
+  min-width: 34px;
+  padding: 0 10px;
   letter-spacing: 1px;
 }
 .tasks-qa-opt-btn.active {
