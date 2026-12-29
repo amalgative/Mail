@@ -715,13 +715,37 @@ fn identity_mismatch(
 /// reported as a timeout. Then `state` — **before** the code is taken — because
 /// taking the code first would already have accepted one delivered by whoever
 /// sent the request, which is the CSRF `state` exists to stop. The code last.
+fn format_provider_refusal(err: &str) -> String {
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("consent_required")
+        || lower.contains("admin_consent")
+        || lower.contains("aadsts65001")
+        || lower.contains("aadsts90094")
+    {
+        return format!(
+            "the provider refused the sign-in ({err}). If your organization requires IT admin approval for third-party mail apps, ask your administrator to approve Amalgative Mail (verified publisher: Amalgative LLC, Entra App ID 0386c7d0-a1f3-438f-b16a-e3ac9e9f964d)."
+        );
+    }
+    if lower.contains("access_denied") {
+        return format!(
+            "the provider refused the sign-in ({err}). If you did not cancel the prompt, your organization's IT administrator may need to approve Amalgative Mail (verified publisher: Amalgative LLC, App ID 0386c7d0-a1f3-438f-b16a-e3ac9e9f964d)."
+        );
+    }
+    if lower.contains("aadsts700016") {
+        return format!(
+            "the provider refused the sign-in ({err}). Verify your Microsoft Entra Client ID in Settings → OAuth & Exchange (default verified ID: 0386c7d0-a1f3-438f-b16a-e3ac9e9f964d)."
+        );
+    }
+    format!("the provider refused the sign-in: {err}")
+}
+
 fn accept_redirect(
     attempt: &lm_oauth::Attempt,
     redirect: lm_oauth::Redirect,
 ) -> Result<String, SetupOutcome> {
     if let Some(err) = redirect.error {
         return Err(SetupOutcome::SignInRejected {
-            detail: format!("the provider refused the sign-in: {err}"),
+            detail: format_provider_refusal(&err),
         });
     }
     if !attempt.state_matches(redirect.state.as_deref().unwrap_or_default()) {

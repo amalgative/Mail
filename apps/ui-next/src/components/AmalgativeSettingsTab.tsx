@@ -347,7 +347,7 @@ export function AmalgativeSettingsTab({ onSettingsRestored, onConnectionChanged 
         </label>
         <label className="prefs-check">
           <input type="checkbox" checked={mentionsSseEnabled} onChange={(e) => setMentionsSseEnabled(e.target.checked)} />
-          Live @mentions Feed (Cloud SSE stream under Favourites)
+          Live @mentions Feed (Cloud SSE stream under Favorites)
         </label>
         <label className="prefs-check">
           <input type="checkbox" checked={autoE2eeSync} onChange={(e) => setAutoE2eeSync(e.target.checked)} />

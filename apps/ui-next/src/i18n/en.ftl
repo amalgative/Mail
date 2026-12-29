@@ -16,7 +16,7 @@ onboarding-import-mbox = Apple Mail (.mbox export)
 onboarding-import-tb = Thunderbird profile directory
 
 settings-language = Language
-settings-accent = Accent colour
+settings-accent = Accent color
 settings-density = List density
 settings-density-comfortable = Comfortable
 settings-density-compact = Compact

@@ -3210,7 +3210,7 @@ export function Compose() {
           type="button"
           className={`tb fmt-more-btn${fmtMoreOpen ? " is-active" : ""}`}
           aria-expanded={fmtMoreOpen}
-          title={fmtMoreOpen ? "Hide extra formatting tools" : "Show font, colour, alignment & code tools"}
+          title={fmtMoreOpen ? "Hide extra formatting tools" : "Show font, color, alignment & code tools"}
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => setFmtMoreOpen((v) => !v)}
         >
@@ -3271,7 +3271,7 @@ export function Compose() {
             >
               &lt;/&gt;
             </button>
-            <label className="fmt-color-btn" title="Text colour" aria-label="Text colour">
+            <label className="fmt-color-btn" title="Text color" aria-label="Text color">
               <span>A</span>
               <input
                 type="color"
@@ -3279,7 +3279,7 @@ export function Compose() {
                 onChange={(e) => runExec("foreColor", e.target.value)}
               />
             </label>
-            <label className="fmt-color-btn" title="Highlight colour" aria-label="Highlight colour">
+            <label className="fmt-color-btn" title="Highlight color" aria-label="Highlight color">
               <span className="fmt-hl">A</span>
               <input
                 type="color"

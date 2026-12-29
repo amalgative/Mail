@@ -38,7 +38,7 @@ interface Section {
 type Item = Row | Section;
 
 export const MAILBOXES: readonly Item[] = [
-  { kind: "sec", label: "Favourites" },
+  { kind: "sec", label: "Favorites" },
   {
     kind: "row", icon: "inbox", label: "All Inboxes", count: "1,066", vip: true,
     kids: [
@@ -638,14 +638,14 @@ export function Sidebar(p: Props) {
       out.push(
         <AccountSection
           key="fav-sec"
-          label="Favourites"
+          label="Favorites"
           isAccount
           chevron={{ open: !favSecCollapsed }}
           sectionProps={{
             role: "button",
             tabIndex: 0,
             "aria-expanded": !favSecCollapsed,
-            title: favSecCollapsed ? "Expand Favourites" : "Collapse Favourites",
+            title: favSecCollapsed ? "Expand Favorites" : "Collapse Favorites",
             onClick: () => p.onToggleSection("sec:favourites"),
             onKeyDown: (e: React.KeyboardEvent) => {
               if (e.key === "Enter" || e.key === " ") {
@@ -2003,8 +2003,8 @@ export function Sidebar(p: Props) {
                 <span className="mcheck" />
                 <span>
                   {p.pinnedFolderIds?.includes(mbMenu.id)
-                    ? "Unpin from Favourites"
-                    : "Pin to Favourites"}
+                    ? "Unpin from Favorites"
+                    : "Pin to Favorites"}
                 </span>
                 <span className="maccel" />
               </button>

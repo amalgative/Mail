@@ -11,6 +11,7 @@ import { FLAG_COLOURS, flagColourHex } from "../lib/flags";
 import {
   DEFAULT_LIST_W,
   getAccountColour,
+  getAccountColoursMap,
   getDensityPref,
   getMessageNotesMap,
   getPinnedMessageIds,
@@ -1069,7 +1070,7 @@ export function MessageList(p: Props) {
             <span className="maccel" />
           </button>
           {p.onSetFlagColour && (
-            <div className="flag-swatch-row" role="group" aria-label="Flag colour">
+            <div className="flag-swatch-row" role="group" aria-label="Flag color">
               {FLAG_COLOURS.map((fc) => (
                 <button
                   key={fc.mask}
@@ -1648,9 +1649,17 @@ function Row(props: {
     </>
   );
 
+  const customAcctColour = (() => {
+    if (m.accountId === undefined) return undefined;
+    const v = getAccountColoursMap()[String(m.accountId)];
+    return typeof v === "string" && v.trim() ? v.trim() : undefined;
+  })();
+
   return (
     <div
       className={`msg${p.grouped && m.parent !== undefined ? " child" : ""}${showAv ? " has-avatar" : ""}`}
+      style={customAcctColour ? ({ "--acct-color": customAcctColour } as React.CSSProperties) : undefined}
+      data-account-colored={customAcctColour ? "true" : undefined}
       role="row"
       aria-rowindex={index + 1}
       aria-selected={p.selection.has(m.id)}

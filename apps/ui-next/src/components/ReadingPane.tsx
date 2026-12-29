@@ -6,6 +6,7 @@ import type { ThreadMember } from "../ipc/ThreadMember";
 import { parseParties, partyLabel, type HeaderAddressMode } from "../lib/format";
 import { FLAG_COLOURS, flagColourHex, flagColourLabel } from "../lib/flags";
 import {
+  getAccountColoursMap,
   getMessageNote,
   getQuickReplyChipsPref,
   getReaderTypographyPref,
@@ -249,17 +250,21 @@ export function ReadingPane({
     selectedMsgId !== undefined ? isMessagePinned(selectedMsgId) : false,
   );
   const [, setFlagLabelTick] = useState(0);
+  const [acctColours, setAcctColours] = useState<Record<string, string>>(() => getAccountColoursMap());
   useEffect(() => {
     const syncChips = () => setQuickChips(getQuickReplyChipsPref());
     const syncFlags = () => setFlagLabelTick((n) => n + 1);
     const syncPinned = () => setIsPinned(selectedMsgId !== undefined ? isMessagePinned(selectedMsgId) : false);
+    const syncAcctColours = () => setAcctColours(getAccountColoursMap());
     window.addEventListener("lm-qr-chips-changed", syncChips);
     window.addEventListener("lm-flag-labels-changed", syncFlags);
     window.addEventListener("lm-pinned-msgs-changed", syncPinned);
+    window.addEventListener("lm-account-colours-changed", syncAcctColours);
     return () => {
       window.removeEventListener("lm-qr-chips-changed", syncChips);
       window.removeEventListener("lm-flag-labels-changed", syncFlags);
       window.removeEventListener("lm-pinned-msgs-changed", syncPinned);
+      window.removeEventListener("lm-account-colours-changed", syncAcctColours);
     };
   }, [selectedMsgId]);
   const quickAreaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -465,7 +470,7 @@ export function ReadingPane({
     };
   }, [storeBacked, activeMsgId]);
   const renderFlagPopover = () => (
-    <div className="rp-snooze-pop rp-flag-pop" role="menu" aria-label="Flag colour">
+    <div className="rp-snooze-pop rp-flag-pop" role="menu" aria-label="Flag color">
       <div className="flag-swatch-row">
         {FLAG_COLOURS.map((fc) => (
           <button
@@ -732,7 +737,7 @@ export function ReadingPane({
                   }}
                 >
                   <Icon name="flag" size={15} />
-                  <span>Colour</span>
+                  <span>Color</span>
                 </div>
                 {flagOpen && renderFlagPopover()}
               </div>
@@ -1199,16 +1204,37 @@ export function ReadingPane({
               </div>
             )}
             <div className="hdr-pills">
-              {showAccountBadge && body?.accountEmail && (
-                <span
-                  className="rp-acct-pill"
-                  title={`Received by ${body.accountName ? `${body.accountName} (${body.accountEmail})` : body.accountEmail}`}
-                >
-                  {body.accountEmail.includes("@")
-                    ? body.accountEmail.split("@")[1]
-                    : body.accountEmail}
-                </span>
-              )}
+              {showAccountBadge && body?.accountEmail && (() => {
+                const ac =
+                  m.accountId !== undefined
+                    ? acctColours[String(m.accountId)]?.trim() || undefined
+                    : undefined;
+                return (
+                  <span
+                    className="rp-acct-pill"
+                    style={
+                      ac
+                        ? {
+                            borderColor: `color-mix(in srgb, ${ac} 50%, var(--separator))`,
+                            color: ac,
+                          }
+                        : undefined
+                    }
+                    title={`Received by ${body.accountName ? `${body.accountName} (${body.accountEmail})` : body.accountEmail}`}
+                  >
+                    {ac && (
+                      <span
+                        className="rp-acct-pill-dot"
+                        style={{ background: ac }}
+                        aria-hidden="true"
+                      />
+                    )}
+                    {body.accountEmail.includes("@")
+                      ? body.accountEmail.split("@")[1]
+                      : body.accountEmail}
+                  </span>
+                );
+              })()}
               {readStats && (
                 <span
                   className="rp-readtime-pill"
