@@ -3,15 +3,14 @@ name: Build & Release
 # Builds the AppImage on the glibc 2.35 baseline and launch-tests it across the
 # full support matrix (docs/11-packaging-appimage.md §9).
 
-# `push` is limited to main and v* tags deliberately. A feature branch with an
-# open PR matches both `push` and `pull_request`, which would run this whole
-# workflow twice per commit.
+# `ci.yml` covers fast lint/test/build checks on `main` pushes and PRs.
+# This workflow builds and publishes the full cross-platform release matrix on
+# `v*` tags and manual `workflow_dispatch`, avoiding duplicate `main` runs when
+# pushing a release tag.
 on:
   push:
-    branches: [main]
     tags:
       - "v*"
-  pull_request:
   workflow_dispatch:
 
 concurrency:

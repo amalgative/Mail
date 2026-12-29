@@ -1,6 +1,7 @@
 # Amalgative Mail
 
-[![Build & Release](https://github.com/amalgative/Mail/actions/workflows/appimage.yml/badge.svg?branch=main)](https://github.com/amalgative/Mail/actions/workflows/appimage.yml)
+[![CI](https://github.com/amalgative/Mail/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/amalgative/Mail/actions/workflows/ci.yml)
+[![Latest Release](https://img.shields.io/github/v/release/amalgative/Mail?label=Release&color=brightgreen)](https://github.com/amalgative/Mail/releases/latest)
 
 **A fast email, calendar, and contacts app for Linux, macOS, and Windows.**
 
