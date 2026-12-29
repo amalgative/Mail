@@ -3227,7 +3227,18 @@ button.linklike:hover {
   height: 28px;
   min-width: 28px;
 }
-@container reading-pane (max-width: 620px) {
+@container reading-pane (max-width: 880px) {
+  .rp-actions {
+    gap: 4px;
+  }
+  .rp-actions .rp-act-btn {
+    padding: 0 6px;
+  }
+}
+@container reading-pane (max-width: 810px) {
+  .rp-actions {
+    gap: 4px;
+  }
   .rp-actions .rp-act-lbl {
     display: none;
   }
@@ -3237,9 +3248,14 @@ button.linklike:hover {
     min-width: 28px;
   }
 }
-@container reading-pane (max-width: 480px) {
+@container reading-pane (max-width: 460px) {
   .rp-zoom-inline {
     display: none;
+  }
+}
+@container reading-pane (max-width: 380px) {
+  .rp-actions {
+    flex-wrap: wrap;
   }
 }
 .rp-act-btn {
