@@ -11,6 +11,7 @@ import {
   exportMessageEml,
   getMessageSummary,
   loadBody,
+  loadMailboxes,
   loadMessageImip,
   oneClickUnsubscribe,
   openAttachment,
@@ -71,6 +72,7 @@ function initialsFor(name: string): string {
 
 export function PopoutReader({ messageId }: { readonly messageId: number }) {
   const [summary, setSummary] = useState<MessageSummaryDto | null>(null);
+  const [accountMeta, setAccountMeta] = useState<{ accountId: number; accountLabel: string } | null>(null);
   const [body, setBody] = useState<MessageBody | null | undefined>(undefined);
   const [imip, setImip] = useState<ImipInvite | null>(null);
   const [headerOpen, setHeaderOpen] = useState(true);
@@ -114,12 +116,21 @@ export function PopoutReader({ messageId }: { readonly messageId: number }) {
       document.documentElement.dataset["mode"] === "oled");
 
   const reload = useCallback(async () => {
-    const [sum, b, inv] = await Promise.all([
+    const [sum, b, inv, mbs] = await Promise.all([
       getMessageSummary(messageId),
       loadBody(messageId, dark),
       loadMessageImip(messageId),
+      loadMailboxes(),
     ]);
     setSummary(sum);
+    if (sum?.mailboxId != null && Array.isArray(mbs)) {
+      const mb = mbs.find((x) => Number(x.id) === Number(sum.mailboxId));
+      setAccountMeta(
+        mb ? { accountId: Number(mb.accountId), accountLabel: mb.accountName } : null,
+      );
+    } else {
+      setAccountMeta(null);
+    }
     setBody(b);
     setImip(inv);
   }, [messageId, dark]);
@@ -156,6 +167,9 @@ export function PopoutReader({ messageId }: { readonly messageId: number }) {
         unread: (Number(summary.flags) & 1) === 0,
         flagged: (Number(summary.flags) & 4) !== 0,
         flagColours: Number(summary.flagColours),
+        ...(accountMeta
+          ? { accountId: accountMeta.accountId, accountLabel: accountMeta.accountLabel }
+          : {}),
       }
     : null;
 

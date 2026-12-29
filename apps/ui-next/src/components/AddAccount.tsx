@@ -148,6 +148,7 @@ export function AddAccount({ onAdded, idPrefix = "ob" }: Props) {
   const [mTenantId, setMTenantId] = useState("common");
   const [mGraphEnabled, setMGraphEnabled] = useState(true);
   const [oauthSaveNote, setOauthSaveNote] = useState("");
+  const [itLinkCopied, setItLinkCopied] = useState(false);
   const gJsonInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -155,8 +156,8 @@ export function AddAccount({ onAdded, idPrefix = "ob" }: Props) {
     void getOAuthProviderConfig().then((cfg) => {
       if (!live || !cfg) return;
       setOauthCfg(cfg);
-      setGClientId(cfg.googleClientId);
-      setMClientId(cfg.microsoftClientId);
+      setGClientId(cfg.googleConfiguredVia === "saved" ? cfg.googleClientId : "");
+      setMClientId(cfg.microsoftConfiguredVia === "saved" ? cfg.microsoftClientId : "");
       setMTenantId(cfg.microsoftTenantId || "common");
       setMGraphEnabled(cfg.microsoftGraphEnabled);
       if (cfg.googleConfiguredVia !== "none") {
@@ -600,9 +601,47 @@ export function AddAccount({ onAdded, idPrefix = "ob" }: Props) {
                     id={`${idPrefix}-m-cid`}
                     type="text"
                     value={mClientId}
-                    placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+                    placeholder={
+                      oauthCfg?.microsoftConfiguredVia === "build"
+                        ? "Built-in verified app (0386c7d0-…) — leave blank unless overriding"
+                        : "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+                    }
                     onChange={(e) => setMClientId(e.target.value)}
                   />
+                  {oauthCfg?.microsoftConfiguredVia === "build" && (
+                    <div className="oauth-status-row">
+                      <span className="oauth-status-pill is-verified">
+                        Using built-in verified app (Amalgative LLC)
+                      </span>
+                    </div>
+                  )}
+                  {oauthCfg?.microsoftConfiguredVia === "saved" && (
+                    <div className="oauth-status-row">
+                      <span className="oauth-status-pill is-custom">Custom override active</span>
+                      <button
+                        type="button"
+                        className="btn oauth-reset-btn"
+                        onClick={() => {
+                          setOauthSaveNote("");
+                          void saveOAuthProviderConfig({
+                            googleClientId: gClientId.trim(),
+                            googleClientSecret: null,
+                            microsoftClientId: "",
+                            microsoftTenantId: mTenantId.trim() || "common",
+                            microsoftGraphEnabled: mGraphEnabled,
+                          })
+                            .then((saved) => {
+                              setOauthCfg(saved);
+                              setMClientId("");
+                              setOauthSaveNote("Reset to built-in verified Microsoft app.");
+                            })
+                            .catch((e) => setOauthSaveNote(`Failed: ${String(e)}`));
+                        }}
+                      >
+                        Reset to built-in
+                      </button>
+                    </div>
+                  )}
                   {(() => {
                     const m = mClientId.trim();
                     const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -638,6 +677,25 @@ export function AddAccount({ onAdded, idPrefix = "ob" }: Props) {
                     />
                     Include Microsoft Graph scopes (Calendar, Contacts &amp; post-EWS mail fallback)
                   </label>
+                  <div className="oauth-status-row">
+                    <span className="onboarding-note" style={{ margin: 0 }}>
+                      Org showing &ldquo;Need admin approval&rdquo;?
+                    </span>
+                    <button
+                      type="button"
+                      className="btn oauth-reset-btn"
+                      onClick={() => {
+                        const url =
+                          "https://login.microsoftonline.com/common/adminconsent?client_id=0386c7d0-a1f3-438f-b16a-e3ac9e9f964d";
+                        void navigator.clipboard?.writeText(url).then(() => {
+                          setItLinkCopied(true);
+                          window.setTimeout(() => setItLinkCopied(false), 2200);
+                        });
+                      }}
+                    >
+                      {itLinkCopied ? "Copied!" : "Copy IT approval link"}
+                    </button>
+                  </div>
                 </>
               )}
               <div className="ob-oauth-actions">

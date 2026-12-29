@@ -293,6 +293,7 @@ export function Settings({
   const [oauthMTenant, setOauthMTenant] = useState("common");
   const [oauthMGraph, setOauthMGraph] = useState(false);
   const [oauthStatus, setOauthStatus] = useState("");
+  const [itConsentCopied, setItConsentCopied] = useState(false);
   const [vaultStatus, setVaultStatus] = useState<VaultStatusDto | null>(null);
   const [vaultPass, setVaultPass] = useState("");
   const [vaultRekeyOpen, setVaultRekeyOpen] = useState(false);
@@ -312,8 +313,8 @@ export function Settings({
     void getOAuthProviderConfig().then((cfg) => {
       if (!live || !cfg) return;
       setOauthCfg(cfg);
-      setOauthGId(cfg.googleClientId);
-      setOauthMId(cfg.microsoftClientId);
+      setOauthGId(cfg.googleConfiguredVia === "saved" ? cfg.googleClientId : "");
+      setOauthMId(cfg.microsoftConfiguredVia === "saved" ? cfg.microsoftClientId : "");
       setOauthMTenant(cfg.microsoftTenantId || "common");
       setOauthMGraph(cfg.microsoftGraphEnabled);
     });
@@ -2221,14 +2222,18 @@ export function Settings({
                   and Microsoft Entra ID for Exchange Online / Microsoft 365 (post-EWS replacement).
                   Client secrets are stored exclusively in your OS keyring.
                 </p>
-              <div className="prefs-form">
+              <div className="prefs-form oauth-prefs-form">
                 <label className="prefs-label" htmlFor="set-g-cid">Google Client ID:</label>
                 <div className="prefs-control am-inline">
                   <input
                     id="set-g-cid"
                     type="text"
                     value={oauthGId}
-                    placeholder="123456-abc.apps.googleusercontent.com"
+                    placeholder={
+                      oauthCfg?.googleConfiguredVia === "build"
+                        ? "Using built-in Google app — leave blank unless overriding"
+                        : "123456-abc.apps.googleusercontent.com"
+                    }
                     onChange={(e) => setOauthGId(e.target.value)}
                   />
                   {(() => {
@@ -2287,6 +2292,39 @@ export function Settings({
                   >
                     Import client_secret.json…
                   </button>
+                  {oauthCfg?.googleConfiguredVia === "build" && (
+                    <span className="oauth-status-pill is-verified" style={{ gridColumn: "1 / -1" }}>
+                      Using built-in Google OAuth app
+                    </span>
+                  )}
+                  {oauthCfg?.googleConfiguredVia === "saved" && (
+                    <div className="oauth-status-row" style={{ gridColumn: "1 / -1" }}>
+                      <span className="oauth-status-pill is-custom">Custom override active</span>
+                      <button
+                        type="button"
+                        className="btn oauth-reset-btn"
+                        onClick={() => {
+                          setOauthStatus("");
+                          void saveOAuthProviderConfig({
+                            googleClientId: "",
+                            googleClientSecret: "",
+                            microsoftClientId: oauthMId.trim(),
+                            microsoftTenantId: oauthMTenant.trim() || "common",
+                            microsoftGraphEnabled: oauthMGraph,
+                          })
+                            .then((saved) => {
+                              setOauthCfg(saved);
+                              setOauthGId("");
+                              setOauthGSecret("");
+                              setOauthStatus("Cleared custom Google OAuth override.");
+                            })
+                            .catch((e) => setOauthStatus(`Error: ${String(e)}`));
+                        }}
+                      >
+                        Reset to built-in
+                      </button>
+                    </div>
+                  )}
                 </div>
                 <label className="prefs-label" htmlFor="set-g-sec">Google Client Secret:</label>
                 <div className="prefs-control">
@@ -2304,9 +2342,49 @@ export function Settings({
                     id="set-m-cid"
                     type="text"
                     value={oauthMId}
-                    placeholder="Microsoft Entra public client GUID"
+                    placeholder={
+                      oauthCfg?.microsoftConfiguredVia === "build"
+                        ? "Built-in verified app (0386c7d0-…) — leave blank unless overriding"
+                        : "Microsoft Entra public client GUID"
+                    }
                     onChange={(e) => setOauthMId(e.target.value)}
                   />
+                  {oauthCfg?.microsoftConfiguredVia === "build" && (
+                    <div className="oauth-status-row">
+                      <span className="oauth-status-pill is-verified">
+                        Using built-in verified app (Amalgative LLC)
+                      </span>
+                    </div>
+                  )}
+                  {oauthCfg?.microsoftConfiguredVia === "saved" && (
+                    <div className="oauth-status-row">
+                      <span className="oauth-status-pill is-custom">
+                        Custom override active
+                      </span>
+                      <button
+                        type="button"
+                        className="btn oauth-reset-btn"
+                        onClick={() => {
+                          setOauthStatus("");
+                          void saveOAuthProviderConfig({
+                            googleClientId: oauthGId.trim(),
+                            googleClientSecret: null,
+                            microsoftClientId: "",
+                            microsoftTenantId: oauthMTenant.trim() || "common",
+                            microsoftGraphEnabled: oauthMGraph,
+                          })
+                            .then((saved) => {
+                              setOauthCfg(saved);
+                              setOauthMId("");
+                              setOauthStatus("Reset to built-in verified Microsoft app.");
+                            })
+                            .catch((e) => setOauthStatus(`Error: ${String(e)}`));
+                        }}
+                      >
+                        Reset to built-in
+                      </button>
+                    </div>
+                  )}
                   {(() => {
                     const m = oauthMId.trim();
                     const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -2374,6 +2452,45 @@ export function Settings({
                   </button>
                   {oauthStatus && <span className="shint">{oauthStatus}</span>}
                 </div>
+              </div>
+
+              <div className="oauth-it-box">
+                <div className="oauth-it-hdr">
+                  <strong>University / Org IT Admin Consent</strong>
+                  <button
+                    type="button"
+                    className="btn oauth-reset-btn"
+                    onClick={() => {
+                      const snippet = [
+                        "Subject: Microsoft 365 App Approval Request — Amalgative Mail",
+                        "",
+                        "Please grant tenant admin consent for Amalgative Mail (desktop email client):",
+                        "- Verified Publisher: Amalgative LLC (Microsoft Partner MPN ID: 7228383)",
+                        "- Application (client) ID: 0386c7d0-a1f3-438f-b16a-e3ac9e9f964d",
+                        "- Admin Consent URL: https://login.microsoftonline.com/common/adminconsent?client_id=0386c7d0-a1f3-438f-b16a-e3ac9e9f964d",
+                        "- Delegated Scopes: IMAP.AccessAsUser.All, SMTP.Send, Mail.ReadWrite, Mail.Send, Calendars.ReadWrite, Contacts.ReadWrite, Tasks.ReadWrite, offline_access, openid, email",
+                        "- Redirect URI: http://127.0.0.1/ (public desktop client with PKCE; tokens stay local in OS keyring)",
+                      ].join("\n");
+                      void navigator.clipboard?.writeText(snippet).then(() => {
+                        setItConsentCopied(true);
+                        window.setTimeout(() => setItConsentCopied(false), 2200);
+                      });
+                    }}
+                  >
+                    {itConsentCopied ? "Copied!" : "Copy IT Approval Request"}
+                  </button>
+                </div>
+                <p className="prefs-note" style={{ margin: "4px 0 6px" }}>
+                  Some university and corporate tenants block user consent for Mail/IMAP/SMTP scopes even for verified publishers. Send these details to your IT administrator if you see &ldquo;Need admin approval&rdquo;:
+                </p>
+                <dl className="oauth-it-meta">
+                  <dt>Verified Publisher</dt>
+                  <dd>Amalgative LLC (MPN ID 7228383)</dd>
+                  <dt>Application ID</dt>
+                  <dd><code>0386c7d0-a1f3-438f-b16a-e3ac9e9f964d</code></dd>
+                  <dt>Admin Consent URL</dt>
+                  <dd><code>https://login.microsoftonline.com/common/adminconsent?client_id=0386c7d0-a1f3-438f-b16a-e3ac9e9f964d</code></dd>
+                </dl>
               </div>
               </div>
 

@@ -5888,6 +5888,109 @@ button.acct-backoff-btn:hover {
   align-items: center;
   gap: 4px;
 }
+.popout-reader-actions .icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+}
+.cfrom-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.cfrom-wrap .cfrom-select {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.cfrom-acct-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+.oauth-status-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+.oauth-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.71rem;
+  font-weight: 600;
+  line-height: 1.4;
+  border: 1px solid var(--separator);
+}
+.oauth-status-pill.is-verified {
+  background: rgba(40, 205, 65, 0.14);
+  border-color: rgba(40, 205, 65, 0.38);
+  color: #1c8c30;
+}
+[data-mode="dark"] .oauth-status-pill.is-verified,
+[data-mode="oled"] .oauth-status-pill.is-verified {
+  color: #5ee173;
+}
+.oauth-status-pill.is-custom {
+  background: rgba(255, 149, 0, 0.14);
+  border-color: rgba(255, 149, 0, 0.4);
+  color: #a45b00;
+}
+[data-mode="dark"] .oauth-status-pill.is-custom,
+[data-mode="oled"] .oauth-status-pill.is-custom {
+  color: #ffb84d;
+}
+.oauth-reset-btn {
+  height: 24px;
+  padding: 0 9px;
+  font-size: 0.72rem;
+  line-height: 1;
+}
+.oauth-it-box {
+  margin-top: 14px;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--separator);
+  background: var(--bg-content);
+}
+.oauth-it-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.8rem;
+}
+.oauth-it-meta {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0;
+  font-size: 0.74rem;
+}
+.oauth-it-meta dt {
+  color: var(--text-secondary);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.oauth-it-meta dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.oauth-it-meta code {
+  font-size: 0.71rem;
+  color: var(--text-primary);
+}
 .popout-reader-sep {
   width: 1px;
   height: 18px;
@@ -6101,14 +6204,42 @@ button.acct-backoff-btn:hover {
 
 .am-inline {
   display: flex;
+  flex-direction: row;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
 }
 
+.prefs-control.am-inline {
+  flex-direction: row;
+  align-items: center;
+  width: 100%;
+}
+
+.prefs-control.am-inline > input[type="text"],
+.prefs-control.am-inline > input[type="password"] {
+  width: auto;
+}
+
 .am-inline input {
-  flex: 1 1 160px;
-  min-width: 120px;
+  flex: 1 1 200px;
+  min-width: 140px;
+}
+
+.oauth-prefs-form {
+  grid-template-columns: 128px minmax(0, 1fr);
+}
+.oauth-prefs-form .prefs-control {
+  width: 100%;
+  align-items: stretch;
+}
+.oauth-prefs-form .prefs-control > input[type="text"],
+.oauth-prefs-form .prefs-control > input[type="password"] {
+  width: 100%;
+}
+.oauth-prefs-form .prefs-control.am-inline > input[type="text"],
+.oauth-prefs-form .prefs-control.am-inline > input[type="password"] {
+  width: auto;
 }
 
 .am-action-banner {

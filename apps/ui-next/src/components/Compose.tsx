@@ -6,6 +6,7 @@ import { matchShortcut } from "../lib/shortcuts";
 import {
   formatHoldDuration,
   getAccountAliases,
+  getAccountColoursMap,
   getAiEnabledPref,
   getComposeDefaultsPref,
   getComposeUiPrefs,
@@ -528,6 +529,12 @@ export function Compose() {
   );
   const [showReplyTo, setShowReplyTo] = useState(() => composeUiInit.showReplyTo);
   const [replyTo, setReplyTo] = useState("");
+  const [acctColours, setAcctColours] = useState<Record<string, string>>(() => getAccountColoursMap());
+  useEffect(() => {
+    const sync = () => setAcctColours(getAccountColoursMap());
+    window.addEventListener("lm-account-colours-changed", sync);
+    return () => window.removeEventListener("lm-account-colours-changed", sync);
+  }, []);
   const [showPriority, setShowPriority] = useState(() => composeUiInit.showPriority);
   const [priority, setPriority] = useState<"normal" | "high" | "low">("normal");
   const [showMeeting, setShowMeeting] = useState(() => composeUiInit.showMeeting);
@@ -2885,6 +2892,14 @@ export function Compose() {
         <div className="cfield">
           <label htmlFor="c-from">From</label>
           {(() => {
+            const acctCol = account ? acctColours[String(account.id)]?.trim() || undefined : undefined;
+            const dot = acctCol ? (
+              <span
+                className="cfrom-acct-dot"
+                style={{ background: acctCol }}
+                aria-hidden="true"
+              />
+            ) : null;
             const options = accounts.flatMap((a) => {
               const key = String(a.id);
               const base = [
@@ -2925,44 +2940,48 @@ export function Compose() {
                     ? `primary:${String(account.id)}`
                     : "";
               return (
-                <select
-                  id="c-from"
-                  className="cfrom-select"
-                  aria-label="From"
-                  value={curVal}
-                  onChange={(e) => {
-                    const nextKey = e.target.value;
-                    setSelectedIdentityKey(nextKey);
-                    const picked = options.find((o) => o.key === nextKey);
-                    if (picked) {
-                      setSelectedAccountId(picked.accountId);
-                      if (picked.replyTo) {
-                        setReplyTo(picked.replyTo);
-                        setShowReplyTo(true);
+                <div className="cfrom-wrap">
+                  {dot}
+                  <select
+                    id="c-from"
+                    className="cfrom-select"
+                    aria-label="From"
+                    value={curVal}
+                    onChange={(e) => {
+                      const nextKey = e.target.value;
+                      setSelectedIdentityKey(nextKey);
+                      const picked = options.find((o) => o.key === nextKey);
+                      if (picked) {
+                        setSelectedAccountId(picked.accountId);
+                        if (picked.replyTo) {
+                          setReplyTo(picked.replyTo);
+                          setShowReplyTo(true);
+                        }
+                        if (picked.sigText && bodyRef.current && !bodyRef.current.innerText.includes(picked.sigText)) {
+                          bodyRef.current.innerText = `${bodyRef.current.innerText.trimEnd()}\n\n${picked.sigText}`;
+                        } else {
+                          const sigs = getNamedSignatures(picked.accountId);
+                          const match = picked.sigId
+                            ? sigs.find((s) => s.id === picked.sigId)
+                            : sigs.find((s) => s.isDefault);
+                          applySignatureChoice(match ? match.id : "");
+                        }
                       }
-                      if (picked.sigText && bodyRef.current && !bodyRef.current.innerText.includes(picked.sigText)) {
-                        bodyRef.current.innerText = `${bodyRef.current.innerText.trimEnd()}\n\n${picked.sigText}`;
-                      } else {
-                        const sigs = getNamedSignatures(picked.accountId);
-                        const match = picked.sigId
-                          ? sigs.find((s) => s.id === picked.sigId)
-                          : sigs.find((s) => s.isDefault);
-                        applySignatureChoice(match ? match.id : "");
-                      }
-                    }
-                  }}
-                >
-                  {options.map((o) => (
-                    <option key={o.key} value={o.key}>
-                      {o.label}
-                    </option>
-                  ))}
-                </select>
+                    }}
+                  >
+                    {options.map((o) => (
+                      <option key={o.key} value={o.key}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               );
             }
             return (
-              <span className="cfrom" id="c-from">
-                {account ? `${account.displayName} <${account.email}>` : "No account"}
+              <span className="cfrom-wrap cfrom" id="c-from">
+                {dot}
+                <span>{account ? `${account.displayName} <${account.email}>` : "No account"}</span>
               </span>
             );
           })()}
