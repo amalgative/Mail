@@ -4041,7 +4041,17 @@ export function App() {
         if (r.addr) attendeeSet.add(r.addr.trim());
       }
       const cleanSubject = m.subject.replace(/^(?:re|fwd|fw):\s*/i, "").trim() || "(No title)";
-      const detectedMtg = extractMeetingUrl(m.preview, m.body);
+      const detectedMtg = extractMeetingUrl(m.preview, `${m.subject}\n${m.body}`);
+      const ownAddr = (
+        statuses?.find((s) => Number(s.id) === Number(m.accountId))?.email ?? ""
+      )
+        .trim()
+        .toLowerCase();
+      if (ownAddr) {
+        for (const a of [...attendeeSet]) {
+          if (a.toLowerCase() === ownAddr) attendeeSet.delete(a);
+        }
+      }
       const descParts = [
         m.preview ? m.preview.trim() : "",
         detectedMtg ? `Join (${detectedMtg.label}): ${detectedMtg.url}` : "",
@@ -5147,6 +5157,15 @@ export function App() {
               void setMessagesFlags(ids, activeMailboxId, { flagged: true }).then(() => {
                 setOutboxNotice(
                   ids.length === 1 ? "Flagged 1 message." : `Flagged ${ids.length} messages.`,
+                );
+                void reloadStore(false);
+              });
+            } else if (fav === "unread") {
+              void setMessagesFlags(ids, activeMailboxId, { seen: false }).then(() => {
+                setOutboxNotice(
+                  ids.length === 1
+                    ? "Marked 1 message unread."
+                    : `Marked ${ids.length} messages unread.`,
                 );
                 void reloadStore(false);
               });
@@ -6508,8 +6527,8 @@ export function App() {
           onClose={() => setPaletteOpen(false)}
           items={(() => {
             const list: PaletteItem[] = [
-              { id: "act-compose", group: "Action", label: "New Message", hint: "Ctrl+N", run: () => openCompose() },
-              { id: "act-tasks", group: "View", label: "Open Tasks & Reminders", hint: "Ctrl+4", run: () => setMode("tasks") },
+              { id: "act-compose", group: "Action", label: "New Message", hint: fmtKeyCombo("Mod+N", modifier), run: () => openCompose() },
+              { id: "act-tasks", group: "View", label: "Open Tasks & Reminders", hint: fmtKeyCombo("Mod+4", modifier), run: () => setMode("tasks") },
               { id: "act-attachments", group: "View", label: "Open Attachments Browser", run: () => onSelectAttachments() },
               {
                 id: "act-insights",
@@ -6548,7 +6567,7 @@ export function App() {
               })),
               { id: "act-sync", group: "Action", label: "Get New Mail (Sync Now)", run: () => onSyncNow() },
               { id: "act-sidebar", group: "Action", label: sidebar ? "Hide Sidebar" : "Show Sidebar", run: () => setSidebar((v) => !v) },
-              { id: "act-settings", group: "Settings", label: "Settings: General & Appearance", hint: "Ctrl+,", run: () => { setSettingsInitialTab("general"); setSettingsOpen(true); } },
+              { id: "act-settings", group: "Settings", label: "Settings: General & Appearance", hint: fmtKeyCombo("Mod+,", modifier), run: () => { setSettingsInitialTab("general"); setSettingsOpen(true); } },
               { id: "act-settings-accounts", group: "Settings", label: "Settings: Accounts & Sync", run: () => { setSettingsInitialTab("accounts"); setSettingsOpen(true); } },
               { id: "act-settings-rules", group: "Settings", label: "Settings: Mail Rules & Filters", run: () => { setSettingsInitialTab("rules"); setSettingsOpen(true); } },
               { id: "act-settings-compose", group: "Settings", label: "Settings: Composing & Signatures", run: () => { setSettingsInitialTab("composing"); setSettingsOpen(true); } },

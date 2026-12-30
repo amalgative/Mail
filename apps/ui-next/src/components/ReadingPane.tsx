@@ -8,6 +8,7 @@ import { fmtKeyCombo } from "../lib/menus";
 import { FLAG_COLOURS, flagColourHex, flagColourLabel } from "../lib/flags";
 import {
   buildVideoCallUrl,
+  extractMeetingUrl,
   getVideoProviderPref,
   launchExternalCall,
 } from "../lib/videoCall";
@@ -1471,6 +1472,18 @@ export function ReadingPane({
               {snoozeOpen && renderSnoozePopover()}
             </span>
           )}
+          {onCreateEventFromMessage && !imip && (
+            <button
+              type="button"
+              className="rp-act-btn"
+              aria-label="Create Calendar Event"
+              title="Create calendar event from email"
+              data-tip="Create Event"
+              onClick={() => onCreateEventFromMessage(m)}
+            >
+              <Icon name="calendar" size={12} /> <span className="rp-act-lbl">Event</span>
+            </button>
+          )}
           <span className="rp-pop-anchor">
             <button
               type="button"
@@ -2649,6 +2662,39 @@ export function ReadingPane({
         );
       })()}
 
+      {!imip && (() => {
+        const detectedMtg = extractMeetingUrl(m.preview, `${m.subject}\n${m.body}`);
+        if (!detectedMtg) return null;
+        return (
+          <div className="rp-meeting-banner" role="region" aria-label="Detected meeting link">
+            <div className="rp-meeting-banner-info">
+              <Icon name="video" size={13} />
+              <span>
+                <strong>{detectedMtg.label}</strong> meeting link detected
+              </span>
+            </div>
+            <div className="rp-meeting-banner-actions">
+              <button
+                type="button"
+                className="btn primary call-btn-sm"
+                onClick={() => void launchExternalCall(detectedMtg.url)}
+              >
+                Join
+              </button>
+              {onCreateEventFromMessage && (
+                <button
+                  type="button"
+                  className="btn call-btn-sm"
+                  onClick={() => onCreateEventFromMessage(m)}
+                >
+                  Add to Calendar
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
       {imip && (
         <div className="imip-card" role="region" aria-label="Calendar invitation">
           <div className="imip-head">
@@ -3163,8 +3209,24 @@ export function ReadingPane({
             }
           }
         }
+        const threadFromKey = String(m.parent ?? m.id);
+        let rememberedFromKey = "";
+        try {
+          const mapRaw = localStorage.getItem("lm-mail:thread-from");
+          if (mapRaw) {
+            const parsed = JSON.parse(mapRaw) as Record<string, string>;
+            if (typeof parsed[threadFromKey] === "string") {
+              rememberedFromKey = parsed[threadFromKey]!;
+            }
+          }
+        } catch {
+          rememberedFromKey = "";
+        }
         const activeSenderOpt =
           senderOptions.find((o) => o.key === quickFromKey) ??
+          (rememberedFromKey
+            ? senderOptions.find((o) => o.key === rememberedFromKey)
+            : undefined) ??
           senderOptions.find(
             (o) =>
               m.accountId !== undefined &&
@@ -3244,7 +3306,22 @@ export function ReadingPane({
                   aria-label="Send reply from"
                   value={activeSenderOpt?.key ?? senderOptions[0]!.key}
                   onMouseDown={(e) => e.stopPropagation()}
-                  onChange={(e) => setQuickFromKey(e.currentTarget.value)}
+                  onChange={(e) => {
+                    const nextKey = e.currentTarget.value;
+                    setQuickFromKey(nextKey);
+                    try {
+                      const raw = localStorage.getItem("lm-mail:thread-from");
+                      const map = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+                      map[threadFromKey] = nextKey;
+                      const keys = Object.keys(map);
+                      if (keys.length > 200) {
+                        for (const k of keys.slice(0, keys.length - 200)) delete map[k];
+                      }
+                      localStorage.setItem("lm-mail:thread-from", JSON.stringify(map));
+                    } catch {
+                      // ignore storage errors
+                    }
+                  }}
                 >
                   {senderOptions.map((o) => (
                     <option key={o.key} value={o.key}>

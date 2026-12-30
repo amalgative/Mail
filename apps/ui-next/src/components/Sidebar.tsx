@@ -204,7 +204,7 @@ interface Props {
   readonly onDropMessagesOnTag?: (ids: readonly number[], tagId: string) => void;
   readonly onDropMessagesOnFavorite?: (
     ids: readonly number[],
-    fav: "flagged" | "archive" | "trash" | "junk",
+    fav: "flagged" | "unread" | "archive" | "trash" | "junk",
   ) => void;
   readonly scheduledOpen?: boolean;
   readonly onSelectMentions?: () => void;
@@ -779,11 +779,37 @@ export function Sidebar(p: Props) {
         </div>,
         <div
           key="fav-unread"
-          className="row"
+          className={`row${dropTargetId === -1002 ? " drop-target" : ""}`}
           role="button"
           tabIndex={0}
           aria-selected={!p.scheduledOpen && !p.snoozedOpen && p.unifiedView === "unread"}
           onClick={() => p.onSelectUnified!("unread")}
+          onDragOver={(e) => {
+            if (!p.onDropMessagesOnFavorite) return;
+            if (e.dataTransfer.types.includes("application/x-lm-message-ids")) {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = "move";
+              if (dropTargetId !== -1002) setDropTargetId(-1002);
+            }
+          }}
+          onDragLeave={() => {
+            if (dropTargetId === -1002) setDropTargetId(null);
+          }}
+          onDrop={(e) => {
+            setDropTargetId(null);
+            if (!p.onDropMessagesOnFavorite) return;
+            const raw = e.dataTransfer.getData("application/x-lm-message-ids");
+            if (!raw) return;
+            e.preventDefault();
+            try {
+              const ids = JSON.parse(raw) as number[];
+              if (Array.isArray(ids) && ids.length > 0) {
+                p.onDropMessagesOnFavorite(ids, "unread");
+              }
+            } catch {
+              // ignore malformed payload
+            }
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();
@@ -1048,12 +1074,38 @@ export function Sidebar(p: Props) {
           out.push(
             <div
               key={`pin-mb-${b.id}`}
-              className="row"
+              className={`row${dropTargetId === b.id ? " drop-target" : ""}`}
               role="button"
               tabIndex={0}
               title={`${b.accountName}: ${b.name}`}
               aria-selected={isMailboxSelected(b)}
               onClick={() => p.onSelect?.(b.id, b.name)}
+              onDragOver={(e) => {
+                if (!p.onMoveMessages) return;
+                if (e.dataTransfer.types.includes("application/x-lm-message-ids")) {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = "move";
+                  if (dropTargetId !== b.id) setDropTargetId(b.id);
+                }
+              }}
+              onDragLeave={() => {
+                if (dropTargetId === b.id) setDropTargetId(null);
+              }}
+              onDrop={(e) => {
+                setDropTargetId(null);
+                if (!p.onMoveMessages) return;
+                const raw = e.dataTransfer.getData("application/x-lm-message-ids");
+                if (!raw) return;
+                e.preventDefault();
+                try {
+                  const ids = JSON.parse(raw) as number[];
+                  if (Array.isArray(ids) && ids.length > 0) {
+                    p.onMoveMessages(ids, b.id);
+                  }
+                } catch {
+                  // ignore malformed payload
+                }
+              }}
               onContextMenu={(e) => {
                 e.preventDefault();
                 setMbMenu({

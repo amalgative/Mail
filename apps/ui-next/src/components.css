@@ -11445,6 +11445,13 @@ button.acct-backoff-btn:hover {
   gap: 8px;
   width: min(320px, calc(100vw - 32px));
   pointer-events: none;
+  transition: inset-inline-end 140ms ease;
+}
+.shell:has(.call-drawer) .inapp-toast-stack {
+  inset-inline-end: 332px;
+}
+.shell:has(.tasks-drawer) .inapp-toast-stack {
+  inset-inline-end: 304px;
 }
 .inapp-toast {
   pointer-events: auto;
@@ -11599,4 +11606,32 @@ button.acct-backoff-btn:hover {
   white-space: nowrap;
   pointer-events: none;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+
+.rp-meeting-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-inline: 18px;
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, #22c55e 40%, var(--separator));
+  background: color-mix(in srgb, #22c55e 10%, var(--bg-content));
+  font-size: 0.77rem;
+  color: var(--text-primary);
+}
+.rp-meeting-banner-info {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.rp-meeting-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
 }

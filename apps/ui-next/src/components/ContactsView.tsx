@@ -4,9 +4,13 @@ import { HubMoreMenu } from "./HubMoreMenu";
 import {
   buildChatUrl,
   buildVideoCallUrl,
+  getContactCallPref,
   getVideoProviderPref,
   launchExternalCall,
+  setContactCallPref,
+  VIDEO_CALL_PROVIDERS,
   videoProviderLabel,
+  type VideoCallProvider,
 } from "../lib/videoCall";
 import {
   createMicrosoftGraphContact,
@@ -1730,8 +1734,9 @@ export function ContactsView({
                   }
                 >
                   {(close) => {
-                    const defProv = getVideoProviderPref();
                     const primaryEmail = selected.emails[0] ?? "";
+                    const contactPref = getContactCallPref(primaryEmail);
+                    const defProv = contactPref ?? getVideoProviderPref();
                     const callTitle = selected.displayName || primaryEmail;
                     return (
                       <>
@@ -1746,7 +1751,35 @@ export function ContactsView({
                           }}
                         >
                           Start Video Call ({videoProviderLabel(defProv)})
+                          {contactPref ? " ★" : ""}
                         </button>
+                        {primaryEmail && (
+                          <div className="rp-more-row" style={{ padding: "4px 8px" }}>
+                            <span className="rp-more-lbl">Prefer:</span>
+                            <select
+                              className="tasks-select"
+                              aria-label="Preferred call app for contact"
+                              value={contactPref ?? ""}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={(e) => {
+                                const val = e.currentTarget.value as VideoCallProvider | "";
+                                setContactCallPref(primaryEmail, val || null);
+                                setStatusInfo(
+                                  val
+                                    ? `Saved ${videoProviderLabel(val)} for ${callTitle}.`
+                                    : `Reset ${callTitle} to default video provider.`,
+                                );
+                              }}
+                            >
+                              <option value="">Default ({videoProviderLabel(getVideoProviderPref())})</option>
+                              {VIDEO_CALL_PROVIDERS.map((p) => (
+                                <option key={p.id} value={p.id}>
+                                  {p.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
                         <button
                           type="button"
                           className="rp-snooze-item"

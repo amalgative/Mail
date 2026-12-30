@@ -1,6 +1,12 @@
 import { openExternalUrl } from "./store";
 
-export type VideoCallProvider = "jitsi" | "google_meet" | "teams" | "zoom" | "custom";
+export type VideoCallProvider =
+  | "jitsi"
+  | "google_meet"
+  | "teams"
+  | "zoom"
+  | "facetime"
+  | "custom";
 
 export interface VideoCallProviderMeta {
   readonly id: VideoCallProvider;
@@ -13,14 +19,23 @@ export const VIDEO_CALL_PROVIDERS: readonly VideoCallProviderMeta[] = [
   { id: "google_meet", label: "Google Meet", hint: "Opens meet.google.com/new" },
   { id: "teams", label: "Microsoft Teams", hint: "Calls or chats directly via Teams" },
   { id: "zoom", label: "Zoom", hint: "Starts a new Zoom meeting" },
+  { id: "facetime", label: "FaceTime", hint: "Opens Apple FaceTime on macOS / web" },
   { id: "custom", label: "Custom / Amalgative Huddle", hint: "Uses your custom Jitsi or Huddle base URL" },
 ] as const;
 
 const KV_PROVIDER = "lm-mail:video-provider";
 const KV_CUSTOM_BASE = "lm-mail:video-custom-base";
+const KV_CONTACT_CALL_PREFS = "lm-mail:contact-call-prefs";
 
 function isValidProvider(v: string | null): v is VideoCallProvider {
-  return v === "jitsi" || v === "google_meet" || v === "teams" || v === "zoom" || v === "custom";
+  return (
+    v === "jitsi" ||
+    v === "google_meet" ||
+    v === "teams" ||
+    v === "zoom" ||
+    v === "facetime" ||
+    v === "custom"
+  );
 }
 
 export function getVideoProviderPref(): VideoCallProvider {
@@ -109,6 +124,8 @@ export function buildVideoCallUrl(
         : "https://teams.microsoft.com/l/meeting/new";
     case "zoom":
       return "https://zoom.us/start/videomeeting";
+    case "facetime":
+      return "https://facetime.apple.com/";
     case "custom": {
       const raw = (opts?.customBaseUrl ?? getVideoCustomBasePref()).trim().replace(/\/+$/, "");
       const safeBase = /^https?:\/\//i.test(raw) ? raw : "https://meet.jit.si";
@@ -172,8 +189,65 @@ export function extractMeetingUrl(
     if (host === "meet.jit.si") {
       return { url: cleaned, label: "Jitsi" };
     }
+    if (host === "facetime.apple.com") {
+      return { url: cleaned, label: "FaceTime" };
+    }
+    if (host === "app.slack.com" && parsed.pathname.toLowerCase().includes("/huddle")) {
+      return { url: cleaned, label: "Slack Huddle" };
+    }
+    if (
+      host === "discord.gg" ||
+      (host.endsWith("discord.com") && parsed.pathname.toLowerCase().startsWith("/channels/"))
+    ) {
+      return { url: cleaned, label: "Discord" };
+    }
+    if (host === "whereby.com" || host.endsWith(".whereby.com")) {
+      return { url: cleaned, label: "Whereby" };
+    }
+    if (
+      host === "gotomeet.me" ||
+      host === "global.gotomeeting.com" ||
+      (host === "goto.com" && parsed.pathname.toLowerCase().startsWith("/meeting"))
+    ) {
+      return { url: cleaned, label: "GoTo Meeting" };
+    }
+    if (host === "matrix.to" || host === "app.element.io") {
+      return { url: cleaned, label: "Matrix" };
+    }
   }
   return null;
+}
+
+export function getContactCallPref(email?: string | null): VideoCallProvider | null {
+  const key = (email ?? "").trim().toLowerCase();
+  if (!key) return null;
+  try {
+    const raw = localStorage.getItem(KV_CONTACT_CALL_PREFS);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, string>;
+    const val = map[key] ?? null;
+    return isValidProvider(val) ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setContactCallPref(email: string, provider: VideoCallProvider | null): void {
+  const key = email.trim().toLowerCase();
+  if (!key) return;
+  try {
+    const raw = localStorage.getItem(KV_CONTACT_CALL_PREFS);
+    const map = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    if (provider) {
+      map[key] = provider;
+    } else {
+      delete map[key];
+    }
+    localStorage.setItem(KV_CONTACT_CALL_PREFS, JSON.stringify(map));
+    window.dispatchEvent(new CustomEvent("lm-video-prefs-changed"));
+  } catch {
+    // ignore storage errors
+  }
 }
 
 export interface SavedCallRoom {

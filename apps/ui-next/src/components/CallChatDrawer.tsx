@@ -5,11 +5,14 @@ import {
   buildChatUrl,
   buildVideoCallUrl,
   deleteSavedCallRoom,
+  getContactCallPref,
+  getVideoCustomBasePref,
   getVideoProviderPref,
   launchExternalCall,
   listSavedCallRooms,
   saveCallRoom,
   VIDEO_CALL_PROVIDERS,
+  videoProviderLabel,
   type SavedCallRoom,
   type VideoCallProvider,
 } from "../lib/videoCall";
@@ -62,6 +65,8 @@ export function CallChatDrawer({
 }: CallChatDrawerProps) {
   const [topic, setTopic] = useState("");
   const [provider, setProvider] = useState<VideoCallProvider>(() => getVideoProviderPref());
+  const [customBase, setCustomBase] = useState<string>(() => getVideoCustomBasePref());
+  const [, setPrefTick] = useState(0);
   const [rooms, setRooms] = useState<SavedCallRoom[]>(() => listSavedCallRooms());
   const [addOpen, setAddOpen] = useState(false);
   const [roomName, setRoomName] = useState("");
@@ -74,7 +79,11 @@ export function CallChatDrawer({
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
 
   useEffect(() => {
-    const syncProv = () => setProvider(getVideoProviderPref());
+    const syncProv = () => {
+      setProvider(getVideoProviderPref());
+      setCustomBase(getVideoCustomBasePref());
+      setPrefTick((n) => n + 1);
+    };
     const syncRooms = () => setRooms(listSavedCallRooms());
     window.addEventListener("lm-video-prefs-changed", syncProv);
     window.addEventListener("lm-saved-rooms-changed", syncRooms);
@@ -319,7 +328,22 @@ export function CallChatDrawer({
               {roomErr && <div className="tasks-drawer-error">{roomErr}</div>}
             </form>
           )}
-          {rooms.length === 0 ? (
+          {customBase && /^https?:\/\//i.test(customBase) && (
+            <div className="call-room-row is-pinned">
+              <span className="call-room-icon" aria-hidden="true">
+                <Icon name="video" size={13} />
+              </span>
+              <button
+                type="button"
+                className="call-room-open"
+                title={customBase}
+                onClick={() => void launchExternalCall(buildVideoCallUrl("custom"))}
+              >
+                Amalgative Huddle (Custom)
+              </button>
+            </div>
+          )}
+          {rooms.length === 0 && !customBase ? (
             <div className="tasks-drawer-empty">
               Pin frequent Jitsi, Huddle, Teams, Slack, or Matrix links for one-click access.
             </div>
@@ -369,22 +393,27 @@ export function CallChatDrawer({
                 <span>{activeSender.email}</span>
               </div>
               <div className="call-person-actions">
-                <button
-                  type="button"
-                  className="call-icon-btn"
-                  title="Start video call"
-                  aria-label={`Call ${activeSender.email}`}
-                  onClick={() =>
-                    void launchExternalCall(
-                      buildVideoCallUrl(provider, {
-                        title: activeSender.name || activeSender.email,
-                        email: activeSender.email,
-                      }),
-                    )
-                  }
-                >
-                  <Icon name="video" size={12} />
-                </button>
+                {(() => {
+                  const p = getContactCallPref(activeSender.email) ?? provider;
+                  return (
+                    <button
+                      type="button"
+                      className="call-icon-btn"
+                      title={`Start video call (${videoProviderLabel(p)})`}
+                      aria-label={`Call ${activeSender.email}`}
+                      onClick={() =>
+                        void launchExternalCall(
+                          buildVideoCallUrl(p, {
+                            title: activeSender.name || activeSender.email,
+                            email: activeSender.email,
+                          }),
+                        )
+                      }
+                    >
+                      <Icon name="video" size={12} />
+                    </button>
+                  );
+                })()}
                 <button
                   type="button"
                   className="call-icon-btn"
@@ -439,22 +468,27 @@ export function CallChatDrawer({
                     <span>{email}</span>
                   </div>
                   <div className="call-person-actions">
-                    <button
-                      type="button"
-                      className="call-icon-btn"
-                      title="Start video call"
-                      aria-label={`Call ${c.displayName || email}`}
-                      onClick={() =>
-                        void launchExternalCall(
-                          buildVideoCallUrl(provider, {
-                            title: c.displayName || email,
-                            email,
-                          }),
-                        )
-                      }
-                    >
-                      <Icon name="video" size={12} />
-                    </button>
+                    {(() => {
+                      const p = getContactCallPref(email) ?? provider;
+                      return (
+                        <button
+                          type="button"
+                          className="call-icon-btn"
+                          title={`Start video call (${videoProviderLabel(p)})`}
+                          aria-label={`Call ${c.displayName || email}`}
+                          onClick={() =>
+                            void launchExternalCall(
+                              buildVideoCallUrl(p, {
+                                title: c.displayName || email,
+                                email,
+                              }),
+                            )
+                          }
+                        >
+                          <Icon name="video" size={12} />
+                        </button>
+                      );
+                    })()}
                     <button
                       type="button"
                       className="call-icon-btn"

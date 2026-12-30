@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- Required for Mac App Store distribution (App Sandbox) -->
+  <key>com.apple.security.app-sandbox</key>
+  <true/>
+  <!-- Outbound IMAP/SMTP/CalDAV/CardDAV/OAuth/AI API connections -->
+  <key>com.apple.security.network.client</key>
+  <true/>
+  <!-- Loopback HTTP listener (127.0.0.1) for OAuth 2.0 PKCE redirects -->
+  <key>com.apple.security.network.server</key>
+  <true/>
+  <!-- User-selected attachment open/save and .eml/.ics/.mbox import/export -->
+  <key>com.apple.security.files.user-selected.read-write</key>
+  <true/>
+  <!-- Saving attachments to ~/Downloads -->
+  <key>com.apple.security.files.downloads.read-write</key>
+  <true/>
+</dict>
+</plist>
