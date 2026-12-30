@@ -433,28 +433,35 @@ fn upsert_parsed_ical_events(
     upsert_parsed_ical_events_with_meta(conn, cal_id, ical_text, now_utc, None, None)
 }
 
-/// Sync a remote CalDAV server or `.ics`/`webcal://` subscription into SQLite.
+/// Sync a remote CalDAV server or `.ics`/`webcal://` subscription into SQLite
+/// without holding the single SQLite writer thread during HTTP requests.
 /// Respects egress policy (refuses in `local-only` mode).
 pub fn sync_caldav_or_ics(
-    conn: &Connection,
+    writer: &lm_store::Writer,
     raw_url: &str,
     username: &str,
     password: &str,
     now_utc: i64,
 ) -> Result<String, String> {
-    sync_caldav_or_ics_with_source(conn, raw_url, username, password, now_utc, None)
+    sync_caldav_or_ics_with_source(writer, raw_url, username, password, now_utc, None)
 }
 
 pub fn sync_caldav_or_ics_with_source(
-    conn: &Connection,
+    writer: &lm_store::Writer,
     raw_url: &str,
     username: &str,
     password: &str,
     now_utc: i64,
     source_id: Option<i64>,
 ) -> Result<String, String> {
-    let settings = crate::ai::get_ai_settings(conn).map_err(|e| e.to_string())?;
-    if settings.egress_mode == "local-only" {
+    let egress_mode = writer
+        .write_blocking(|conn| {
+            Ok(crate::ai::get_ai_settings(conn)
+                .map(|s| s.egress_mode)
+                .map_err(|e| e.to_string()))
+        })
+        .map_err(|e| e.to_string())??;
+    if egress_mode == "local-only" {
         return Err(
             "CalDAV and calendar subscription sync are disabled in local-only mode.".into(),
         );
@@ -478,45 +485,54 @@ pub fn sync_caldav_or_ics_with_source(
 
     if is_ics {
         let (_ct, bytes) = http
-            .get_bytes_checked(&normalized, "AmalgativeMail/0.2.17", 8 * 1024 * 1024, 3)
+            .get_bytes_checked(
+                &normalized,
+                concat!("AmalgativeMail/", env!("CARGO_PKG_VERSION")),
+                8 * 1024 * 1024,
+                3,
+            )
             .map_err(|e| e.to_string())?;
         let text = String::from_utf8_lossy(&bytes).into_owned();
-        let existing_id: Option<i64> = conn
-            .query_row(
-                "SELECT id FROM calendars WHERE url = ?1 LIMIT 1",
-                [&normalized],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|e| e.to_string())?;
-        let cal_id = match existing_id {
-            Some(id) => {
-                if let Some(sid) = source_id {
-                    let _ = conn.execute(
-                        "UPDATE calendars SET source_id = ?2 WHERE id = ?1",
-                        params![id, sid],
-                    );
-                }
-                id
-            }
-            None => {
-                let uuid = format!("sub-{now_utc}-{}", b64_encode(normalized.as_bytes()));
-                let name = normalized
-                    .rsplit('/')
-                    .next()
-                    .and_then(|s| s.split('?').next())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("Subscribed Calendar");
-                conn.execute(
-                    "INSERT INTO calendars (account_id, uuid, name, colour, url, kind, read_only, visible, source_id)
-                     VALUES (NULL, ?1, ?2, '#AF52DE', ?3, 'subscription', 1, 1, ?4)",
-                    params![uuid, name, normalized, source_id],
-                )
-                .map_err(|e| e.to_string())?;
-                conn.last_insert_rowid()
-            }
-        };
-        let n = upsert_parsed_ical_events(conn, cal_id, &text, now_utc)?;
+        let n = writer
+            .write_blocking(move |conn| {
+                let existing_id: Option<i64> = conn
+                    .query_row(
+                        "SELECT id FROM calendars WHERE url = ?1 LIMIT 1",
+                        [&normalized],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let cal_id = match existing_id {
+                    Some(id) => {
+                        if let Some(sid) = source_id {
+                            let _ = conn.execute(
+                                "UPDATE calendars SET source_id = ?2 WHERE id = ?1",
+                                params![id, sid],
+                            );
+                        }
+                        id
+                    }
+                    None => {
+                        let uuid = format!("sub-{now_utc}-{}", b64_encode(normalized.as_bytes()));
+                        let name = normalized
+                            .rsplit('/')
+                            .next()
+                            .and_then(|s| s.split('?').next())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("Subscribed Calendar");
+                        if let Err(e) = conn.execute(
+                            "INSERT INTO calendars (account_id, uuid, name, colour, url, kind, read_only, visible, source_id)
+                             VALUES (NULL, ?1, ?2, '#AF52DE', ?3, 'subscription', 1, 1, ?4)",
+                            params![uuid, name, normalized, source_id],
+                        ) {
+                            return Ok(Err(e.to_string()));
+                        }
+                        conn.last_insert_rowid()
+                    }
+                };
+                Ok(upsert_parsed_ical_events(conn, cal_id, &text, now_utc))
+            })
+            .map_err(|e| e.to_string())??;
         return Ok(format!("Synced subscription: {n} event(s)."));
     }
 
@@ -542,42 +558,65 @@ pub fn sync_caldav_or_ics_with_source(
         } else {
             "caldav"
         };
-        let existing_id: Option<i64> = conn
-            .query_row(
-                "SELECT id FROM calendars WHERE url = ?1 LIMIT 1",
-                [&col.url],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|e| e.to_string())?;
-        let colour = col.colour.as_deref().unwrap_or("#3478F6");
-        let cal_id = match existing_id {
-            Some(id) => {
-                let _ = conn.execute(
-                    "UPDATE calendars SET name = ?2, colour = ?3, source_id = COALESCE(?4, source_id) WHERE id = ?1",
-                    params![id, col.display_name, colour, source_id],
-                );
-                id
-            }
-            None => {
-                let uuid = format!("caldav-{}", b64_encode(col.url.as_bytes()));
-                conn.execute(
-                    "INSERT INTO calendars (account_id, uuid, name, colour, url, kind, read_only, visible, source_id)
-                     VALUES (NULL, ?1, ?2, ?3, ?4, ?5, ?6, 1, ?7)",
-                    params![
-                        uuid,
-                        col.display_name,
-                        colour,
-                        col.url,
-                        cal_kind,
-                        if col.read_only || is_subscribed { 1i64 } else { 0i64 },
-                        source_id
-                    ],
-                )
-                .map_err(|e| e.to_string())?;
-                conn.last_insert_rowid()
-            }
+        let col_url = col.url.clone();
+        let display_name = col.display_name.clone();
+        let colour = col.colour.clone().unwrap_or_else(|| "#3478F6".to_string());
+        let read_only_flag = if col.read_only || is_subscribed {
+            1i64
+        } else {
+            0i64
         };
+        let (cal_id, local_etags): (i64, Vec<(String, String)>) = writer
+            .write_blocking(move |conn| {
+                let existing_id: Option<i64> = conn
+                    .query_row(
+                        "SELECT id FROM calendars WHERE url = ?1 LIMIT 1",
+                        [&col_url],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let cal_id = match existing_id {
+                    Some(id) => {
+                        let _ = conn.execute(
+                            "UPDATE calendars SET name = ?2, colour = ?3, source_id = COALESCE(?4, source_id) WHERE id = ?1",
+                            params![id, display_name, colour, source_id],
+                        );
+                        id
+                    }
+                    None => {
+                        let uuid = format!("caldav-{}", b64_encode(col_url.as_bytes()));
+                        if let Err(e) = conn.execute(
+                            "INSERT INTO calendars (account_id, uuid, name, colour, url, kind, read_only, visible, source_id)
+                             VALUES (NULL, ?1, ?2, ?3, ?4, ?5, ?6, 1, ?7)",
+                            params![
+                                uuid,
+                                display_name,
+                                colour,
+                                col_url,
+                                cal_kind,
+                                read_only_flag,
+                                source_id
+                            ],
+                        ) {
+                            return Ok(Err(e.to_string()));
+                        }
+                        conn.last_insert_rowid()
+                    }
+                };
+                let mut etags = Vec::new();
+                if let Ok(mut stmt) = conn.prepare(
+                    "SELECT href, etag FROM events
+                      WHERE calendar_id = ?1 AND href IS NOT NULL AND etag IS NOT NULL",
+                ) {
+                    if let Ok(rows) = stmt.query_map([cal_id], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    }) {
+                        etags.extend(rows.filter_map(Result::ok));
+                    }
+                }
+                Ok(Ok((cal_id, etags)))
+            })
+            .map_err(|e| e.to_string())??;
         if let Some(sub_raw) = col.subscribed_source_url.as_deref() {
             let sub_url = if let Some(rest) = sub_raw.trim().strip_prefix("webcal://") {
                 format!("https://{rest}")
@@ -598,7 +637,10 @@ pub fn sync_caldav_or_ics_with_source(
                             3,
                         ) {
                             let text = String::from_utf8_lossy(&bytes).into_owned();
-                            if let Ok(n) = upsert_parsed_ical_events(conn, cal_id, &text, now_utc) {
+                            if let Ok(n) = writer.write_blocking(move |conn| {
+                                Ok(upsert_parsed_ical_events(conn, cal_id, &text, now_utc)
+                                    .unwrap_or(0))
+                            }) {
                                 ev_count += n;
                             }
                         }
@@ -608,15 +650,28 @@ pub fn sync_caldav_or_ics_with_source(
             cal_count += 1;
             continue;
         }
-        let Ok(delta) = client.etag_diff(&col.url, &[]) else {
+        let Ok(delta) = client.etag_diff(&col.url, &local_etags) else {
             cal_count += 1;
             continue;
         };
         let hrefs: Vec<String> = delta.changed.into_iter().map(|(h, _)| h).collect();
-        if !hrefs.is_empty() {
-            if let Ok(resources) = client.fetch_multiget(&col.url, &hrefs) {
+        let deleted = delta.deleted;
+        let resources = if hrefs.is_empty() {
+            Vec::new()
+        } else {
+            client.fetch_multiget(&col.url, &hrefs).unwrap_or_default()
+        };
+        if !resources.is_empty() || !deleted.is_empty() {
+            if let Ok(n) = writer.write_blocking(move |conn| {
+                for href in &deleted {
+                    let _ = conn.execute(
+                        "DELETE FROM events WHERE calendar_id = ?1 AND href = ?2",
+                        params![cal_id, href],
+                    );
+                }
+                let mut written = 0usize;
                 for res in resources {
-                    if let Ok(n) = upsert_parsed_ical_events_with_meta(
+                    if let Ok(k) = upsert_parsed_ical_events_with_meta(
                         conn,
                         cal_id,
                         &res.ical_data,
@@ -624,15 +679,18 @@ pub fn sync_caldav_or_ics_with_source(
                         Some(res.href.as_str()),
                         res.etag.as_deref(),
                     ) {
-                        ev_count += n;
+                        written += k;
                     }
                 }
+                Ok(written)
+            }) {
+                ev_count += n;
             }
         }
         cal_count += 1;
     }
     let todo_count =
-        crate::tasks::sync_caldav_tasks(&client, &normalized, conn, now_utc).unwrap_or(0);
+        crate::tasks::sync_caldav_tasks(&client, &normalized, writer, now_utc).unwrap_or(0);
     if todo_count > 0 {
         Ok(format!(
             "Synced {cal_count} calendar(s), {ev_count} event(s), {todo_count} task(s)."

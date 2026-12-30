@@ -129,15 +129,16 @@ fn extract_host_only(url: &str) -> Option<String> {
     }
 }
 
-/// Sync contacts from a remote CardDAV server into SQLite.
+/// Sync contacts from a remote CardDAV server into SQLite without holding
+/// the single SQLite writer thread during HTTP requests.
 /// Respects egress policy (refuses in `local-only` mode).
 pub fn sync_carddav(
-    conn: &Connection,
+    writer: &lm_store::Writer,
     raw_url: &str,
     username: &str,
     password: &str,
 ) -> Result<String, String> {
-    sync_carddav_with_source(conn, raw_url, username, password, None)
+    sync_carddav_with_source(writer, raw_url, username, password, None)
 }
 
 fn resolve_address_book_label(
@@ -345,14 +346,20 @@ fn upsert_carddav_resources(
 }
 
 pub fn sync_carddav_with_source(
-    conn: &Connection,
+    writer: &lm_store::Writer,
     raw_url: &str,
     username: &str,
     password: &str,
     source_id: Option<i64>,
 ) -> Result<String, String> {
-    let settings = crate::ai::get_ai_settings(conn).map_err(|e| e.to_string())?;
-    if settings.egress_mode == "local-only" {
+    let egress_mode = writer
+        .write_blocking(|conn| {
+            Ok(crate::ai::get_ai_settings(conn)
+                .map(|s| s.egress_mode)
+                .map_err(|e| e.to_string()))
+        })
+        .map_err(|e| e.to_string())??;
+    if egress_mode == "local-only" {
         return Err("CardDAV sync is disabled in local-only mode.".into());
     }
     let trimmed = raw_url.trim();
@@ -378,51 +385,119 @@ pub fn sync_carddav_with_source(
     let mut book_count = 0usize;
     let mut contact_count = 0usize;
     for book in books {
-        let existing_id: Option<i64> = conn
-            .query_row(
-                "SELECT id FROM address_books WHERE url = ?1 LIMIT 1",
-                [&book.url],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|e| e.to_string())?;
-        let ab_id = match existing_id {
-            Some(id) => {
-                if let Some(sid) = source_id {
-                    let _ = conn.execute(
-                        "UPDATE address_books SET source_id = ?2 WHERE id = ?1",
-                        params![id, sid],
-                    );
+        let book_url = book.url.clone();
+        let display_name = book.display_name.clone();
+        let init_sync_token = book.sync_token.clone();
+        let read_only_flag = if book.read_only { 1i64 } else { 0i64 };
+        let (ab_id, saved_sync_token, existing_etags): (
+            i64,
+            Option<String>,
+            std::collections::HashMap<String, String>,
+        ) = writer
+            .write_blocking(move |conn| {
+                let existing: Option<(i64, Option<String>)> = conn
+                    .query_row(
+                        "SELECT id, sync_token FROM address_books WHERE url = ?1 LIMIT 1",
+                        [&book_url],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                let (ab_id, saved_tok) = match existing {
+                    Some((id, tok)) => {
+                        if let Some(sid) = source_id {
+                            let _ = conn.execute(
+                                "UPDATE address_books SET source_id = ?2 WHERE id = ?1",
+                                params![id, sid],
+                            );
+                        }
+                        (id, tok.filter(|s| !s.trim().is_empty()))
+                    }
+                    None => {
+                        if let Err(e) = conn.execute(
+                            "INSERT INTO address_books (account_id, name, url, sync_token, read_only, source_id)
+                             VALUES (NULL, ?1, ?2, ?3, ?4, ?5)",
+                            params![
+                                display_name,
+                                book_url,
+                                init_sync_token,
+                                read_only_flag,
+                                source_id
+                            ],
+                        ) {
+                            return Ok(Err(e.to_string()));
+                        }
+                        (conn.last_insert_rowid(), None)
+                    }
+                };
+                let mut etags = std::collections::HashMap::new();
+                if let Ok(mut stmt) = conn.prepare(
+                    "SELECT href, etag FROM contacts
+                      WHERE address_book_id = ?1 AND href IS NOT NULL AND etag IS NOT NULL",
+                ) {
+                    if let Ok(rows) = stmt.query_map([ab_id], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    }) {
+                        etags.extend(rows.filter_map(Result::ok));
+                    }
                 }
-                id
-            }
-            None => {
-                conn.execute(
-                    "INSERT INTO address_books (account_id, name, url, sync_token, read_only, source_id)
-                     VALUES (NULL, ?1, ?2, ?3, ?4, ?5)",
-                    params![
-                        book.display_name,
-                        book.url,
-                        book.sync_token,
-                        if book.read_only { 1i64 } else { 0i64 },
-                        source_id
-                    ],
-                )
-                .map_err(|e| e.to_string())?;
-                conn.last_insert_rowid()
-            }
+                Ok(Ok((ab_id, saved_tok, etags)))
+            })
+            .map_err(|e| e.to_string())??;
+        let delta = match client.sync_collection(&book.url, saved_sync_token.as_deref()) {
+            Ok(d) => d,
+            Err(_) if saved_sync_token.is_some() => client
+                .sync_collection(&book.url, None)
+                .map_err(|e| e.to_string())?,
+            Err(e) => return Err(e.to_string()),
         };
-        let delta = client
-            .sync_collection(&book.url, None)
-            .map_err(|e| e.to_string())?;
-        let hrefs: Vec<String> = delta.changed.into_iter().map(|(h, _)| h).collect();
-        if !hrefs.is_empty() {
-            let resources = client
+        let hrefs: Vec<String> = delta
+            .changed
+            .into_iter()
+            .filter_map(|(h, etag)| {
+                if existing_etags.get(&h).is_some_and(|local| local == &etag) {
+                    None
+                } else {
+                    Some(h)
+                }
+            })
+            .collect();
+        let deleted = delta.deleted;
+        let next_sync_token = delta.next_sync_token;
+        let resources = if hrefs.is_empty() {
+            Vec::new()
+        } else {
+            client
                 .fetch_multiget(&book.url, &hrefs)
+                .map_err(|e| e.to_string())?
+        };
+        if !resources.is_empty() || !deleted.is_empty() || next_sync_token.is_some() {
+            let store_dir = crate::store_path()
+                .parent()
+                .map(std::path::Path::to_path_buf);
+            let n = writer
+                .write_blocking(move |conn| {
+                    for href in &deleted {
+                        let _ = conn.execute(
+                            "DELETE FROM contacts WHERE address_book_id = ?1 AND href = ?2",
+                            params![ab_id, href],
+                        );
+                    }
+                    let count = if resources.is_empty() {
+                        0usize
+                    } else {
+                        upsert_carddav_resources(conn, ab_id, &resources, store_dir.as_deref())
+                            .unwrap_or(0)
+                    };
+                    if let Some(tok) = next_sync_token.as_deref() {
+                        let _ = conn.execute(
+                            "UPDATE address_books SET sync_token = ?2 WHERE id = ?1",
+                            params![ab_id, tok],
+                        );
+                    }
+                    Ok(count)
+                })
                 .map_err(|e| e.to_string())?;
-            let store_file = crate::store_path();
-            contact_count +=
-                upsert_carddav_resources(conn, ab_id, &resources, store_file.parent())?;
+            contact_count += n;
         }
         book_count += 1;
     }

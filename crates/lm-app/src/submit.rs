@@ -1101,15 +1101,26 @@ impl Handle {
         let _ = self.tx.send(Msg::Wake);
     }
 
-    /// ⚠⚠ SENDS THROUGH THE CHANNEL, THEN JOINS — the shape `sync_engine`'s
-    /// header argues for. A stop flag alone would leave exit blocked until the
-    /// tick expired, and the matrix watchdog gives the app 45 seconds: a clean
-    /// shutdown that waits 30 would be scored as one that never stopped.
-    pub fn shutdown(mut self) {
+    /// ⚠⚠ SENDS THROUGH THE CHANNEL, THEN WAITS UP TO `timeout`.
+    /// A stop flag alone would leave exit blocked until the tick expired, and
+    /// an unbounded `join()` inside `RunEvent::Exit` freezes the main thread if
+    /// an SMTP or store call is stuck in flight.
+    pub fn shutdown_bounded(mut self, timeout: std::time::Duration) {
         let _ = self.tx.send(Msg::Shutdown);
         if let Some(j) = self.join.take() {
+            let deadline = std::time::Instant::now() + timeout;
+            while !j.is_finished() {
+                if std::time::Instant::now() >= deadline {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
             let _ = j.join();
         }
+    }
+
+    pub fn shutdown(self) {
+        self.shutdown_bounded(std::time::Duration::from_secs(5));
     }
 }
 
@@ -1407,10 +1418,10 @@ pub fn wake() {
     }
 }
 
-/// Stop it, if it is running.
-pub fn stop() {
+/// Stop it, waiting at most `timeout` for the background thread to exit.
+pub fn stop_bounded(timeout: std::time::Duration) {
     if let Some(h) = DISPATCHER.lock().ok().and_then(|mut g| g.take()) {
-        h.shutdown();
+        h.shutdown_bounded(timeout);
     }
 }
 

@@ -451,18 +451,34 @@ pub struct Handle {
     join: Option<std::thread::JoinHandle<lm_sync::engine::Stats>>,
 }
 
+fn join_with_timeout<T>(handle: std::thread::JoinHandle<T>, timeout: Duration) -> Option<T> {
+    let deadline = std::time::Instant::now() + timeout;
+    while !handle.is_finished() {
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    handle.join().ok()
+}
+
 impl Handle {
-    /// Stop the loop and wait for the pass in flight to finish.
+    /// Stop the loop and wait for the pass in flight to finish, up to `timeout`.
     ///
     /// ⚠⚠ The order is load-bearing: set the flag **first** so no new pass
     /// starts, then send `Shutdown` to wake the loop out of `recv_timeout`
-    /// immediately, and only then join. Joining without the send waits out the
-    /// idle ceiling — 60 seconds against the matrix's 45-second watchdog.
-    fn shutdown(mut self) -> Option<lm_sync::engine::Stats> {
+    /// immediately, and only then wait up to `timeout`. An unbounded `join()`
+    /// inside `RunEvent::Exit` freezes the main GTK/Wayland thread whenever a
+    /// background IMAP or store call is in flight.
+    fn shutdown_bounded(mut self, timeout: Duration) -> Option<lm_sync::engine::Stats> {
         self.stop.store(true, Ordering::SeqCst);
         let _ = self.tx.send(Command::Shutdown);
         self.token.cancel();
-        self.join.take().and_then(|j| j.join().ok())
+        self.join.take().and_then(|j| join_with_timeout(j, timeout))
+    }
+
+    fn shutdown(self) -> Option<lm_sync::engine::Stats> {
+        self.shutdown_bounded(Duration::from_secs(10))
     }
 }
 
@@ -550,11 +566,16 @@ pub fn trigger_sync_targets(targets: &[(i64, i64)]) -> usize {
 
 /// Stop the engine if one is running, and report what it did.
 pub fn stop() -> Option<lm_sync::engine::Stats> {
+    stop_bounded(Duration::from_secs(10))
+}
+
+/// Stop the engine, waiting at most `timeout` for the background thread to exit.
+pub fn stop_bounded(timeout: Duration) -> Option<lm_sync::engine::Stats> {
     ENGINE
         .lock()
         .ok()
         .and_then(|mut g| g.take())
-        .and_then(Handle::shutdown)
+        .and_then(|h| h.shutdown_bounded(timeout))
 }
 
 // ---------------------------------------------------------------------------
@@ -1927,5 +1948,27 @@ mod tests {
     #[test]
     fn the_event_is_named_the_way_02_5_names_it() {
         assert_eq!(PROGRESS_EVENT, "sync:progress");
+    }
+
+    #[test]
+    fn join_with_timeout_returns_promptly_for_fast_and_stalled_threads() {
+        let fast = std::thread::spawn(|| 42usize);
+        assert_eq!(
+            join_with_timeout(fast, std::time::Duration::from_secs(1)),
+            Some(42)
+        );
+
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let stalled = std::thread::spawn(move || {
+            let _ = rx.recv();
+            7usize
+        });
+        let start = std::time::Instant::now();
+        assert_eq!(
+            join_with_timeout(stalled, std::time::Duration::from_millis(80)),
+            None
+        );
+        assert!(start.elapsed() < std::time::Duration::from_millis(500));
+        let _ = tx.send(());
     }
 }

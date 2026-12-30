@@ -945,13 +945,27 @@ pub fn cleanup_pending_update_on_startup(
     removed
 }
 
+/// Strip stale AppImage mount directories (`/tmp/.mount_*`) from `XDG_DATA_DIRS`
+/// so repeated in-app updates do not accumulate dead mount entries.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn strip_appimage_mount_dirs(xdg_data_dirs: &str) -> String {
+    xdg_data_dirs
+        .split(':')
+        .filter(|entry| {
+            let trimmed = entry.trim();
+            !trimmed.is_empty() && !trimmed.starts_with("/tmp/.mount_")
+        })
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
 /// Spawn a detached helper that waits for `current_pid` to exit cleanly, then execs `new_exe`
 /// with AppImage runtime environment variables scrubbed (or opens the downloaded installer on macOS/Windows).
 #[cfg(target_os = "linux")]
 pub fn spawn_relaunch_helper(current_pid: u32, new_exe: &Path) -> Result<(), String> {
     use std::process::{Command, Stdio};
 
-    let script = r#"pid="$1"; exe="$2"; i=0; while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i+1)); done; exec "$exe""#;
+    let script = r#"pid="$1"; exe="$2"; i=0; while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 150 ]; do sleep 0.1; i=$((i+1)); done; if kill -0 "$pid" 2>/dev/null; then kill -TERM "$pid" 2>/dev/null || true; j=0; while kill -0 "$pid" 2>/dev/null && [ "$j" -lt 20 ]; do sleep 0.1; j=$((j+1)); done; fi; exec "$exe""#;
     let use_setsid = Command::new("setsid")
         .arg("--version")
         .stdout(Stdio::null())
@@ -985,13 +999,26 @@ pub fn spawn_relaunch_helper(current_pid: u32, new_exe: &Path) -> Result<(), Str
         "LD_LIBRARY_PATH",
         "WEBKIT_EXEC_PATH",
         "GIO_MODULE_DIR",
+        "GDK_PIXBUF_MODULEDIR",
         "GDK_PIXBUF_MODULE_FILE",
         "GTK_EXE_PREFIX",
         "GTK_PATH",
         "QT_PLUGIN_PATH",
         "LM_MAIL_RELOCATED",
+        "LM_START_NS",
+        "LM_MAIL_APPIMAGE",
+        "LM_MAIL_RESOURCE_DIR",
     ] {
         cmd.env_remove(var);
+    }
+
+    if let Ok(xdg) = std::env::var("XDG_DATA_DIRS") {
+        let cleaned = strip_appimage_mount_dirs(&xdg);
+        if cleaned.is_empty() {
+            cmd.env_remove("XDG_DATA_DIRS");
+        } else {
+            cmd.env("XDG_DATA_DIRS", cleaned);
+        }
     }
 
     cmd.spawn()
@@ -1209,5 +1236,15 @@ mod tests {
         );
         let table_only = "### Downloads\n| A | B |\n| --- | --- |\n| 1 | 2 |\n";
         assert_eq!(clean_release_notes(table_only), None);
+    }
+
+    #[test]
+    fn strip_appimage_mount_dirs_removes_stale_mounts() {
+        let input = "/tmp/.mount_amalgaIKMlhN/usr/share:/tmp/.mount_amalgaJjhoPi/usr/share:/usr/local/share:/usr/share:";
+        assert_eq!(
+            strip_appimage_mount_dirs(input),
+            "/usr/local/share:/usr/share"
+        );
+        assert_eq!(strip_appimage_mount_dirs("/tmp/.mount_abc/usr/share"), "");
     }
 }

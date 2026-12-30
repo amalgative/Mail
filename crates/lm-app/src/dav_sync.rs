@@ -410,31 +410,47 @@ pub fn due_dav_source_ids(conn: &Connection, now_utc: i64) -> Vec<i64> {
         .unwrap_or_default()
 }
 
-pub fn sync_dav_source_by_id(conn: &Connection, id: i64, now_utc: i64) -> Result<String, String> {
-    let settings = crate::ai::get_ai_settings(conn).map_err(|e| e.to_string())?;
-    if settings.egress_mode == "local-only" {
-        let msg = "DAV sync is disabled in local-only egress mode.".to_string();
-        let _ = conn.execute(
-            "UPDATE dav_sources SET last_error = ?2 WHERE id = ?1",
-            params![id, msg],
-        );
-        return Err(msg);
-    }
-    let row: Option<(String, String, String, Option<String>)> = conn
-        .query_row(
-            "SELECT kind, url, username, secret_handle FROM dav_sources WHERE id = ?1",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
-        .optional()
-        .map_err(|e| e.to_string())?;
-    let Some((kind, url, username, handle)) = row else {
-        return Err("DAV source not found".into());
-    };
+pub fn sync_dav_source_by_id(
+    writer: &lm_store::Writer,
+    id: i64,
+    now_utc: i64,
+) -> Result<String, String> {
+    let meta = writer
+        .write_blocking(move |conn| {
+            let settings = match crate::ai::get_ai_settings(conn) {
+                Ok(s) => s,
+                Err(e) => return Ok(Err(e.to_string())),
+            };
+            if settings.egress_mode == "local-only" {
+                let msg = "DAV sync is disabled in local-only egress mode.".to_string();
+                let _ = conn.execute(
+                    "UPDATE dav_sources SET last_error = ?2 WHERE id = ?1",
+                    params![id, msg],
+                );
+                return Ok(Err(msg));
+            }
+            let row: Option<(String, String, String, Option<String>)> = match conn
+                .query_row(
+                    "SELECT kind, url, username, secret_handle FROM dav_sources WHERE id = ?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()
+            {
+                Ok(r) => r,
+                Err(e) => return Ok(Err(e.to_string())),
+            };
+            match row {
+                Some(r) => Ok(Ok(r)),
+                None => Ok(Err("DAV source not found".into())),
+            }
+        })
+        .map_err(|e| e.to_string())??;
+    let (kind, url, username, handle) = meta;
     let password = load_password_for_handle(handle.as_deref());
     let res = if kind == "caldav" {
         crate::calendar::sync_caldav_or_ics_with_source(
-            conn,
+            writer,
             &url,
             &username,
             &password,
@@ -442,100 +458,134 @@ pub fn sync_dav_source_by_id(conn: &Connection, id: i64, now_utc: i64) -> Result
             Some(id),
         )
     } else {
-        crate::contacts::sync_carddav_with_source(conn, &url, &username, &password, Some(id))
+        crate::contacts::sync_carddav_with_source(writer, &url, &username, &password, Some(id))
     };
-    match res {
-        Ok(msg) => {
-            let _ = conn.execute(
-                "UPDATE dav_sources SET last_sync_at=?2, last_status=?3, last_error=NULL WHERE id=?1",
-                params![id, now_utc, msg],
-            );
-            Ok(msg)
+    let res_for_db = res.clone();
+    let _ = writer.write_blocking(move |conn| {
+        match res_for_db {
+            Ok(msg) => {
+                let _ = conn.execute(
+                    "UPDATE dav_sources SET last_sync_at=?2, last_status=?3, last_error=NULL WHERE id=?1",
+                    params![id, now_utc, msg],
+                );
+            }
+            Err(err) => {
+                let _ = conn.execute(
+                    "UPDATE dav_sources SET last_sync_at=?2, last_error=?3 WHERE id=?1",
+                    params![id, now_utc, err],
+                );
+            }
         }
-        Err(err) => {
-            let _ = conn.execute(
-                "UPDATE dav_sources SET last_sync_at=?2, last_error=?3 WHERE id=?1",
-                params![id, now_utc, err],
-            );
-            Err(err)
-        }
-    }
+        Ok(())
+    });
+    res
 }
 
-pub fn push_event_writeback(conn: &Connection, event_id: i64) -> Option<String> {
-    let settings = crate::ai::get_ai_settings(conn).ok()?;
-    if settings.egress_mode == "local-only" {
-        return None;
-    }
-    struct EventWriteRow {
+pub fn push_event_writeback(writer: &lm_store::Writer, event_id: i64) -> Option<String> {
+    struct EventWriteMeta {
         uid: String,
         href: Option<String>,
         etag: Option<String>,
         raw_ical: String,
-        kind: String,
         cal_url: String,
-        source_id: Option<i64>,
-        read_only: i64,
+        username: String,
+        handle: Option<String>,
     }
-    let row: Option<EventWriteRow> = conn
-        .query_row(
-            "SELECT e.uid, e.href, e.etag, e.raw_ical,
-                    c.kind, COALESCE(c.url, ''), c.source_id, c.read_only
-             FROM events e JOIN calendars c ON c.id = e.calendar_id
-             WHERE e.id = ?1",
-            [event_id],
-            |r| {
-                Ok(EventWriteRow {
-                    uid: r.get(0)?,
-                    href: r.get(1)?,
-                    etag: r.get(2)?,
-                    raw_ical: r.get(3)?,
-                    kind: r.get(4)?,
-                    cal_url: r.get(5)?,
-                    source_id: r.get(6)?,
-                    read_only: r.get(7)?,
+    let meta: EventWriteMeta = writer
+        .write_blocking(move |conn| {
+            let Some(settings) = crate::ai::get_ai_settings(conn).ok() else {
+                return Ok(None);
+            };
+            if settings.egress_mode == "local-only" {
+                return Ok(None);
+            }
+            struct EventWriteRow {
+                uid: String,
+                href: Option<String>,
+                etag: Option<String>,
+                raw_ical: String,
+                kind: String,
+                cal_url: String,
+                source_id: Option<i64>,
+                read_only: i64,
+            }
+            let row: Option<EventWriteRow> = conn
+                .query_row(
+                    "SELECT e.uid, e.href, e.etag, e.raw_ical,
+                            c.kind, COALESCE(c.url, ''), c.source_id, c.read_only
+                     FROM events e JOIN calendars c ON c.id = e.calendar_id
+                     WHERE e.id = ?1",
+                    [event_id],
+                    |r| {
+                        Ok(EventWriteRow {
+                            uid: r.get(0)?,
+                            href: r.get(1)?,
+                            etag: r.get(2)?,
+                            raw_ical: r.get(3)?,
+                            kind: r.get(4)?,
+                            cal_url: r.get(5)?,
+                            source_id: r.get(6)?,
+                            read_only: r.get(7)?,
+                        })
+                    },
+                )
+                .optional()
+                .ok()
+                .flatten();
+            let Some(EventWriteRow {
+                uid,
+                href,
+                etag,
+                raw_ical,
+                kind,
+                cal_url,
+                source_id,
+                read_only,
+            }) = row
+            else {
+                return Ok(None);
+            };
+            if kind != "caldav" || read_only != 0 || cal_url.is_empty() {
+                return Ok(None);
+            }
+            let (username, handle): (String, Option<String>) = source_id
+                .and_then(|sid| {
+                    conn.query_row(
+                        "SELECT username, secret_handle FROM dav_sources WHERE id = ?1",
+                        [sid],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .ok()
                 })
-            },
-        )
-        .optional()
-        .ok()
-        .flatten();
-    let EventWriteRow {
-        uid,
-        href,
-        etag,
-        raw_ical,
-        kind,
-        cal_url,
-        source_id,
-        read_only,
-    } = row?;
-    if kind != "caldav" || read_only != 0 || cal_url.is_empty() {
-        return None;
-    }
-    let (username, handle): (String, Option<String>) = source_id
-        .and_then(|sid| {
-            conn.query_row(
-                "SELECT username, secret_handle FROM dav_sources WHERE id = ?1",
-                [sid],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .ok()
+                .unwrap_or_else(|| (String::new(), None));
+            Ok(Some(EventWriteMeta {
+                uid,
+                href,
+                etag,
+                raw_ical,
+                cal_url,
+                username,
+                handle,
+            }))
         })
-        .unwrap_or_else(|| (String::new(), None));
-    let password = load_password_for_handle(handle.as_deref());
-    let host = extract_host(&cal_url)?;
+        .ok()
+        .flatten()?;
+    let password = load_password_for_handle(meta.handle.as_deref());
+    let host = extract_host(&meta.cal_url)?;
     let mut policy = lm_policy::EgressPolicy::new(lm_policy::EgressMode::Configured);
     allow_dav_host(&mut policy, &host).ok()?;
     let http = lm_policy::HttpClient::new(policy, std::time::Duration::from_secs(15)).ok()?;
-    let client = CalDavClient::new(&http, build_auth_header(&username, &password));
-    let res_url = resolve_resource_url(&cal_url, href.as_deref(), &uid, "ics");
-    match client.put_event(&res_url, &raw_ical, etag.as_deref()) {
+    let client = CalDavClient::new(&http, build_auth_header(&meta.username, &password));
+    let res_url = resolve_resource_url(&meta.cal_url, meta.href.as_deref(), &meta.uid, "ics");
+    match client.put_event(&res_url, &meta.raw_ical, meta.etag.as_deref()) {
         Ok(PutOutcome::Created { etag: new_etag }) | Ok(PutOutcome::Updated { etag: new_etag }) => {
-            let _ = conn.execute(
-                "UPDATE events SET href = ?2, etag = COALESCE(?3, etag) WHERE id = ?1",
-                params![event_id, res_url, new_etag],
-            );
+            let _ = writer.write_blocking(move |conn| {
+                let _ = conn.execute(
+                    "UPDATE events SET href = ?2, etag = COALESCE(?3, etag) WHERE id = ?1",
+                    params![event_id, res_url, new_etag],
+                );
+                Ok(())
+            });
             None
         }
         Ok(PutOutcome::Conflict { .. }) => {
@@ -546,128 +596,177 @@ pub fn push_event_writeback(conn: &Connection, event_id: i64) -> Option<String> 
 }
 
 pub fn delete_event_writeback(
-    conn: &Connection,
+    writer: &lm_store::Writer,
     calendar_id: i64,
-    href: Option<&str>,
-    etag: Option<&str>,
+    href: Option<String>,
+    etag: Option<String>,
 ) -> Option<String> {
     let href = href.filter(|s| !s.trim().is_empty())?;
-    let settings = crate::ai::get_ai_settings(conn).ok()?;
-    if settings.egress_mode == "local-only" {
-        return None;
-    }
-    let row: Option<(String, String, Option<i64>, i64)> = conn
-        .query_row(
-            "SELECT kind, COALESCE(url, ''), source_id, read_only FROM calendars WHERE id = ?1",
-            [calendar_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
-        .optional()
-        .ok()
-        .flatten();
-    let (kind, cal_url, source_id, read_only) = row?;
-    if kind != "caldav" || read_only != 0 || cal_url.is_empty() {
-        return None;
-    }
-    let (username, handle): (String, Option<String>) = source_id
-        .and_then(|sid| {
-            conn.query_row(
-                "SELECT username, secret_handle FROM dav_sources WHERE id = ?1",
-                [sid],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .ok()
+    let meta: (String, String, Option<String>) = writer
+        .write_blocking(move |conn| {
+            let Some(settings) = crate::ai::get_ai_settings(conn).ok() else {
+                return Ok(None);
+            };
+            if settings.egress_mode == "local-only" {
+                return Ok(None);
+            }
+            let row: Option<(String, String, Option<i64>, i64)> = conn
+                .query_row(
+                    "SELECT kind, COALESCE(url, ''), source_id, read_only FROM calendars WHERE id = ?1",
+                    [calendar_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()
+                .ok()
+                .flatten();
+            let Some((kind, cal_url, source_id, read_only)) = row else {
+                return Ok(None);
+            };
+            if kind != "caldav" || read_only != 0 || cal_url.is_empty() {
+                return Ok(None);
+            }
+            let (username, handle): (String, Option<String>) = source_id
+                .and_then(|sid| {
+                    conn.query_row(
+                        "SELECT username, secret_handle FROM dav_sources WHERE id = ?1",
+                        [sid],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .ok()
+                })
+                .unwrap_or_else(|| (String::new(), None));
+            Ok(Some((cal_url, username, handle)))
         })
-        .unwrap_or_else(|| (String::new(), None));
+        .ok()
+        .flatten()?;
+    let (cal_url, username, handle) = meta;
     let password = load_password_for_handle(handle.as_deref());
     let host = extract_host(&cal_url)?;
     let mut policy = lm_policy::EgressPolicy::new(lm_policy::EgressMode::Configured);
     allow_dav_host(&mut policy, &host).ok()?;
     let http = lm_policy::HttpClient::new(policy, std::time::Duration::from_secs(15)).ok()?;
     let client = CalDavClient::new(&http, build_auth_header(&username, &password));
-    let res_url = lm_caldav::xml::resolve_href(&cal_url, href);
+    let res_url = lm_caldav::xml::resolve_href(&cal_url, &href);
     client
-        .delete_event(&res_url, etag)
+        .delete_event(&res_url, etag.as_deref())
         .err()
         .map(|e| format!("CalDAV delete write-back failed: {e}"))
 }
 
-pub fn push_task_writeback(conn: &Connection, task_id: i64, now_utc: i64) -> Option<String> {
-    let settings = crate::ai::get_ai_settings(conn).ok()?;
-    if settings.egress_mode == "local-only" {
-        return None;
-    }
-    struct TaskWriteRow {
+pub fn push_task_writeback(
+    writer: &lm_store::Writer,
+    task_id: i64,
+    now_utc: i64,
+) -> Option<String> {
+    struct TaskWriteMeta {
         uid: String,
         remote_href: Option<String>,
         etag: Option<String>,
-        kind: String,
+        ics: String,
         cal_url: String,
-        source_id: Option<i64>,
-        read_only: i64,
+        username: String,
+        handle: Option<String>,
     }
-    let row: Option<TaskWriteRow> = conn
-        .query_row(
-            "SELECT t.uid, t.remote_href, t.etag,
-                    c.kind, COALESCE(c.url, ''), c.source_id, c.read_only
-             FROM tasks t JOIN calendars c ON c.id = t.calendar_id
-             WHERE t.id = ?1",
-            [task_id],
-            |r| {
-                Ok(TaskWriteRow {
-                    uid: r.get(0)?,
-                    remote_href: r.get(1)?,
-                    etag: r.get(2)?,
-                    kind: r.get(3)?,
-                    cal_url: r.get(4)?,
-                    source_id: r.get(5)?,
-                    read_only: r.get(6)?,
+    let meta: TaskWriteMeta = writer
+        .write_blocking(move |conn| {
+            let Some(settings) = crate::ai::get_ai_settings(conn).ok() else {
+                return Ok(None);
+            };
+            if settings.egress_mode == "local-only" {
+                return Ok(None);
+            }
+            struct TaskWriteRow {
+                uid: String,
+                remote_href: Option<String>,
+                etag: Option<String>,
+                kind: String,
+                cal_url: String,
+                source_id: Option<i64>,
+                read_only: i64,
+            }
+            let row: Option<TaskWriteRow> = conn
+                .query_row(
+                    "SELECT t.uid, t.remote_href, t.etag,
+                            c.kind, COALESCE(c.url, ''), c.source_id, c.read_only
+                     FROM tasks t JOIN calendars c ON c.id = t.calendar_id
+                     WHERE t.id = ?1",
+                    [task_id],
+                    |r| {
+                        Ok(TaskWriteRow {
+                            uid: r.get(0)?,
+                            remote_href: r.get(1)?,
+                            etag: r.get(2)?,
+                            kind: r.get(3)?,
+                            cal_url: r.get(4)?,
+                            source_id: r.get(5)?,
+                            read_only: r.get(6)?,
+                        })
+                    },
+                )
+                .optional()
+                .ok()
+                .flatten();
+            let Some(TaskWriteRow {
+                uid,
+                remote_href,
+                etag,
+                kind,
+                cal_url,
+                source_id,
+                read_only,
+            }) = row
+            else {
+                return Ok(None);
+            };
+            if kind != "caldav" || read_only != 0 || cal_url.is_empty() {
+                return Ok(None);
+            }
+            let Some(task) = crate::tasks::list_tasks(conn, true)
+                .ok()
+                .and_then(|list| list.into_iter().find(|t| t.id == task_id))
+            else {
+                return Ok(None);
+            };
+            let ics = crate::tasks::task_to_ics(&task, now_utc);
+            let (username, handle): (String, Option<String>) = source_id
+                .and_then(|sid| {
+                    conn.query_row(
+                        "SELECT username, secret_handle FROM dav_sources WHERE id = ?1",
+                        [sid],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .ok()
                 })
-            },
-        )
-        .optional()
-        .ok()
-        .flatten();
-    let TaskWriteRow {
-        uid,
-        remote_href,
-        etag,
-        kind,
-        cal_url,
-        source_id,
-        read_only,
-    } = row?;
-    if kind != "caldav" || read_only != 0 || cal_url.is_empty() {
-        return None;
-    }
-    let task = crate::tasks::list_tasks(conn, true)
-        .ok()?
-        .into_iter()
-        .find(|t| t.id == task_id)?;
-    let ics = crate::tasks::task_to_ics(&task, now_utc);
-    let (username, handle): (String, Option<String>) = source_id
-        .and_then(|sid| {
-            conn.query_row(
-                "SELECT username, secret_handle FROM dav_sources WHERE id = ?1",
-                [sid],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .ok()
+                .unwrap_or_else(|| (String::new(), None));
+            Ok(Some(TaskWriteMeta {
+                uid,
+                remote_href,
+                etag,
+                ics,
+                cal_url,
+                username,
+                handle,
+            }))
         })
-        .unwrap_or_else(|| (String::new(), None));
-    let password = load_password_for_handle(handle.as_deref());
-    let host = extract_host(&cal_url)?;
+        .ok()
+        .flatten()?;
+    let password = load_password_for_handle(meta.handle.as_deref());
+    let host = extract_host(&meta.cal_url)?;
     let mut policy = lm_policy::EgressPolicy::new(lm_policy::EgressMode::Configured);
     allow_dav_host(&mut policy, &host).ok()?;
     let http = lm_policy::HttpClient::new(policy, std::time::Duration::from_secs(15)).ok()?;
-    let client = CalDavClient::new(&http, build_auth_header(&username, &password));
-    let res_url = resolve_resource_url(&cal_url, remote_href.as_deref(), &uid, "ics");
-    match client.put_event(&res_url, &ics, etag.as_deref()) {
+    let client = CalDavClient::new(&http, build_auth_header(&meta.username, &password));
+    let res_url =
+        resolve_resource_url(&meta.cal_url, meta.remote_href.as_deref(), &meta.uid, "ics");
+    match client.put_event(&res_url, &meta.ics, meta.etag.as_deref()) {
         Ok(PutOutcome::Created { etag: new_etag }) | Ok(PutOutcome::Updated { etag: new_etag }) => {
-            let _ = conn.execute(
-                "UPDATE tasks SET remote_href = ?2, etag = COALESCE(?3, etag) WHERE id = ?1",
-                params![task_id, res_url, new_etag],
-            );
+            let _ = writer.write_blocking(move |conn| {
+                let _ = conn.execute(
+                    "UPDATE tasks SET remote_href = ?2, etag = COALESCE(?3, etag) WHERE id = ?1",
+                    params![task_id, res_url, new_etag],
+                );
+                Ok(())
+            });
             None
         }
         Ok(PutOutcome::Conflict { .. }) => {
@@ -678,84 +777,115 @@ pub fn push_task_writeback(conn: &Connection, task_id: i64, now_utc: i64) -> Opt
 }
 
 pub fn delete_task_writeback(
-    conn: &Connection,
+    writer: &lm_store::Writer,
     calendar_id: i64,
-    remote_href: Option<&str>,
-    etag: Option<&str>,
+    remote_href: Option<String>,
+    etag: Option<String>,
 ) -> Option<String> {
-    delete_event_writeback(conn, calendar_id, remote_href, etag)
+    delete_event_writeback(writer, calendar_id, remote_href, etag)
 }
 
-pub fn push_contact_writeback(conn: &Connection, contact_id: i64) -> Option<String> {
-    let settings = crate::ai::get_ai_settings(conn).ok()?;
-    if settings.egress_mode == "local-only" {
-        return None;
-    }
-    struct ContactWriteRow {
+pub fn push_contact_writeback(writer: &lm_store::Writer, contact_id: i64) -> Option<String> {
+    struct ContactWriteMeta {
         uid: String,
         href: Option<String>,
         etag: Option<String>,
         raw_vcard: String,
         ab_url: String,
-        source_id: Option<i64>,
-        read_only: i64,
+        username: String,
+        handle: Option<String>,
     }
-    let row: Option<ContactWriteRow> = conn
-        .query_row(
-            "SELECT c.uid, c.href, c.etag, c.raw_vcard, COALESCE(ab.url, ''), ab.source_id, ab.read_only
-             FROM contacts c JOIN address_books ab ON ab.id = c.address_book_id
-             WHERE c.id = ?1",
-            [contact_id],
-            |r| {
-                Ok(ContactWriteRow {
-                    uid: r.get(0)?,
-                    href: r.get(1)?,
-                    etag: r.get(2)?,
-                    raw_vcard: r.get(3)?,
-                    ab_url: r.get(4)?,
-                    source_id: r.get(5)?,
-                    read_only: r.get(6)?,
+    let meta: ContactWriteMeta = writer
+        .write_blocking(move |conn| {
+            let Some(settings) = crate::ai::get_ai_settings(conn).ok() else {
+                return Ok(None);
+            };
+            if settings.egress_mode == "local-only" {
+                return Ok(None);
+            }
+            struct ContactWriteRow {
+                uid: String,
+                href: Option<String>,
+                etag: Option<String>,
+                raw_vcard: String,
+                ab_url: String,
+                source_id: Option<i64>,
+                read_only: i64,
+            }
+            let row: Option<ContactWriteRow> = conn
+                .query_row(
+                    "SELECT c.uid, c.href, c.etag, c.raw_vcard, COALESCE(ab.url, ''), ab.source_id, ab.read_only
+                     FROM contacts c JOIN address_books ab ON ab.id = c.address_book_id
+                     WHERE c.id = ?1",
+                    [contact_id],
+                    |r| {
+                        Ok(ContactWriteRow {
+                            uid: r.get(0)?,
+                            href: r.get(1)?,
+                            etag: r.get(2)?,
+                            raw_vcard: r.get(3)?,
+                            ab_url: r.get(4)?,
+                            source_id: r.get(5)?,
+                            read_only: r.get(6)?,
+                        })
+                    },
+                )
+                .optional()
+                .ok()
+                .flatten();
+            let Some(ContactWriteRow {
+                uid,
+                href,
+                etag,
+                raw_vcard,
+                ab_url,
+                source_id,
+                read_only,
+            }) = row
+            else {
+                return Ok(None);
+            };
+            if read_only != 0 || ab_url.is_empty() {
+                return Ok(None);
+            }
+            let (username, handle): (String, Option<String>) = source_id
+                .and_then(|sid| {
+                    conn.query_row(
+                        "SELECT username, secret_handle FROM dav_sources WHERE id = ?1",
+                        [sid],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .ok()
                 })
-            },
-        )
-        .optional()
-        .ok()
-        .flatten();
-    let ContactWriteRow {
-        uid,
-        href,
-        etag,
-        raw_vcard,
-        ab_url,
-        source_id,
-        read_only,
-    } = row?;
-    if read_only != 0 || ab_url.is_empty() {
-        return None;
-    }
-    let (username, handle): (String, Option<String>) = source_id
-        .and_then(|sid| {
-            conn.query_row(
-                "SELECT username, secret_handle FROM dav_sources WHERE id = ?1",
-                [sid],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .ok()
+                .unwrap_or_else(|| (String::new(), None));
+            Ok(Some(ContactWriteMeta {
+                uid,
+                href,
+                etag,
+                raw_vcard,
+                ab_url,
+                username,
+                handle,
+            }))
         })
-        .unwrap_or_else(|| (String::new(), None));
-    let password = load_password_for_handle(handle.as_deref());
-    let host = extract_host(&ab_url)?;
+        .ok()
+        .flatten()?;
+    let password = load_password_for_handle(meta.handle.as_deref());
+    let host = extract_host(&meta.ab_url)?;
     let mut policy = lm_policy::EgressPolicy::new(lm_policy::EgressMode::Configured);
     allow_dav_host(&mut policy, &host).ok()?;
     let http = lm_policy::HttpClient::new(policy, std::time::Duration::from_secs(15)).ok()?;
-    let client = CardDavClient::new(&http, build_auth_header(&username, &password));
-    let res_url = resolve_resource_url(&ab_url, href.as_deref(), &uid, "vcf");
-    match client.put_vcard(&res_url, &raw_vcard, etag.as_deref()) {
+    let client = CardDavClient::new(&http, build_auth_header(&meta.username, &password));
+    let res_url = resolve_resource_url(&meta.ab_url, meta.href.as_deref(), &meta.uid, "vcf");
+    match client.put_vcard(&res_url, &meta.raw_vcard, meta.etag.as_deref()) {
         Ok(new_etag) => {
-            let _ = conn.execute(
-                "UPDATE contacts SET href = ?2, etag = COALESCE(?3, etag) WHERE id = ?1",
-                params![contact_id, res_url, new_etag],
-            );
+            let _ = writer.write_blocking(move |conn| {
+                let _ = conn.execute(
+                    "UPDATE contacts SET href = ?2, etag = COALESCE(?3, etag) WHERE id = ?1",
+                    params![contact_id, res_url, new_etag],
+                );
+                Ok(())
+            });
             None
         }
         Err(e) => Some(format!("CardDAV write-back failed: {e}")),
@@ -763,48 +893,59 @@ pub fn push_contact_writeback(conn: &Connection, contact_id: i64) -> Option<Stri
 }
 
 pub fn delete_contact_writeback(
-    conn: &Connection,
+    writer: &lm_store::Writer,
     address_book_id: i64,
-    href: Option<&str>,
-    etag: Option<&str>,
+    href: Option<String>,
+    etag: Option<String>,
 ) -> Option<String> {
     let href = href.filter(|s| !s.trim().is_empty())?;
-    let settings = crate::ai::get_ai_settings(conn).ok()?;
-    if settings.egress_mode == "local-only" {
-        return None;
-    }
-    let row: Option<(String, Option<i64>, i64)> = conn
-        .query_row(
-            "SELECT COALESCE(url, ''), source_id, read_only FROM address_books WHERE id = ?1",
-            [address_book_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()
-        .ok()
-        .flatten();
-    let (ab_url, source_id, read_only) = row?;
-    if read_only != 0 || ab_url.is_empty() {
-        return None;
-    }
-    let (username, handle): (String, Option<String>) = source_id
-        .and_then(|sid| {
-            conn.query_row(
-                "SELECT username, secret_handle FROM dav_sources WHERE id = ?1",
-                [sid],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .ok()
+    let meta: (String, String, Option<String>) = writer
+        .write_blocking(move |conn| {
+            let Some(settings) = crate::ai::get_ai_settings(conn).ok() else {
+                return Ok(None);
+            };
+            if settings.egress_mode == "local-only" {
+                return Ok(None);
+            }
+            let row: Option<(String, Option<i64>, i64)> = conn
+                .query_row(
+                    "SELECT COALESCE(url, ''), source_id, read_only FROM address_books WHERE id = ?1",
+                    [address_book_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+                .ok()
+                .flatten();
+            let Some((ab_url, source_id, read_only)) = row else {
+                return Ok(None);
+            };
+            if read_only != 0 || ab_url.is_empty() {
+                return Ok(None);
+            }
+            let (username, handle): (String, Option<String>) = source_id
+                .and_then(|sid| {
+                    conn.query_row(
+                        "SELECT username, secret_handle FROM dav_sources WHERE id = ?1",
+                        [sid],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .ok()
+                })
+                .unwrap_or_else(|| (String::new(), None));
+            Ok(Some((ab_url, username, handle)))
         })
-        .unwrap_or_else(|| (String::new(), None));
+        .ok()
+        .flatten()?;
+    let (ab_url, username, handle) = meta;
     let password = load_password_for_handle(handle.as_deref());
     let host = extract_host(&ab_url)?;
     let mut policy = lm_policy::EgressPolicy::new(lm_policy::EgressMode::Configured);
     allow_dav_host(&mut policy, &host).ok()?;
     let http = lm_policy::HttpClient::new(policy, std::time::Duration::from_secs(15)).ok()?;
     let client = CardDavClient::new(&http, build_auth_header(&username, &password));
-    let res_url = lm_carddav::xml::resolve_href(&ab_url, href);
+    let res_url = lm_carddav::xml::resolve_href(&ab_url, &href);
     client
-        .delete_vcard(&res_url, etag)
+        .delete_vcard(&res_url, etag.as_deref())
         .err()
         .map(|e| format!("CardDAV delete write-back failed: {e}"))
 }
@@ -952,11 +1093,21 @@ mod tests {
         let mut s = crate::ai::get_ai_settings(conn).unwrap();
         s.egress_mode = "local-only".into();
         let _ = crate::ai::save_ai_settings(conn, s);
-        let err = sync_dav_source_by_id(conn, saved.id, 1700);
+
+        let (writer_task, _reader_pool) = store.split(lm_store::PoolConfig::default()).unwrap();
+        let writer = writer_task.handle();
+        let err = sync_dav_source_by_id(&writer, saved.id, 1700);
         assert!(err.is_err());
 
-        delete_dav_source(conn, saved.id).unwrap();
-        assert!(list_dav_sources(conn).unwrap().is_empty());
+        writer
+            .write_blocking(move |conn| {
+                delete_dav_source(conn, saved.id).unwrap();
+                assert!(list_dav_sources(conn).unwrap().is_empty());
+                Ok(())
+            })
+            .unwrap();
+        drop(writer);
+        drop(writer_task);
     }
 
     #[test]

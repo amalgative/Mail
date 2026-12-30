@@ -476,44 +476,87 @@ pub fn upsert_vtodos(
     Ok(count)
 }
 
-/// Sync `VTODO` collections from a CalDAV endpoint into SQLite.
+/// Sync `VTODO` collections from a CalDAV endpoint into SQLite without holding
+/// the single writer thread during HTTP requests.
 pub fn sync_caldav_tasks(
     client: &CalDavClient<'_>,
     base_url: &str,
-    conn: &Connection,
+    writer: &lm_store::Writer,
     now_utc: i64,
 ) -> Result<usize, String> {
     let cols = client.discover_tasks(base_url).map_err(|e| e.to_string())?;
     let mut total = 0usize;
     for col in cols {
+        let col_url = col.url.clone();
+        let (cal_id, local_etags): (Option<i64>, Vec<(String, String)>) = writer
+            .write_blocking(move |conn| {
+                let cal_id: Option<i64> = conn
+                    .query_row(
+                        "SELECT id FROM calendars WHERE url = ?1 LIMIT 1",
+                        [&col_url],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten();
+                let mut etags = Vec::new();
+                if let Some(cid) = cal_id {
+                    if let Ok(mut stmt) = conn.prepare(
+                        "SELECT remote_href, etag FROM tasks
+                          WHERE calendar_id = ?1 AND remote_href IS NOT NULL AND etag IS NOT NULL",
+                    ) {
+                        if let Ok(rows) = stmt.query_map([cid], |r| {
+                            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                        }) {
+                            etags.extend(rows.filter_map(Result::ok));
+                        }
+                    }
+                }
+                Ok((cal_id, etags))
+            })
+            .map_err(|e| e.to_string())?;
         let delta = client
-            .sync_collection(&col.url, None, &[])
+            .etag_diff(&col.url, &local_etags)
+            .or_else(|_| client.sync_collection(&col.url, None, &local_etags))
             .map_err(|e| e.to_string())?;
         let hrefs: Vec<String> = delta.changed.into_iter().map(|(h, _)| h).collect();
-        if hrefs.is_empty() {
+        let deleted = delta.deleted;
+        if hrefs.is_empty() && deleted.is_empty() {
             continue;
         }
-        let resources = client
-            .fetch_multiget(&col.url, &hrefs)
+        let resources = if hrefs.is_empty() {
+            Vec::new()
+        } else {
+            client
+                .fetch_multiget(&col.url, &hrefs)
+                .map_err(|e| e.to_string())?
+        };
+        let n = writer
+            .write_blocking(move |conn| {
+                let mut written = 0usize;
+                if let Some(cid) = cal_id {
+                    for href in &deleted {
+                        let _ = conn.execute(
+                            "DELETE FROM tasks WHERE calendar_id = ?1 AND remote_href = ?2",
+                            params![cid, href],
+                        );
+                    }
+                }
+                for res in resources {
+                    if let Ok(vtodos) = parse_vtodos(&res.ical_data) {
+                        let refs: Vec<(&str, &str, &VTodo)> = vtodos
+                            .iter()
+                            .map(|t| (res.href.as_str(), res.etag.as_deref().unwrap_or(""), t))
+                            .collect();
+                        if let Ok(k) = upsert_vtodos(conn, cal_id, &refs, now_utc) {
+                            written += k;
+                        }
+                    }
+                }
+                Ok(written)
+            })
             .map_err(|e| e.to_string())?;
-        let cal_id: Option<i64> = conn
-            .query_row(
-                "SELECT id FROM calendars WHERE url = ?1 LIMIT 1",
-                [&col.url],
-                |r| r.get(0),
-            )
-            .optional()
-            .ok()
-            .flatten();
-        for res in resources {
-            if let Ok(vtodos) = parse_vtodos(&res.ical_data) {
-                let refs: Vec<(&str, &str, &VTodo)> = vtodos
-                    .iter()
-                    .map(|t| (res.href.as_str(), res.etag.as_deref().unwrap_or(""), t))
-                    .collect();
-                total += upsert_vtodos(conn, cal_id, &refs, now_utc)?;
-            }
-        }
+        total += n;
     }
     Ok(total)
 }

@@ -4932,7 +4932,6 @@ async fn save_event(
                 Ok(id) => id,
                 Err(e) => return Ok(Err(e)),
             };
-            let _ = dav_sync::push_event_writeback(conn, id);
             let mut gp = None;
             let mut gcp = None;
             if is_edit {
@@ -5018,6 +5017,12 @@ async fn save_event(
         })
         .await
         .map_err(|e| e.to_string())??;
+    {
+        let w = writer.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let _ = dav_sync::push_event_writeback(&w, id);
+        });
+    }
     if let Some((aid, gid, req)) = graph_patch {
         let patch_now = unix_now();
         let w = writer.clone();
@@ -5085,70 +5090,75 @@ async fn delete_event(state: tauri::State<'_, StoreHandles>, event_id: i64) -> R
     let writer = state.writer.clone();
     type GraphDeleteTarget = (i64, String);
     type GoogleDeleteTarget = (i64, String, String);
-    let (graph_target, google_target): (Option<GraphDeleteTarget>, Option<GoogleDeleteTarget>) =
-        writer
-            .write(move |conn| {
-                struct EventDeleteMeta {
-                    cal_id: i64,
-                    href: Option<String>,
-                    etag: Option<String>,
-                    acct_id: Option<i64>,
-                    uid: String,
-                    cal_kind: String,
-                    cal_url: Option<String>,
-                }
-                let meta = conn
-                    .query_row(
-                        "SELECT e.calendar_id, e.href, e.etag, c.account_id, e.uid, c.kind, c.url
+    type DavDeleteTarget = (i64, Option<String>, Option<String>);
+    let (dav_target, graph_target, google_target): (
+        Option<DavDeleteTarget>,
+        Option<GraphDeleteTarget>,
+        Option<GoogleDeleteTarget>,
+    ) = writer
+        .write(move |conn| {
+            struct EventDeleteMeta {
+                cal_id: i64,
+                href: Option<String>,
+                etag: Option<String>,
+                acct_id: Option<i64>,
+                uid: String,
+                cal_kind: String,
+                cal_url: Option<String>,
+            }
+            let meta = conn
+                .query_row(
+                    "SELECT e.calendar_id, e.href, e.etag, c.account_id, e.uid, c.kind, c.url
                          FROM events e
                          JOIN calendars c ON c.id = e.calendar_id
                          WHERE e.id = ?1",
-                        [event_id],
-                        |r| {
-                            Ok(EventDeleteMeta {
-                                cal_id: r.get(0)?,
-                                href: r.get(1)?,
-                                etag: r.get(2)?,
-                                acct_id: r.get(3)?,
-                                uid: r.get(4)?,
-                                cal_kind: r.get(5)?,
-                                cal_url: r.get(6)?,
-                            })
-                        },
-                    )
-                    .ok();
-                if let Err(e) = calendar::delete_event(conn, event_id) {
-                    return Ok(Err(e));
-                }
-                let mut graph_del = None;
-                let mut google_del = None;
-                if let Some(m) = meta {
-                    let _ = dav_sync::delete_event_writeback(
-                        conn,
-                        m.cal_id,
-                        m.href.as_deref(),
-                        m.etag.as_deref(),
-                    );
-                    if let (Some(acct_id), Some(gid)) = (m.acct_id, m.uid.strip_prefix("msgraph:"))
-                    {
-                        if !gid.is_empty() {
-                            graph_del = Some((acct_id, gid.to_owned()));
-                        }
-                    } else if m.cal_kind == "google" {
-                        if let (Some(acct_id), Some(curl), Some(gid)) = (
-                            m.acct_id,
-                            m.cal_url.filter(|s| !s.is_empty()),
-                            m.href
-                                .or_else(|| m.uid.strip_prefix("gcal:").map(ToOwned::to_owned)),
-                        ) {
-                            google_del = Some((acct_id, curl, gid));
-                        }
+                    [event_id],
+                    |r| {
+                        Ok(EventDeleteMeta {
+                            cal_id: r.get(0)?,
+                            href: r.get(1)?,
+                            etag: r.get(2)?,
+                            acct_id: r.get(3)?,
+                            uid: r.get(4)?,
+                            cal_kind: r.get(5)?,
+                            cal_url: r.get(6)?,
+                        })
+                    },
+                )
+                .ok();
+            if let Err(e) = calendar::delete_event(conn, event_id) {
+                return Ok(Err(e));
+            }
+            let mut dav_del = None;
+            let mut graph_del = None;
+            let mut google_del = None;
+            if let Some(m) = meta {
+                dav_del = Some((m.cal_id, m.href.clone(), m.etag.clone()));
+                if let (Some(acct_id), Some(gid)) = (m.acct_id, m.uid.strip_prefix("msgraph:")) {
+                    if !gid.is_empty() {
+                        graph_del = Some((acct_id, gid.to_owned()));
+                    }
+                } else if m.cal_kind == "google" {
+                    if let (Some(acct_id), Some(curl), Some(gid)) = (
+                        m.acct_id,
+                        m.cal_url.filter(|s| !s.is_empty()),
+                        m.href
+                            .or_else(|| m.uid.strip_prefix("gcal:").map(ToOwned::to_owned)),
+                    ) {
+                        google_del = Some((acct_id, curl, gid));
                     }
                 }
-                Ok(Ok((graph_del, google_del)))
-            })
-            .await
-            .map_err(|e| e.to_string())??;
+            }
+            Ok(Ok((dav_del, graph_del, google_del)))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+    if let Some((cal_id, href, etag)) = dav_target {
+        let w = writer.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let _ = dav_sync::delete_event_writeback(&w, cal_id, href, etag);
+        });
+    }
     if let Some((account_id, gid)) = graph_target {
         let now = unix_now();
         let w = writer.clone();
@@ -5596,10 +5606,7 @@ async fn save_task(
                 let _ = ms_graph::push_graph_task_blocking(&w, aid, tid, now);
             }
             ("caldav", _) => {
-                let _ = w.write_blocking(move |conn| {
-                    let _ = dav_sync::push_task_writeback(conn, tid, now);
-                    Ok(())
-                });
+                let _ = dav_sync::push_task_writeback(&w, tid, now);
             }
             _ => {}
         });
@@ -5643,10 +5650,7 @@ async fn toggle_task_complete(
                 let _ = ms_graph::push_graph_task_blocking(&w, aid, tid, now);
             }
             ("caldav", _) => {
-                let _ = w.write_blocking(move |conn| {
-                    let _ = dav_sync::push_task_writeback(conn, tid, now);
-                    Ok(())
-                });
+                let _ = dav_sync::push_task_writeback(&w, tid, now);
             }
             _ => {}
         });
@@ -5707,11 +5711,7 @@ async fn delete_task(state: tauri::State<'_, StoreHandles>, task_id: i64) -> Res
                 let _ = ms_graph::delete_graph_task_blocking(&w, aid, &href, now);
             }
             ("caldav", _) => {
-                let _ = w.write_blocking(move |conn| {
-                    let _ =
-                        dav_sync::delete_task_writeback(conn, cal_id, Some(&href), etag.as_deref());
-                    Ok(())
-                });
+                let _ = dav_sync::delete_task_writeback(&w, cal_id, Some(href), etag);
             }
             _ => {}
         });
@@ -5953,7 +5953,6 @@ async fn save_contact(
                 Ok(c) => c,
                 Err(e) => return Ok(Err(e)),
             };
-            let _ = dav_sync::push_contact_writeback(conn, info.id);
             let graph_meta = ms_graph::graph_contact_meta(conn, info.id);
             let google_meta: Option<(i64, String, String)> = conn
                 .query_row(
@@ -5976,6 +5975,13 @@ async fn save_contact(
         })
         .await
         .map_err(|e| e.to_string())??;
+    {
+        let writer = state.writer.clone();
+        let contact_id = info.id;
+        tokio::task::spawn_blocking(move || {
+            let _ = dav_sync::push_contact_writeback(&writer, contact_id);
+        });
+    }
     if let Some((acct_id, gid)) = graph_meta {
         let writer = state.writer.clone();
         let now = unix_now();
@@ -6017,7 +6023,7 @@ async fn delete_contact(
     state: tauri::State<'_, StoreHandles>,
     contact_id: i64,
 ) -> Result<(), String> {
-    let (graph_meta, google_meta) = state
+    let (dav_meta, graph_meta, google_meta) = state
         .writer
         .write(move |conn| {
             let meta: Option<(i64, Option<String>, Option<String>)> = conn
@@ -6042,18 +6048,16 @@ async fn delete_contact(
             if let Err(e) = contacts::delete_contact(conn, contact_id) {
                 return Ok(Err(e));
             }
-            if let Some((ab_id, href, etag)) = meta {
-                let _ = dav_sync::delete_contact_writeback(
-                    conn,
-                    ab_id,
-                    href.as_deref(),
-                    etag.as_deref(),
-                );
-            }
-            Ok(Ok((graph_meta, google_meta)))
+            Ok(Ok((meta, graph_meta, google_meta)))
         })
         .await
         .map_err(|e| e.to_string())??;
+    if let Some((ab_id, href, etag)) = dav_meta {
+        let writer = state.writer.clone();
+        tokio::task::spawn_blocking(move || {
+            let _ = dav_sync::delete_contact_writeback(&writer, ab_id, href, etag);
+        });
+    }
     if let Some((acct_id, gid)) = graph_meta {
         let writer = state.writer.clone();
         let now = unix_now();
@@ -6855,13 +6859,7 @@ async fn sync_caldav_source(
     let writer = state.writer.clone();
     let now = unix_now();
     tokio::task::spawn_blocking(move || {
-        writer
-            .write_blocking(move |conn| {
-                Ok(calendar::sync_caldav_or_ics(
-                    conn, &url, &username, &password, now,
-                ))
-            })
-            .map_err(|e| e.to_string())?
+        calendar::sync_caldav_or_ics(&writer, &url, &username, &password, now)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -6875,15 +6873,9 @@ async fn sync_carddav_source(
     password: String,
 ) -> Result<String, String> {
     let writer = state.writer.clone();
-    tokio::task::spawn_blocking(move || {
-        writer
-            .write_blocking(move |conn| {
-                Ok(contacts::sync_carddav(conn, &url, &username, &password))
-            })
-            .map_err(|e| e.to_string())?
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    tokio::task::spawn_blocking(move || contacts::sync_carddav(&writer, &url, &username, &password))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -6967,11 +6959,12 @@ async fn sync_dav_source_now(
     source_id: i64,
 ) -> Result<String, String> {
     let now = unix_now();
-    let msg = state
-        .writer
-        .write(move |conn| Ok(dav_sync::sync_dav_source_by_id(conn, source_id, now)))
-        .await
-        .map_err(|e| e.to_string())??;
+    let writer = state.writer.clone();
+    let msg = tokio::task::spawn_blocking(move || {
+        dav_sync::sync_dav_source_by_id(&writer, source_id, now)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let _ = tauri::Emitter::emit(&app, "dav:changed", ());
     Ok(msg)
 }
@@ -9652,11 +9645,12 @@ fn main() {
                 let mut changed = false;
                 for sid in due {
                     let sync_now = unix_now();
-                    if state
-                        .writer
-                        .write(move |conn| Ok(dav_sync::sync_dav_source_by_id(conn, sid, sync_now)))
-                        .await
-                        .is_ok_and(|r| r.is_ok())
+                    let writer = state.writer.clone();
+                    if tauri::async_runtime::spawn_blocking(move || {
+                        dav_sync::sync_dav_source_by_id(&writer, sid, sync_now)
+                    })
+                    .await
+                    .is_ok_and(|r| r.is_ok())
                     {
                         changed = true;
                     }
@@ -9831,19 +9825,16 @@ fn main() {
                 // loop wakes out of `recv_timeout` at once. Waiting for the
                 // 60 s idle ceiling would exceed the matrix's 45 s watchdog and
                 // score a clean exit as an app that hung.
-                if let Some(stats) = sync_engine::stop() {
+                if let Some(stats) = sync_engine::stop_bounded(std::time::Duration::from_secs(2)) {
                     println!(
                         "sync engine: {} pass(es), {} stored, {} failure(s)",
                         stats.passes, stats.stored, stats.failures
                     );
                 }
-                // ⚠ The submit dispatcher gets the same treatment and for the
-                // same reason: it sleeps in `recv_timeout`, so only a message
-                // through its channel returns it promptly. Left out, exit would
-                // wait on its 30 s tick — inside the matrix's 45 s watchdog
-                // today, which is exactly the kind of margin that stops being
-                // true when a tick is tuned.
-                submit::stop();
+                // ⚠ Bounded wait so closing the window or restarting for an
+                // update never freezes the main GTK/Wayland thread behind an
+                // in-flight SMTP or store call.
+                submit::stop_bounded(std::time::Duration::from_secs(1));
             }
         });
 }
