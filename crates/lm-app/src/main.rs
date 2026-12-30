@@ -696,10 +696,7 @@ fn open_compose(
         .inner_size(720.0, 560.0)
         .min_inner_size(480.0, 360.0);
     #[cfg(target_os = "macos")]
-    let builder = builder
-        .decorations(true)
-        .title_bar_style(tauri::TitleBarStyle::Overlay)
-        .hidden_title(true);
+    let builder = builder.decorations(true);
     #[cfg(not(target_os = "macos"))]
     let builder = builder.decorations(false);
     builder.build().map(|_| ()).map_err(|e| e.to_string())
@@ -730,10 +727,7 @@ fn open_message_window(
             .inner_size(820.0, 660.0)
             .min_inner_size(520.0, 400.0);
     #[cfg(target_os = "macos")]
-    let builder = builder
-        .decorations(true)
-        .title_bar_style(tauri::TitleBarStyle::Overlay)
-        .hidden_title(true);
+    let builder = builder.decorations(true);
     #[cfg(not(target_os = "macos"))]
     let builder = builder.decorations(false);
     builder.build().map(|_| ()).map_err(|e| e.to_string())

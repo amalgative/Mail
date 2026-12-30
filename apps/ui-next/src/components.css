@@ -21,9 +21,8 @@
 }
 
 .shell {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto auto 1fr auto;
+  display: flex;
+  flex-direction: column;
   height: 100%;
   width: 100%;
   max-width: 100vw;
@@ -34,7 +33,7 @@
        to put it in and an app that assumes otherwise ships with File, Edit and
        View simply missing. --- */
 .menubar {
-  display: flex; align-items: stretch; min-height: 26px;
+  display: flex; flex: none; align-items: stretch; min-height: 26px;
   min-width: 0; max-width: 100%; overflow: visible;
   background: var(--bg-chrome);
   backdrop-filter: var(--sidebar-blur); -webkit-backdrop-filter: var(--sidebar-blur);
@@ -64,20 +63,11 @@
 
 /* --- toolbar (§3.3) --- */
 .toolbar {
-  display: flex; align-items: center; gap: 4px; min-height: 48px;
+  display: flex; flex: none; align-items: center; gap: 4px; min-height: 48px;
   min-width: 0; max-width: 100%; overflow: visible;
   padding-inline: 12px; background: var(--bg-chrome);
   backdrop-filter: var(--sidebar-blur); -webkit-backdrop-filter: var(--sidebar-blur);
   border-bottom: 1px solid var(--separator); position: relative; z-index: 30;
-}
-[data-platform="macos"] .toolbar {
-  padding-inline-start: 78px;
-}
-[data-platform="macos"] #compose-bar {
-  padding-inline-start: 78px;
-}
-[data-platform="macos"] .popout-reader-head {
-  padding-inline-start: 78px;
 }
 [data-tauri-drag-region] { cursor: default; }
 .tb {
@@ -140,7 +130,7 @@
 
 /* --- panes and layout modes (§3.4) --- */
 .panes {
-  display: grid; min-height: 0;
+  display: grid; flex: 1 1 auto; min-height: 0; min-width: 0; width: 100%;
   grid-template-columns: var(--sidebar-col, var(--sidebar-width)) var(--list-width) 1fr;
   /* ⚠⚠ For `.acct-error`, which is positioned OUT of this grid. See its rule:
      `.panes` has three explicit columns (two in the wide and list layouts), so
@@ -578,7 +568,7 @@
    measure identically — the check that says they must be distinguishable was
    right, and the class collision was the bug. */
 .statusbar {
-  display: flex; align-items: center; gap: 10px; min-height: 24px; padding-inline: 14px;
+  display: flex; flex: none; align-items: center; gap: 10px; min-height: 24px; padding-inline: 14px;
   min-width: 0; max-width: 100%; overflow: hidden; white-space: nowrap;
   font-size: 0.71875rem; color: var(--text-secondary); background: var(--bg-chrome);
   backdrop-filter: var(--sidebar-blur); -webkit-backdrop-filter: var(--sidebar-blur);
@@ -5766,6 +5756,7 @@ button.acct-backoff-btn:hover {
 /* ===== v0.2.16 ===== */
 .update-banner {
   display: flex;
+  flex: none;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
@@ -6530,6 +6521,7 @@ button.acct-backoff-btn:hover {
 
 .vault-unlock-banner {
   display: flex;
+  flex: none;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
