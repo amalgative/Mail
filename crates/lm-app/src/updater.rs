@@ -656,7 +656,12 @@ pub fn release_asset_filename(clean_ver: &str) -> String {
     }
     #[cfg(target_os = "windows")]
     {
-        return format!("Amalgative-Mail-{clean_ver}-windows-x64-setup.exe");
+        let arch = if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "x64"
+        };
+        return format!("Amalgative-Mail-{clean_ver}-windows-{arch}-setup.exe");
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {

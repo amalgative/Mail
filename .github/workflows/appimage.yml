@@ -537,9 +537,74 @@ jobs:
             dist/*.msi
           retention-days: 14
 
+  build-windows-arm64:
+    name: Build Windows (ARM64)
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-windows-arm64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-windows-arm64-
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.90.0"
+          targets: aarch64-pc-windows-msvc
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/ui-next/package-lock.json
+
+      - name: Build frontend
+        working-directory: apps/ui-next
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Run workspace tests (Windows ARM64)
+        run: cargo test --workspace --locked
+
+      - name: Build Windows ARM64 installer (.exe)
+        working-directory: crates/lm-app
+        env:
+          LM_MAIL_OAUTH_CLIENT_ID_GOOGLE: ${{ secrets.LM_MAIL_OAUTH_CLIENT_ID_GOOGLE }}
+          LM_MAIL_OAUTH_CLIENT_SECRET_GOOGLE: ${{ secrets.LM_MAIL_OAUTH_CLIENT_SECRET_GOOGLE }}
+          LM_MAIL_OAUTH_CLIENT_ID_MICROSOFT: ${{ secrets.LM_MAIL_OAUTH_CLIENT_ID_MICROSOFT }}
+        run: npx --yes @tauri-apps/cli@2 build --target aarch64-pc-windows-msvc --bundles nsis
+
+      - name: Stage Windows ARM64 artifact
+        shell: pwsh
+        run: |
+          $ver = (Get-Content crates/lm-app/tauri.conf.json -Raw | ConvertFrom-Json).version
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $exe = Get-ChildItem -Path target,crates/lm-app/target -Recurse -Filter "*.exe" -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match 'aarch64-pc-windows-msvc\\release\\bundle\\nsis' } | Select-Object -First 1
+          if (-not $exe) {
+            $exe = Get-ChildItem -Path target,crates/lm-app/target -Recurse -Filter "*.exe" -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match 'bundle\\nsis' } | Select-Object -First 1
+          }
+          if (-not $exe) { throw "NSIS ARM64 .exe installer not found" }
+          Copy-Item $exe.FullName "dist/Amalgative-Mail-$ver-windows-arm64-setup.exe"
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-arm64
+          path: dist/*.exe
+          retention-days: 14
+
   release:
     name: Publish GitHub Release
-    needs: [build, build-aarch64, package-x86_64, package-aarch64, build-macos, build-windows, matrix, lint]
+    needs: [build, build-aarch64, package-x86_64, package-aarch64, build-macos, build-windows, build-windows-arm64, matrix, lint]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -583,6 +648,11 @@ jobs:
           name: windows-x64
           path: release-assets
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-arm64
+          path: release-assets
+
       - name: Generate combined checksums
         working-directory: release-assets
         run: |
@@ -616,6 +686,7 @@ jobs:
           | **Arch Linux (\`.pkg.tar.zst\`)** | [\`amalgative-mail-${VER}-1-x86_64.pkg.tar.zst\`](${BASE}/amalgative-mail-${VER}-1-x86_64.pkg.tar.zst) | [\`amalgative-mail-${VER}-1-aarch64.pkg.tar.zst\`](${BASE}/amalgative-mail-${VER}-1-aarch64.pkg.tar.zst) | No FUSE required (\`sudo pacman -U ./amalgative-mail-*.pkg.tar.zst\`) |
           | **macOS (\`.dmg\`)** | [\`Amalgative-Mail-${VER}-macos-aarch64.dmg\`](${BASE}/Amalgative-Mail-${VER}-macos-aarch64.dmg) | [\`Amalgative-Mail-${VER}-macos-x64.dmg\`](${BASE}/Amalgative-Mail-${VER}-macos-x64.dmg) | Apple Silicon (M1–M4) & Intel (unsigned; right-click → Open or \`xattr -cr\`) |
           | **Windows (x64)** | [\`Amalgative-Mail-${VER}-windows-x64-setup.exe\`](${BASE}/Amalgative-Mail-${VER}-windows-x64-setup.exe) | [\`Amalgative-Mail-${VER}-windows-x64.msi\`](${BASE}/Amalgative-Mail-${VER}-windows-x64.msi) | NSIS installer & MSI package |
+          | **Windows (ARM64)** | [\`Amalgative-Mail-${VER}-windows-arm64-setup.exe\`](${BASE}/Amalgative-Mail-${VER}-windows-arm64-setup.exe) | — | Native ARM64 NSIS installer (Snapdragon X, NVIDIA N1/N1X, Surface) |
           | Checksums | [\`SHA256SUMS\`](${BASE}/SHA256SUMS) | — | SHA-256 verification for all artifacts |
 
           EOF

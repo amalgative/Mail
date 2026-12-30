@@ -1031,6 +1031,7 @@ export function App() {
                 location: o.location,
                 url: mtg.url,
                 label: mtg.label,
+                attendees: o.attendees ?? [],
               });
             }
           }
@@ -1064,7 +1065,15 @@ export function App() {
               },
             });
             if (shouldNotifyDesktop(false)) {
-              void notifyDesktop(`Reminder: ${o.summary}`, bodyText);
+              void notifyDesktop(
+                `Reminder: ${o.summary}`,
+                bodyText,
+                JSON.stringify({
+                  kind: "calendar",
+                  eventId: Number(o.eventId),
+                  startUtc: start,
+                }),
+              );
             }
           }
         }
@@ -1102,7 +1111,11 @@ export function App() {
               onOpen: () => setMode("tasks"),
             });
             if (shouldNotifyDesktop(false)) {
-              void notifyDesktop(`Task due: ${t.summary}`, cleanDesc || "Due today — open Tasks to complete");
+              void notifyDesktop(
+                `Task due: ${t.summary}`,
+                cleanDesc || "Due today — open Tasks to complete",
+                JSON.stringify({ kind: "tasks" }),
+              );
             }
           }
         }
@@ -1259,7 +1272,11 @@ export function App() {
                 body: bodyMsg,
                 onOpen: () => setMode("mail"),
               });
-              void notifyDesktop("Amalgative Mail", bodyMsg);
+              void notifyDesktop(
+                "Amalgative Mail",
+                bodyMsg,
+                JSON.stringify({ kind: "mail" }),
+              );
             }
           } else if (!boxesRef.current || boxesRef.current.length === 0) {
             void reloadStore(false);
@@ -1684,6 +1701,7 @@ export function App() {
           void notifyDesktop(
             "Follow-up due",
             item.subject || "No reply received yet",
+            JSON.stringify({ kind: "mail", messageId: id }),
           );
         }
       }
@@ -3113,7 +3131,14 @@ export function App() {
             }
           },
         });
-        void notifyDesktop("Amalgative Mail", msgBody);
+        void notifyDesktop(
+          "Amalgative Mail",
+          msgBody,
+          JSON.stringify({
+            kind: "mail",
+            ...(latestUnread ? { messageId: latestUnread.id } : {}),
+          }),
+        );
       }
     }
     prevUnreadRef.current = total;
@@ -3573,6 +3598,60 @@ export function App() {
       off?.();
     };
   }, [nativeMac]);
+
+  useEffect(() => {
+    const ev = (window as unknown as {
+      __TAURI__?: {
+        event?: {
+          listen: (e: string, h: (evt: { payload: string }) => void) => Promise<() => void>;
+        };
+      };
+    }).__TAURI__?.event;
+    if (!ev) return;
+    let live = true;
+    let off: (() => void) | undefined;
+    void ev
+      .listen("notify:clicked", (evt) => {
+        if (!live || typeof evt.payload !== "string") return;
+        try {
+          const data = JSON.parse(evt.payload) as {
+            kind?: "mail" | "calendar" | "tasks";
+            messageId?: number;
+            eventId?: number;
+            startUtc?: number;
+          };
+          if (data.kind === "calendar") {
+            setMode("calendar");
+            if (typeof data.startUtc === "number") {
+              setCalAnchor(new Date(data.startUtc * 1000));
+            }
+            if (typeof data.eventId === "number") {
+              setCalFocusEventId(data.eventId);
+            }
+          } else if (data.kind === "tasks") {
+            setMode("tasks");
+          } else if (data.kind === "mail") {
+            setMode("mail");
+            if (typeof data.messageId === "number") {
+              setSelection(new Set([data.messageId]));
+              setAnchor(data.messageId);
+            }
+          }
+        } catch {
+          // ignore malformed payload
+        }
+      })
+      .then((u) => {
+        off = u;
+      })
+      .catch(() => {
+        // optional event
+      });
+    return () => {
+      live = false;
+      off?.();
+    };
+  }, []);
 
   // §12. Bound on the document so the shortcut works wherever focus is, except
   // inside a text field — a user typing "n" in the search box wants the letter,
@@ -5827,11 +5906,15 @@ export function App() {
                   : null
               }
               onComposeTo={onComposeTo}
-              onEmailInvite={(subject, body) => {
+              onEmailInvite={(subject, body, to) => {
                 try {
                   localStorage.setItem(
                     "lm-mail:compose-mailto",
-                    JSON.stringify({ subject, body }),
+                    JSON.stringify({
+                      subject,
+                      body,
+                      ...(to && to.length > 0 ? { to } : {}),
+                    }),
                   );
                 } catch {
                   // ignore

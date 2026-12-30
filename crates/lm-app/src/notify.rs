@@ -3,13 +3,71 @@
 /// Sends a single desktop notification with a 5-second timeout.
 #[cfg(target_os = "linux")]
 pub async fn send(title: &str, body: &str) -> Result<bool, String> {
+    send_linux(title, body, None, None).await
+}
+
+/// Sends a desktop notification and, when clicked on Linux D-Bus desktops, focuses the main window
+/// and emits `"notify:clicked"` with `action_payload`.
+pub async fn send_with_action(
+    app: tauri::AppHandle,
+    title: &str,
+    body: &str,
+    action_payload: Option<String>,
+) -> Result<bool, String> {
+    #[cfg(target_os = "linux")]
+    {
+        send_linux(title, body, Some(app), action_payload).await
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (app, action_payload);
+        send(title, body).await
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn send_linux(
+    title: &str,
+    body: &str,
+    app: Option<tauri::AppHandle>,
+    action_payload: Option<String>,
+) -> Result<bool, String> {
     use std::collections::HashMap;
+    use std::future::poll_fn;
+    use std::time::Duration;
+    use tauri::{Emitter, Manager};
+    use zbus::export::futures_core::Stream;
+
     let conn = match zbus::Connection::session().await {
         Ok(c) => c,
         Err(_) => return Ok(false),
     };
+
+    let watch_arg = action_payload.filter(|p| !p.trim().is_empty());
+    let stream = if app.is_some() && watch_arg.is_some() {
+        zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .interface("org.freedesktop.Notifications")
+            .ok()
+            .and_then(|b| b.member("ActionInvoked").ok())
+            .map(|b| (b.build(), conn.clone()))
+    } else {
+        None
+    };
+
+    let sig_rx = match stream {
+        Some((rule, c)) => zbus::MessageStream::for_match_rule(rule, &c, Some(8))
+            .await
+            .ok(),
+        None => None,
+    };
+
     let hints: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::new();
-    let actions: Vec<&str> = Vec::new();
+    let actions: Vec<&str> = if sig_rx.is_some() {
+        vec!["default", "Open"]
+    } else {
+        Vec::new()
+    };
     let res: Result<u32, zbus::Error> = conn
         .call_method(
             Some("org.freedesktop.Notifications"),
@@ -29,8 +87,36 @@ pub async fn send(title: &str, body: &str) -> Result<bool, String> {
         )
         .await
         .and_then(|msg| msg.body().deserialize());
+
     match res {
-        Ok(_) => Ok(true),
+        Ok(notif_id) => {
+            if let (Some(rx), Some(app), Some(arg)) = (sig_rx, app, watch_arg) {
+                tokio::spawn(async move {
+                    let wait = async move {
+                        let mut rx = Box::pin(rx);
+                        while let Some(item) = poll_fn(|cx| rx.as_mut().poll_next(cx)).await {
+                            let Ok(msg) = item else { continue };
+                            let body = msg.body();
+                            let parsed = body.deserialize::<(u32, String)>();
+                            let Ok((id, act)) = parsed else {
+                                continue;
+                            };
+                            if id == notif_id && act == "default" {
+                                if let Some(win) = app.get_webview_window("main") {
+                                    let _ = win.unminimize();
+                                    let _ = win.show();
+                                    let _ = win.set_focus();
+                                }
+                                let _ = app.emit("notify:clicked", arg);
+                                break;
+                            }
+                        }
+                    };
+                    let _ = tokio::time::timeout(Duration::from_secs(60), wait).await;
+                });
+            }
+            Ok(true)
+        }
         Err(_) => Ok(false),
     }
 }

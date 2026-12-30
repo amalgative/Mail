@@ -8394,8 +8394,13 @@ async fn pick_local_path(mode: String, title: String) -> Result<Option<String>, 
 }
 
 #[tauri::command]
-async fn notify_desktop(title: String, body: String) -> Result<bool, String> {
-    notify::send(&title, &body).await
+async fn notify_desktop(
+    app: tauri::AppHandle,
+    title: String,
+    body: String,
+    action_payload: Option<String>,
+) -> Result<bool, String> {
+    notify::send_with_action(app, &title, &body, action_payload).await
 }
 
 #[tauri::command]

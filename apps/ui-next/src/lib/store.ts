@@ -1330,10 +1330,20 @@ export async function pickLocalPath(
   return (await invoke("pick_local_path", { mode, title })) as string | null;
 }
 
-export async function notifyDesktop(title: string, body: string): Promise<boolean> {
+export async function notifyDesktop(
+  title: string,
+  body: string,
+  actionPayload?: string,
+): Promise<boolean> {
   const invoke = invoker();
   if (!invoke) return false;
-  return Boolean((await invoke("notify_desktop", { title, body })) as boolean);
+  return Boolean(
+    (await invoke("notify_desktop", {
+      title,
+      body,
+      actionPayload: actionPayload ?? null,
+    })) as boolean,
+  );
 }
 
 export async function moveMessages(

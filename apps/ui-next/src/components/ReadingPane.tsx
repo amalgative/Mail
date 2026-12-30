@@ -12,6 +12,7 @@ import {
   getVideoProviderPref,
   launchExternalCall,
 } from "../lib/videoCall";
+import { computeFreeSlots, formatAvailabilityText } from "../lib/availability";
 import {
   getAccountAliases,
   getAccountColoursMap,
@@ -3383,8 +3384,29 @@ export function ReadingPane({
                 />
               </div>
             )}
-            {expanded && quickChips.length > 0 && (
+            {expanded && (
               <div className="quick-reply-chips" role="group" aria-label="Quick reply snippets">
+                {storeBacked && (
+                  <button
+                    type="button"
+                    className="tasks-chip"
+                    title="Insert free 30-minute times from your calendar"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      const nowMs = Date.now();
+                      const nowSec = Math.floor(nowMs / 1000);
+                      void loadOccurrences(nowSec, nowSec + 7 * 86400).then((occs) => {
+                        const slots = computeFreeSlots(occs ?? [], nowMs, 30, 3, 2);
+                        if (slots.length === 0) return;
+                        const text = formatAvailabilityText(slots);
+                        setQuickText((prev) => (prev.trim() ? `${prev.trim()}\n\n${text}` : text));
+                        quickAreaRef.current?.focus();
+                      });
+                    }}
+                  >
+                    + Free Times
+                  </button>
+                )}
                 {quickChips.map((chip) => (
                   <button
                     key={chip}

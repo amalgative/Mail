@@ -26,11 +26,12 @@ export interface UpcomingMeeting {
   readonly location?: string | null;
   readonly url: string;
   readonly label: string;
+  readonly attendees?: readonly string[];
 }
 
 export interface CallChatDrawerProps {
   readonly onClose: () => void;
-  readonly onEmailInvite?: (subject: string, body: string) => void;
+  readonly onEmailInvite?: (subject: string, body: string, to?: readonly string[]) => void;
   readonly onComposeTo?: (email: string) => void;
   readonly activeSender?: { readonly name: string; readonly email: string } | null;
   readonly upcomingMeetings: readonly UpcomingMeeting[];
@@ -233,6 +234,27 @@ export function CallChatDrawer({
                     >
                       Copy
                     </button>
+                    {onEmailInvite && (
+                      <button
+                        type="button"
+                        className="btn call-btn-sm"
+                        title="Email meeting notes or follow-up"
+                        onClick={() => {
+                          const dateStr = new Date(m.startUtc * 1000).toLocaleDateString([], {
+                            weekday: "short",
+                            month: "short",
+                            day: "numeric",
+                          });
+                          onEmailInvite(
+                            `Notes: ${m.summary} (${dateStr})`,
+                            `Hi everyone,\n\nQuick notes and action items from ${m.summary}:\n\nSummary\n- \n\nAction Items\n- \n\nLink: ${m.url}\n`,
+                            m.attendees,
+                          );
+                        }}
+                      >
+                        Notes
+                      </button>
+                    )}
                   </div>
                 </div>
               );
