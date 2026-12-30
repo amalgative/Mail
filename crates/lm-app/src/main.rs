@@ -746,11 +746,14 @@ fn build_macos_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<t
         MenuItem::with_id(app, id, text, true, accel)
     }
 
-    let mut app_builder = SubmenuBuilder::new(app, "Amalgative Mail")
-        .item(&mi(app, "app.about", "About Amalgative Mail", None)?);
+    let mut app_builder = SubmenuBuilder::new(app, "Amalgative Mail").item(&mi(
+        app,
+        "app.about",
+        "About Amalgative Mail",
+        None,
+    )?);
     if updater::detect_install_method().0 != "mas" {
-        app_builder =
-            app_builder.item(&mi(app, "app.check_updates", "Check for Updates…", None)?);
+        app_builder = app_builder.item(&mi(app, "app.check_updates", "Check for Updates…", None)?);
     }
     let app_menu = app_builder
         .separator()
@@ -912,12 +915,7 @@ fn build_macos_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<t
             Some("CmdOrCtrl+Shift+L"),
         )?)
         .separator()
-        .item(&mi(
-            app,
-            "message.archive",
-            "Archive",
-            Some("Ctrl+Cmd+A"),
-        )?)
+        .item(&mi(app, "message.archive", "Archive", Some("Ctrl+Cmd+A"))?)
         .item(&mi(
             app,
             "message.delete",
