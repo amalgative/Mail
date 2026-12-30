@@ -194,6 +194,7 @@ interface Props {
   readonly onDateGroupsChange?: (on: boolean) => void;
   readonly onQuietHoursChange?: (pref: QuietHoursPref) => void;
   readonly onAmalgativeConnectionChanged?: (connected: boolean) => void;
+  readonly appStoreBuild?: boolean;
 }
 
 export type SettingsTab =
@@ -293,6 +294,7 @@ export function Settings({
   onDateGroupsChange,
   onQuietHoursChange,
   onAmalgativeConnectionChanged,
+  appStoreBuild = false,
 }: Props) {
   const [oauthCfg, setOauthCfg] = useState<OAuthProviderConfigDto | null>(null);
   const [oauthGId, setOauthGId] = useState("");
@@ -4589,6 +4591,13 @@ export function Settings({
                 <div className="prefs-form">
                   <span className="prefs-label">Version:</span>
               <div className="prefs-control">
+                {appStoreBuild ? (
+                  <p className="prefs-note">
+                    Current version: <strong>v{__APP_VERSION__}</strong> · Updates are managed
+                    automatically through the Mac App Store.
+                  </p>
+                ) : (
+                  <>
                 <label className="prefs-check">
                   <input
                     type="checkbox"
@@ -4736,8 +4745,12 @@ export function Settings({
                   </details>
                 )}
                 {updateApplyStatus && <p className="prefs-note">{updateApplyStatus}</p>}
+                  </>
+                )}
               </div>
 
+              {!appStoreBuild && (
+                <>
               <span className="prefs-label">Desktop launcher:</span>
               <div className="prefs-control">
                 <button
@@ -4755,6 +4768,8 @@ export function Settings({
                 </button>
                 {updateErr && <p className="prefs-note">{updateErr}</p>}
               </div>
+                </>
+              )}
                 </div>
               </div>
             </div>

@@ -119,6 +119,10 @@ url = { workspace = true }
 name = "lm-mail"
 path = "src/main.rs"
 
+[features]
+# Mac App Store build: hides self-update checks/download prompts (Apple Guideline 2.5.2).
+mas = []
+
 [dev-dependencies]
 # ⚠ `lm-mime` moved to [dependencies] on 2026-09-05 — see the note there. The
 # body tests that needed it still work; a real dependency is available to tests.

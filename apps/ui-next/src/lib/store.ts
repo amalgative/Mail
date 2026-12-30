@@ -2854,6 +2854,36 @@ export async function setWindowTitle(title: string): Promise<void> {
   }
 }
 
+export async function setWindowTheme(theme: "light" | "dark" | "oled"): Promise<void> {
+  const invoke = invoker();
+  if (!invoke) return;
+  try {
+    await invoke("set_window_theme", { theme });
+  } catch {
+    // ignore in non-tauri / headless contexts
+  }
+}
+
+export async function isAppStoreBuild(): Promise<boolean> {
+  const invoke = invoker();
+  if (!invoke) return false;
+  try {
+    return (await invoke("is_app_store_build")) === true;
+  } catch {
+    return false;
+  }
+}
+
+export async function setBadgeCount(count: number | null): Promise<void> {
+  const invoke = invoker();
+  if (!invoke) return;
+  try {
+    await invoke("set_badge_count", { count });
+  } catch {
+    // ignore on platforms / headless contexts that do not support dock badges
+  }
+}
+
 export interface AccountStorageDto {
   readonly accountId: number;
   readonly displayName: string;

@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>ITSAppUsesNonExemptEncryption</key>
+  <false/>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Amalgative Mail connects to local IMAP, SMTP, CalDAV, CardDAV, and optional local Ollama AI servers on your network.</string>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>com.amalgative.mail.mailto</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>mailto</string>
+        <string>amalgative-mail</string>
+      </array>
+    </dict>
+  </array>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>Email Message</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>com.apple.mail.email</string>
+      </array>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>eml</string>
+      </array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>iCalendar Event</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>com.apple.ical.ics</string>
+      </array>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>ics</string>
+      </array>
+    </dict>
+  </array>
+</dict>
+</plist>

@@ -29,7 +29,7 @@ import {
   updateCalendar,
   type TaskDto,
 } from "../lib/store";
-import { buildVideoCallUrl, getVideoProviderPref } from "../lib/videoCall";
+import { buildVideoCallUrl, extractMeetingUrl, getVideoProviderPref } from "../lib/videoCall";
 import {
   COMMON_TIMEZONES,
   getCalendarEventTemplatesPref,
@@ -82,40 +82,6 @@ interface EventDraft {
   isOverride: boolean;
   origStartUtc: number;
   tzid: string;
-}
-
-function extractMeetingUrl(
-  location?: string | null,
-  description?: string | null,
-): { url: string; label: string } | null {
-  const hay = `${location ?? ""}\n${description ?? ""}`;
-  const matches = hay.match(/https:\/\/[^\s<>"')]+/gi);
-  if (!matches) return null;
-  for (const raw of matches) {
-    const cleaned = raw.replace(/[.,;!?]+$/, "");
-    let host = "";
-    try {
-      host = new URL(cleaned).hostname.toLowerCase();
-    } catch {
-      continue;
-    }
-    if (host === "zoom.us" || host.endsWith(".zoom.us")) {
-      return { url: cleaned, label: "Zoom" };
-    }
-    if (host === "meet.google.com") {
-      return { url: cleaned, label: "Google Meet" };
-    }
-    if (host === "teams.microsoft.com" || host === "teams.live.com") {
-      return { url: cleaned, label: "Teams" };
-    }
-    if (host === "webex.com" || host.endsWith(".webex.com")) {
-      return { url: cleaned, label: "Webex" };
-    }
-    if (host === "meet.jit.si") {
-      return { url: cleaned, label: "Jitsi" };
-    }
-  }
-  return null;
 }
 
 function toLocalInputValue(unixSecs: number): string {

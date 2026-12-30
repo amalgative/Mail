@@ -127,6 +127,130 @@ export function buildChatUrl(kind: "teams" | "google_chat", email?: string): str
   return "https://chat.google.com/";
 }
 
+export function extractMeetingUrl(
+  location?: string | null,
+  description?: string | null,
+  customBaseUrl?: string,
+): { url: string; label: string } | null {
+  const hay = `${location ?? ""}\n${description ?? ""}`;
+  const matches = hay.match(/https?:\/\/[^\s<>"')]+/gi);
+  if (!matches) return null;
+  let customHost = "";
+  const rawCustom = (customBaseUrl ?? getVideoCustomBasePref()).trim();
+  if (rawCustom) {
+    try {
+      customHost = new URL(rawCustom).hostname.toLowerCase();
+    } catch {
+      customHost = "";
+    }
+  }
+  for (const raw of matches) {
+    const cleaned = raw.replace(/[.,;!?]+$/, "");
+    let parsed: URL;
+    try {
+      parsed = new URL(cleaned);
+    } catch {
+      continue;
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (customHost && host === customHost) {
+      return { url: cleaned, label: "Huddle" };
+    }
+    if (parsed.protocol !== "https:") continue;
+    if (host === "zoom.us" || host.endsWith(".zoom.us")) {
+      return { url: cleaned, label: "Zoom" };
+    }
+    if (host === "meet.google.com") {
+      return { url: cleaned, label: "Google Meet" };
+    }
+    if (host === "teams.microsoft.com" || host === "teams.live.com") {
+      return { url: cleaned, label: "Teams" };
+    }
+    if (host === "webex.com" || host.endsWith(".webex.com")) {
+      return { url: cleaned, label: "Webex" };
+    }
+    if (host === "meet.jit.si") {
+      return { url: cleaned, label: "Jitsi" };
+    }
+  }
+  return null;
+}
+
+export interface SavedCallRoom {
+  readonly id: string;
+  readonly name: string;
+  readonly url: string;
+  readonly kind: "call" | "chat";
+}
+
+const KV_SAVED_ROOMS = "lm-mail:saved-rooms";
+
+function isSafeHttpUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url.trim());
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+export function listSavedCallRooms(): SavedCallRoom[] {
+  try {
+    const raw = localStorage.getItem(KV_SAVED_ROOMS);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((r): r is SavedCallRoom => {
+      if (!r || typeof r !== "object") return false;
+      const o = r as Record<string, unknown>;
+      return (
+        typeof o.id === "string" &&
+        typeof o.name === "string" &&
+        typeof o.url === "string" &&
+        isSafeHttpUrl(o.url) &&
+        (o.kind === "call" || o.kind === "chat")
+      );
+    });
+  } catch {
+    return [];
+  }
+}
+
+export function saveCallRoom(input: {
+  name: string;
+  url: string;
+  kind: "call" | "chat";
+}): SavedCallRoom | null {
+  const name = input.name.trim();
+  const url = input.url.trim();
+  if (!name || !isSafeHttpUrl(url)) return null;
+  const room: SavedCallRoom = {
+    id: `room-${Date.now()}-${randomSuffix(4)}`,
+    name,
+    url,
+    kind: input.kind,
+  };
+  const next = [room, ...listSavedCallRooms()];
+  try {
+    localStorage.setItem(KV_SAVED_ROOMS, JSON.stringify(next));
+    window.dispatchEvent(new CustomEvent("lm-saved-rooms-changed"));
+  } catch {
+    // ignore storage errors
+  }
+  return room;
+}
+
+export function deleteSavedCallRoom(id: string): SavedCallRoom[] {
+  const next = listSavedCallRooms().filter((r) => r.id !== id);
+  try {
+    localStorage.setItem(KV_SAVED_ROOMS, JSON.stringify(next));
+    window.dispatchEvent(new CustomEvent("lm-saved-rooms-changed"));
+  } catch {
+    // ignore storage errors
+  }
+  return next;
+}
+
 export async function launchExternalCall(url: string): Promise<void> {
   try {
     if (typeof window !== "undefined" && "__TAURI__" in window) {

@@ -18,6 +18,7 @@ import {
   respondToImip,
   saveAttachment,
   setMessagesFlags,
+  setWindowTheme,
   type MessageSummaryDto,
 } from "../lib/store";
 import { printHtmlDocument } from "../lib/printMessages";
@@ -86,6 +87,11 @@ export function PopoutReader({ messageId }: { readonly messageId: number }) {
   const [noteSaved, setNoteSaved] = useState<string>(() => getMessageNote(messageId));
 
   useEffect(() => {
+    const t = new URLSearchParams(location.search).get("theme");
+    if (t === "light" || t === "dark" || t === "oled") {
+      document.documentElement.setAttribute("data-theme", t);
+      void setWindowTheme(t);
+    }
     const syncPin = () => setPinned(isMessagePinned(messageId));
     const syncTags = () => setMsgTagsMap(getMessageTagsMap());
     const syncNote = () => {

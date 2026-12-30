@@ -4,6 +4,7 @@ import type { MessageBody } from "../ipc/MessageBody";
 import type { ImipInvite } from "../ipc/ImipInvite";
 import type { ThreadMember } from "../ipc/ThreadMember";
 import { parseParties, partyLabel, type HeaderAddressMode } from "../lib/format";
+import { fmtKeyCombo } from "../lib/menus";
 import { FLAG_COLOURS, flagColourHex, flagColourLabel } from "../lib/flags";
 import {
   buildVideoCallUrl,
@@ -11,6 +12,7 @@ import {
   launchExternalCall,
 } from "../lib/videoCall";
 import {
+  getAccountAliases,
   getAccountColoursMap,
   getMessageNote,
   getQuickReplyChipsPref,
@@ -40,6 +42,7 @@ import {
   exportMessagesMbox,
   exportMessagesPrintHtml,
   findInMessage,
+  loadOccurrences,
   openAmalgativeUri,
   previewSenderCleanup,
   sendReadReceipt,
@@ -101,7 +104,22 @@ interface Props {
   readonly onSaveAllAttachments?: (messageId: number, partIds: readonly number[]) => Promise<void>;
   readonly onOpenAttachment?: (messageId: number, partId: number) => void;
   readonly onDownloadAttachment?: (messageId: number, partId: number) => Promise<void>;
-  readonly onQuickReply?: (messageId: number, text: string, mode: "reply" | "reply_all") => Promise<void>;
+  readonly onQuickReply?: (
+    messageId: number,
+    text: string,
+    mode: "reply" | "reply_all",
+    opts?: {
+      accountId?: number;
+      fromEmail?: string;
+      cc?: readonly string[];
+      bcc?: readonly string[];
+    },
+  ) => Promise<void>;
+  readonly replyAccounts?: readonly {
+    readonly id: number;
+    readonly email: string;
+    readonly displayName: string;
+  }[];
   readonly onPopOutReply?: (messageId: number, text: string, mode: "reply" | "reply_all") => void;
   readonly onReply?: () => void;
   readonly onReplyAll?: () => void;
@@ -180,7 +198,7 @@ export function ReadingPane({
   onSetFlagColour, onBlockSender, onUnsubscribe, onOneClickUnsubscribe, threadMembers, activeThreadMsgId, onSelectThreadMessage,
   isJunkMailbox = false, onMarkNotJunk,
   onSnooze, onSetFollowUp, onMoveTo, moveTargets,
-  onSaveAttachment, onSaveAllAttachments, onOpenAttachment, onDownloadAttachment, onQuickReply, onPopOutReply, onReply, onReplyAll, onForward, onExportEml, onViewSource,
+  onSaveAttachment, onSaveAllAttachments, onOpenAttachment, onDownloadAttachment, onQuickReply, replyAccounts, onPopOutReply, onReply, onReplyAll, onForward, onExportEml, onViewSource,
   onPreviewAttachment, onForwardAsAttachment, onCreateEventFromMessage, onAddToTasks, darkTheme = true, darkMessages = false, onToggleDarkMessages, headerAddressMode, compactMsgButtons = false, onToggleCompactMsgButtons, showAccountBadge = false, findOpenTick = 0, onCreateRuleFromMessage, onFilterFromSender, onComposeToAddr, onAddContactFromSender, contactLookup, storeBacked,
   isMuted, onToggleMuteThread, mailTags, activeTagIds, onToggleTag, onBulkToggleTag, onCleanupSender,
   focusMode = false, onToggleFocusMode, onPrevMessage, onNextMessage, onSelectAll, onSelectUnread, onInvertSelection, onClearSelection, onSetThreadRead,
@@ -246,6 +264,17 @@ export function ReadingPane({
   const [quickMode, setQuickMode] = useState<"reply" | "reply_all">("reply");
   const [quickFocused, setQuickFocused] = useState(false);
   const [quickSending, setQuickSending] = useState(false);
+  const [quickExtraOpen, setQuickExtraOpen] = useState(false);
+  const [quickCc, setQuickCc] = useState("");
+  const [quickBcc, setQuickBcc] = useState("");
+  const [quickFromKey, setQuickFromKey] = useState("");
+  const [imipConflicts, setImipConflicts] = useState<
+    {
+      loading: boolean;
+      overlaps: readonly { summary: string; startUtc: number; endUtc: number }[];
+      adjacent: string | null;
+    } | null
+  >(null);
   const [quickChips, setQuickChips] = useState<string[]>(() => getQuickReplyChipsPref());
   const [msgNoteOpen, setMsgNoteOpen] = useState(false);
   const [msgNoteText, setMsgNoteText] = useState("");
@@ -256,6 +285,45 @@ export function ReadingPane({
   );
   const [, setFlagLabelTick] = useState(0);
   const [acctColours, setAcctColours] = useState<Record<string, string>>(() => getAccountColoursMap());
+  useEffect(() => {
+    if (!storeBacked || !imip || imip.isAllDay) {
+      setImipConflicts(null);
+      return;
+    }
+    const start = Number(imip.startUtc);
+    const end = Number(imip.endUtc) > start ? Number(imip.endUtc) : start + 1800;
+    let live = true;
+    setImipConflicts({ loading: true, overlaps: [], adjacent: null });
+    void loadOccurrences(start - 7200, end + 7200)
+      .then((rows) => {
+        if (!live) return;
+        if (!rows) {
+          setImipConflicts(null);
+          return;
+        }
+        const overlaps: { summary: string; startUtc: number; endUtc: number }[] = [];
+        let adjacent: string | null = null;
+        for (const o of rows) {
+          if (o.isAllDay) continue;
+          if (imip.uid && o.uid === imip.uid) continue;
+          const os = Number(o.startUtc);
+          const oe = Number(o.endUtc);
+          if (os < end && oe > start) {
+            overlaps.push({ summary: o.summary || "Busy", startUtc: os, endUtc: oe });
+          } else if (!adjacent && (Math.abs(oe - start) <= 1800 || Math.abs(os - end) <= 1800)) {
+            adjacent = o.summary || "Event";
+          }
+        }
+        setImipConflicts({ loading: false, overlaps, adjacent });
+      })
+      .catch(() => {
+        if (live) setImipConflicts(null);
+      });
+    return () => {
+      live = false;
+    };
+  }, [storeBacked, imip]);
+
   useEffect(() => {
     const syncChips = () => setQuickChips(getQuickReplyChipsPref());
     const syncFlags = () => setFlagLabelTick((n) => n + 1);
@@ -917,7 +985,7 @@ export function ReadingPane({
             <span><kbd className="rp-kbd-hint">J</kbd>/<kbd className="rp-kbd-hint">K</kbd> Navigate</span>
             <span><kbd className="rp-kbd-hint">C</kbd> Compose</span>
             <span><kbd className="rp-kbd-hint">/</kbd> Search</span>
-            <span><kbd className="rp-kbd-hint">Ctrl+K</kbd> Commands</span>
+            <span><kbd className="rp-kbd-hint">{fmtKeyCombo("Mod+K")}</kbd> Commands</span>
           </div>
         </div>
       </div>
@@ -1868,7 +1936,9 @@ export function ReadingPane({
                       onToggleFocusMode();
                     }}
                   >
-                    {focusMode ? "Exit Focus Reading (Ctrl+Shift+M)" : "Focus Reading (Ctrl+Shift+M)"}
+                    {focusMode
+                      ? `Exit Focus Reading (${fmtKeyCombo("Mod+Shift+M")})`
+                      : `Focus Reading (${fmtKeyCombo("Mod+Shift+M")})`}
                   </button>
                 )}
                 <div className="rp-more-row">
@@ -1974,8 +2044,8 @@ export function ReadingPane({
               type="button"
               className={`rp-act-btn${findOpen ? " is-active" : ""}`}
               aria-label="Find in message"
-              title="Find in message (Ctrl+Shift+F)"
-              data-tip="Find (Ctrl+Shift+F)"
+              title={`Find in message (${fmtKeyCombo("Mod+Shift+F")})`}
+              data-tip={`Find (${fmtKeyCombo("Mod+Shift+F")})`}
               onClick={() => {
                 if (findOpen) {
                   closeFind();
@@ -2615,6 +2685,38 @@ export function ReadingPane({
             </div>
           )}
           {imip.updateDiff && <div className="imip-diff">{imip.updateDiff}</div>}
+          {imipConflicts && !imipConflicts.loading && (
+            <div
+              className={`imip-conflict-strip${imipConflicts.overlaps.length > 0 ? " is-conflict" : " is-free"}`}
+              role="status"
+            >
+              <span className="imip-conflict-dot" aria-hidden="true" />
+              {imipConflicts.overlaps.length > 0 ? (
+                <span>
+                  Conflicts with{" "}
+                  <strong>{imipConflicts.overlaps[0]!.summary}</strong> (
+                  {new Date(imipConflicts.overlaps[0]!.startUtc * 1000).toLocaleTimeString([], {
+                    hour: "numeric",
+                    minute: "2-digit",
+                  })}
+                  –
+                  {new Date(imipConflicts.overlaps[0]!.endUtc * 1000).toLocaleTimeString([], {
+                    hour: "numeric",
+                    minute: "2-digit",
+                  })}
+                  )
+                  {imipConflicts.overlaps.length > 1
+                    ? ` +${imipConflicts.overlaps.length - 1} more`
+                    : ""}
+                </span>
+              ) : (
+                <span>
+                  No conflicts on your calendar
+                  {imipConflicts.adjacent ? ` · Back-to-back with ${imipConflicts.adjacent}` : ""}
+                </span>
+              )}
+            </div>
+          )}
           {(imip.method === "REQUEST" || imip.method === "PUBLISH") && (
             <div className="imip-actions">
               {(
@@ -3040,9 +3142,68 @@ export function ReadingPane({
         const hasMultipleRecipients = countAddrs(body.toAddrs) + countAddrs(body.ccAddrs) > 1;
         const replyTarget = body.senderDisplay || body.senderAddr || m.from.name || m.from.addr;
         const lineCount = quickText.split("\n").length;
-        const rows = quickFocused || quickText ? Math.min(6, Math.max(2, lineCount)) : 1;
+        const expanded = quickFocused || quickText.length > 0 || quickExtraOpen;
+        const rows = expanded ? Math.min(6, Math.max(2, lineCount)) : 1;
+        const senderOptions: { key: string; accountId: number; email: string; label: string }[] = [];
+        for (const acct of replyAccounts ?? []) {
+          senderOptions.push({
+            key: `${acct.id}:${acct.email}`,
+            accountId: acct.id,
+            email: acct.email,
+            label: acct.email,
+          });
+          for (const alias of getAccountAliases(String(acct.id))) {
+            if (alias.email && alias.email.toLowerCase() !== acct.email.toLowerCase()) {
+              senderOptions.push({
+                key: `${acct.id}:${alias.email}`,
+                accountId: acct.id,
+                email: alias.email,
+                label: alias.name ? `${alias.name} <${alias.email}>` : alias.email,
+              });
+            }
+          }
+        }
+        const activeSenderOpt =
+          senderOptions.find((o) => o.key === quickFromKey) ??
+          senderOptions.find(
+            (o) =>
+              m.accountId !== undefined &&
+              o.accountId === m.accountId &&
+              o.email.toLowerCase() === (body.accountEmail ?? "").toLowerCase(),
+          ) ??
+          senderOptions.find((o) => m.accountId !== undefined && o.accountId === m.accountId);
+        const parseExtraAddrs = (raw: string): string[] =>
+          raw
+            .split(/[,\n;]/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+        const submitQuickReply = () => {
+          if (!quickText.trim() || quickSending) return;
+          setQuickSending(true);
+          const ccList = quickCc.trim() ? parseExtraAddrs(quickCc) : undefined;
+          const bccList = quickBcc.trim() ? parseExtraAddrs(quickBcc) : undefined;
+          const opts =
+            activeSenderOpt || ccList || bccList
+              ? {
+                  ...(activeSenderOpt
+                    ? { accountId: activeSenderOpt.accountId, fromEmail: activeSenderOpt.email }
+                    : {}),
+                  ...(ccList ? { cc: ccList } : {}),
+                  ...(bccList ? { bcc: bccList } : {}),
+                }
+              : undefined;
+          void onQuickReply(Number(body.messageId), quickText, quickMode, opts)
+            .then(() => {
+              setQuickText("");
+              setQuickCc("");
+              setQuickBcc("");
+              setQuickExtraOpen(false);
+              setQuickFocused(false);
+            })
+            .finally(() => setQuickSending(false));
+        };
         return (
-          <div className={`quick-reply${quickFocused || quickText ? " is-expanded" : ""}`} role="region" aria-label="Quick reply">
+          <div className={`quick-reply${expanded ? " is-expanded" : ""}`} role="region" aria-label="Quick reply">
             <div className="quick-reply-head">
               <div className="quick-reply-modes" role="tablist" aria-label="Reply mode">
                 <button
@@ -3077,6 +3238,32 @@ export function ReadingPane({
               <span className="quick-reply-target" title={replyTarget}>
                 {quickMode === "reply_all" ? "Replying to all" : `Replying to ${replyTarget}`}
               </span>
+              {expanded && senderOptions.length > 1 && (
+                <select
+                  className="quick-reply-from"
+                  aria-label="Send reply from"
+                  value={activeSenderOpt?.key ?? senderOptions[0]!.key}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onChange={(e) => setQuickFromKey(e.currentTarget.value)}
+                >
+                  {senderOptions.map((o) => (
+                    <option key={o.key} value={o.key}>
+                      From: {o.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {expanded && (
+                <button
+                  type="button"
+                  className={`quick-reply-expand${quickExtraOpen ? " is-active" : ""}`}
+                  title="Add CC or BCC recipients"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setQuickExtraOpen((v) => !v)}
+                >
+                  <span>CC/BCC</span>
+                </button>
+              )}
               {onPopOutReply && (
                 <button
                   type="button"
@@ -3097,7 +3284,29 @@ export function ReadingPane({
                 </button>
               )}
             </div>
-            {(quickFocused || quickText) && quickChips.length > 0 && (
+            {expanded && quickExtraOpen && (
+              <div className="quick-reply-extra">
+                <input
+                  type="text"
+                  className="quick-reply-addr-input"
+                  aria-label="Quick reply CC"
+                  placeholder="CC: comma-separated emails…"
+                  value={quickCc}
+                  onFocus={() => setQuickFocused(true)}
+                  onChange={(e) => setQuickCc(e.currentTarget.value)}
+                />
+                <input
+                  type="text"
+                  className="quick-reply-addr-input"
+                  aria-label="Quick reply BCC"
+                  placeholder="BCC: comma-separated emails…"
+                  value={quickBcc}
+                  onFocus={() => setQuickFocused(true)}
+                  onChange={(e) => setQuickBcc(e.currentTarget.value)}
+                />
+              </div>
+            )}
+            {expanded && quickChips.length > 0 && (
               <div className="quick-reply-chips" role="group" aria-label="Quick reply snippets">
                 {quickChips.map((chip) => (
                   <button
@@ -3118,7 +3327,11 @@ export function ReadingPane({
             <textarea
               ref={quickAreaRef}
               rows={rows}
-              placeholder={quickMode === "reply_all" ? "Quick reply all… (Ctrl+Enter to send)" : "Quick reply… (Ctrl+Enter to send)"}
+              placeholder={
+                quickMode === "reply_all"
+                  ? `Quick reply all… (${fmtKeyCombo("Mod+Enter")} to send)`
+                  : `Quick reply… (${fmtKeyCombo("Mod+Enter")} to send)`
+              }
               value={quickText}
               onFocus={() => setQuickFocused(true)}
               onBlur={() => setQuickFocused(false)}
@@ -3130,35 +3343,22 @@ export function ReadingPane({
                 }
                 if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && quickText.trim() && !quickSending) {
                   e.preventDefault();
-                  setQuickSending(true);
-                  void onQuickReply(Number(body.messageId), quickText, quickMode)
-                    .then(() => {
-                      setQuickText("");
-                      setQuickFocused(false);
-                    })
-                    .finally(() => setQuickSending(false));
+                  submitQuickReply();
                 }
               }}
             />
-            {(quickFocused || quickText) && (
+            {expanded && (
               <div className="quick-reply-foot">
-                <span className="quick-reply-hint">Ctrl+Enter to send · Queued with Undo Send</span>
+                <span className="quick-reply-hint">
+                  {fmtKeyCombo("Mod+Enter")} to send · Queued with Undo Send
+                </span>
                 <div className="quick-reply-actions">
                   <button
                     type="button"
                     className="btn primary"
                     disabled={!quickText.trim() || quickSending}
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => {
-                      if (!quickText.trim() || quickSending) return;
-                      setQuickSending(true);
-                      void onQuickReply(Number(body.messageId), quickText, quickMode)
-                        .then(() => {
-                          setQuickText("");
-                          setQuickFocused(false);
-                        })
-                        .finally(() => setQuickSending(false));
-                    }}
+                    onClick={submitQuickReply}
                   >
                     {quickSending ? "Sending…" : "Send"}
                   </button>

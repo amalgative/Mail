@@ -746,9 +746,13 @@ fn build_macos_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<t
         MenuItem::with_id(app, id, text, true, accel)
     }
 
-    let app_menu = SubmenuBuilder::new(app, "Amalgative Mail")
-        .item(&mi(app, "app.about", "About Amalgative Mail", None)?)
-        .item(&mi(app, "app.check_updates", "Check for Updates…", None)?)
+    let mut app_builder = SubmenuBuilder::new(app, "Amalgative Mail")
+        .item(&mi(app, "app.about", "About Amalgative Mail", None)?);
+    if updater::detect_install_method().0 != "mas" {
+        app_builder =
+            app_builder.item(&mi(app, "app.check_updates", "Check for Updates…", None)?);
+    }
+    let app_menu = app_builder
         .separator()
         .item(&mi(app, "app.settings", "Settings…", Some("CmdOrCtrl+,"))?)
         .separator()
@@ -806,6 +810,7 @@ fn build_macos_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<t
             Some("CmdOrCtrl+3"),
         )?)
         .item(&mi(app, "view.mode.tasks", "Tasks", Some("CmdOrCtrl+4"))?)
+        .item(&mi(app, "view.call_chat", "Calls & Chat", None)?)
         .item(&mi(app, "view.attachments", "Attachments Browser", None)?)
         .item(&mi(app, "view.insights", "Mail Insights & Hygiene", None)?)
         .separator()
@@ -911,7 +916,7 @@ fn build_macos_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<t
             app,
             "message.archive",
             "Archive",
-            Some("CmdOrCtrl+Alt+A"),
+            Some("Ctrl+Cmd+A"),
         )?)
         .item(&mi(
             app,
@@ -5790,6 +5795,27 @@ fn set_window_title(window: tauri::WebviewWindow, title: String) -> Result<(), S
 }
 
 #[tauri::command]
+fn set_window_theme(window: tauri::WebviewWindow, theme: String) -> Result<(), String> {
+    let target = match theme.as_str() {
+        "light" => Some(tauri::Theme::Light),
+        "dark" | "oled" => Some(tauri::Theme::Dark),
+        _ => None,
+    };
+    window.set_theme(target).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn is_app_store_build() -> bool {
+    updater::detect_install_method().0 == "mas"
+}
+
+#[tauri::command]
+fn set_badge_count(window: tauri::WebviewWindow, count: Option<i64>) -> Result<(), String> {
+    let _ = window.set_badge_count(count);
+    Ok(())
+}
+
+#[tauri::command]
 async fn list_contacts(
     state: tauri::State<'_, StoreHandles>,
 ) -> Result<Vec<contacts::ContactInfo>, String> {
@@ -9287,6 +9313,9 @@ fn main() {
             delete_identity,
             search_imap_server,
             set_window_title,
+            set_window_theme,
+            is_app_store_build,
+            set_badge_count,
             get_storage_breakdown,
             compact_storage_db,
             sweep_orphan_blobs,

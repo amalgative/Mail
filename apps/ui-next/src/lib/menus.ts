@@ -59,6 +59,7 @@ export interface MenuActions {
   readonly openAttachments?: () => void;
   readonly openInsights?: () => void;
   readonly openTasks?: () => void;
+  readonly openCallChat?: () => void;
   readonly setInboxCategories?: (on: boolean) => void;
   readonly syncAllDav?: () => void;
   readonly toggleWorkOffline?: () => void;
@@ -97,6 +98,45 @@ export function isMacPlatform(): boolean {
 /** `⌘` on macOS, `Ctrl` on Linux/Windows KDE, `Super` elsewhere — 03 §12. Rendered, not guessed. */
 export const modLabel = (m: "ctrl" | "super"): string =>
   isMacPlatform() ? "⌘" : m === "ctrl" ? "Ctrl" : "Super";
+
+/**
+ * Formats a canonical shortcut combo (e.g. `"Mod+Shift+F"`, `"Mod+Enter"`)
+ * into native macOS glyphs (`⇧⌘F`, `⌘↩`) on macOS or `Ctrl+Shift+F` / `Super+...`
+ * on Linux/Windows.
+ */
+export function fmtKeyCombo(combo: string, modifier: "ctrl" | "super" = "ctrl"): string {
+  const parts = combo.split("+").filter(Boolean);
+  if (isMacPlatform()) {
+    let ctrl = false;
+    let alt = false;
+    let shift = false;
+    let cmd = false;
+    let key = "";
+    for (const raw of parts) {
+      const low = raw.toLowerCase();
+      if (low === "mod" || low === "cmd" || low === "super" || low === "meta") {
+        cmd = true;
+      } else if (low === "ctrl" || low === "control") {
+        ctrl = true;
+      } else if (low === "alt" || low === "opt" || low === "option") {
+        alt = true;
+      } else if (low === "shift") {
+        shift = true;
+      } else if (low === "enter" || low === "return") {
+        key = "↩";
+      } else if (low === "backspace" || low === "delete") {
+        key = "⌫";
+      } else {
+        key = raw.length === 1 ? raw.toUpperCase() : raw;
+      }
+    }
+    return `${ctrl ? "⌃" : ""}${alt ? "⌥" : ""}${shift ? "⇧" : ""}${cmd ? "⌘" : ""}${key}`;
+  }
+  const mod = modLabel(modifier);
+  return parts
+    .map((p) => (p.toLowerCase() === "mod" ? mod : p))
+    .join("+");
+}
 
 /**
  * The menu tree, rebuilt from state on every render.
@@ -146,7 +186,7 @@ export function buildMenus(s: MenuState, a: MenuActions): Menu[] {
           ? [{ kind: "item" as const, label: "Profiles…", run: a.openProfilesSettings }]
           : []),
         ...(a.openCommandPalette
-          ? [{ kind: "item" as const, label: "Command Palette…", accel: "Ctrl+K", run: a.openCommandPalette }]
+          ? [{ kind: "item" as const, label: "Command Palette…", accel: fmtKeyCombo("Mod+K", s.modifier), run: a.openCommandPalette }]
           : []),
         ...(a.toggleWorkOffline
           ? [
@@ -205,10 +245,13 @@ export function buildMenus(s: MenuState, a: MenuActions): Menu[] {
         {
           kind: "item",
           label: "Tasks",
-          accel: `${mod}+4`,
+          accel: fmtKeyCombo("Mod+4", s.modifier),
           checked: s.mode === "tasks",
           run: () => a.setMode("tasks"),
         },
+        ...(a.openCallChat
+          ? [{ kind: "item" as const, label: "Calls & Chat", run: a.openCallChat }]
+          : []),
         ...(a.openAttachments
           ? [{ kind: "item" as const, label: "Attachments Browser", run: a.openAttachments }]
           : []),
@@ -391,7 +434,7 @@ export function buildMenus(s: MenuState, a: MenuActions): Menu[] {
         {
           kind: "item",
           label: "Archive",
-          accel: s.modifier === "ctrl" ? "Ctrl+Alt+A" : "Ctrl+Super+A",
+          accel: isMacPlatform() ? "⌃⌘A" : s.modifier === "ctrl" ? "Ctrl+Alt+A" : "Ctrl+Super+A",
           ...(a.archiveSelected ? { run: a.archiveSelected } : { unavailable: "select a message" }),
         },
         {

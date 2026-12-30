@@ -28,6 +28,7 @@ import { markdownToSafeHtml } from "../lib/markdown";
 import { evaluateComposeSafety } from "../lib/composeSafety";
 import { computeFreeSlots, formatAvailabilityText } from "../lib/availability";
 import { buildVideoCallUrl, getVideoProviderPref } from "../lib/videoCall";
+import { fmtKeyCombo } from "../lib/menus";
 import {
   amalgativeGetConfig,
   amalgativeOffloadAttachment,
@@ -42,6 +43,7 @@ import {
   pickLocalPath,
   sendMicrosoftGraphMail,
   setFollowUp,
+  setWindowTheme,
   suggestRecipients,
   type AmalgativeConfigDto,
   type CryptoKeyInfo,
@@ -482,6 +484,7 @@ const isTheme = (v: string | null | undefined): v is ComposeTheme =>
  */
 function applyTheme(mode: ComposeTheme) {
   document.documentElement.setAttribute("data-theme", mode);
+  void setWindowTheme(mode);
 }
 
 {
@@ -2365,7 +2368,7 @@ export function Compose() {
                       setPastePlainPref(next);
                     }}
                   />
-                  <span>Always paste as plain text (Ctrl+Shift+V)</span>
+                  <span>Always paste as plain text ({fmtKeyCombo("Mod+Shift+V")})</span>
                 </label>
                 <div className="msep" />
                 <button

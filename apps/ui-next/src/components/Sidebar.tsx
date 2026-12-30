@@ -202,6 +202,10 @@ interface Props {
   readonly onCreateTag?: (name: string, colour: string) => void;
   readonly onDeleteTag?: (tagId: string) => void;
   readonly onDropMessagesOnTag?: (ids: readonly number[], tagId: string) => void;
+  readonly onDropMessagesOnFavorite?: (
+    ids: readonly number[],
+    fav: "flagged" | "archive" | "trash" | "junk",
+  ) => void;
   readonly scheduledOpen?: boolean;
   readonly onSelectMentions?: () => void;
   readonly mentionsOpen?: boolean;
@@ -732,11 +736,37 @@ export function Sidebar(p: Props) {
         </div>,
         <div
           key="fav-flagged"
-          className="row"
+          className={`row${dropTargetId === -1001 ? " drop-target" : ""}`}
           role="button"
           tabIndex={0}
           aria-selected={!p.scheduledOpen && !p.snoozedOpen && p.unifiedView === "flagged"}
           onClick={() => p.onSelectUnified!("flagged")}
+          onDragOver={(e) => {
+            if (!p.onDropMessagesOnFavorite) return;
+            if (e.dataTransfer.types.includes("application/x-lm-message-ids")) {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = "move";
+              if (dropTargetId !== -1001) setDropTargetId(-1001);
+            }
+          }}
+          onDragLeave={() => {
+            if (dropTargetId === -1001) setDropTargetId(null);
+          }}
+          onDrop={(e) => {
+            setDropTargetId(null);
+            if (!p.onDropMessagesOnFavorite) return;
+            const raw = e.dataTransfer.getData("application/x-lm-message-ids");
+            if (!raw) return;
+            e.preventDefault();
+            try {
+              const ids = JSON.parse(raw) as number[];
+              if (Array.isArray(ids) && ids.length > 0) {
+                p.onDropMessagesOnFavorite(ids, "flagged");
+              }
+            } catch {
+              // ignore malformed payload
+            }
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();

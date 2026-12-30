@@ -1669,6 +1669,17 @@ function Row(props: {
         const ids = p.selection.has(m.id) ? [...p.selection] : [m.id];
         e.dataTransfer.setData("application/x-lm-message-ids", JSON.stringify(ids));
         e.dataTransfer.effectAllowed = "move";
+        try {
+          const badge = document.createElement("div");
+          badge.className = "ml-drag-badge";
+          badge.textContent =
+            ids.length === 1 ? "Moving 1 message" : `Moving ${ids.length} messages`;
+          document.body.appendChild(badge);
+          e.dataTransfer.setDragImage(badge, 16, 14);
+          window.setTimeout(() => badge.remove(), 0);
+        } catch {
+          // ignore if drag image unsupported
+        }
       }}
       onClick={(e) =>
         p.onSelect(m.id, { range: e.shiftKey, toggle: e.ctrlKey || e.metaKey })

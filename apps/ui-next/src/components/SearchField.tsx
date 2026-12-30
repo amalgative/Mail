@@ -19,6 +19,7 @@ interface Props {
    * renders no list, which is the same reason `scope` is optional. */
   readonly suggest?: (prefix: string) => Promise<SearchSuggestionGroup[]>;
   readonly onSaveSearch?: () => void;
+  readonly onFocusChange?: (focused: boolean) => void;
 }
 
 const SCOPES: readonly { id: Scope; label: string }[] = [
@@ -81,7 +82,15 @@ function saveRecentSearches(entries: readonly RecentSearchEntry[]): void {
   }
 }
 
-export function SearchField({ query, onChange, scope, onScope, suggest, onSaveSearch }: Props) {
+export function SearchField({
+  query,
+  onChange,
+  scope,
+  onScope,
+  suggest,
+  onSaveSearch,
+  onFocusChange,
+}: Props) {
   const [raw, setRaw] = useState("");
   const [recent, setRecent] = useState<RecentSearchEntry[]>(() => loadRecentSearches());
   const [saved, setSaved] = useState<SavedSearchEntry[]>(() => getSavedSearches());
@@ -319,8 +328,14 @@ export function SearchField({ query, onChange, scope, onScope, suggest, onSaveSe
         aria-label="Search mail"
         placeholder="Search"
         value={raw}
-        onFocus={() => setFocused(true)}
-        onBlur={() => setFocused(false)}
+        onFocus={() => {
+          setFocused(true);
+          onFocusChange?.(true);
+        }}
+        onBlur={() => {
+          setFocused(false);
+          onFocusChange?.(false);
+        }}
         onChange={(e) => {
           const next = absorbToken(query, e.target.value);
           setRaw(next.rest);

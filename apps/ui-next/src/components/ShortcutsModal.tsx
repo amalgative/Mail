@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { modLabel } from "../lib/menus";
+import { fmtKeyCombo, isMacPlatform, modLabel } from "../lib/menus";
 import { getShortcutPrefs } from "../lib/prefs";
 import { resolveSingleKeyMap, SINGLE_KEY_LABELS } from "../lib/shortcuts";
 import { printHtmlDocument } from "../lib/printMessages";
@@ -58,13 +58,17 @@ export function ShortcutsModal({
       { group: "Mail", keys: `${mod}+Shift+T`, desc: "Set 3-day follow-up reminder" },
       {
         group: "Mail",
-        keys: modifier === "ctrl" ? "Ctrl+Alt+A" : "Ctrl+Super+A",
+        keys: isMacPlatform()
+          ? "⌃⌘A"
+          : modifier === "ctrl"
+            ? "Ctrl+Alt+A"
+            : "Ctrl+Super+A",
         desc: "Archive selected message(s)",
       },
       { group: "Mail", keys: `${mod}+Backspace`, desc: "Delete selected message(s)" },
       { group: "Mail", keys: "V", desc: "Quick-move selected message(s) to folder" },
       { group: "Mail", keys: "L", desc: "Quick-tag selected message(s)" },
-      { group: "Mail", keys: `${mod}+Enter`, desc: "Send quick inline reply" },
+      { group: "Mail", keys: fmtKeyCombo("Mod+Enter", modifier), desc: "Send quick inline reply" },
 
       { group: "Compose", keys: `${mod}+Shift+D`, desc: "Send message" },
       { group: "Compose", keys: `${mod}+B`, desc: "Bold text" },

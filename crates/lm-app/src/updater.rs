@@ -58,6 +58,16 @@ const PENDING_CLEANUP_FILE: &str = "pending-update-cleanup.json";
 pub fn detect_install_method() -> (&'static str, Option<String>) {
     #[cfg(target_os = "macos")]
     {
+        let has_receipt = std::env::current_exe()
+            .ok()
+            .and_then(|p| {
+                p.parent()
+                    .map(|d| d.join("../_MASReceipt/receipt").exists())
+            })
+            .unwrap_or(false);
+        if cfg!(feature = "mas") || has_receipt {
+            return ("mas", None);
+        }
         return ("macos", None);
     }
     #[cfg(target_os = "windows")]
@@ -322,6 +332,19 @@ pub fn check_for_updates(
 ) -> Result<UpdateCheckResultDto, String> {
     let settings = get_ai_settings(conn).map_err(|e| e.to_string())?;
     let (install_method, upgrade_hint) = detect_install_method();
+    if install_method == "mas" {
+        return Ok(UpdateCheckResultDto {
+            current_version: current_version.into(),
+            latest_version: None,
+            update_available: false,
+            blocked_reason: Some("Updates are managed by the Mac App Store.".into()),
+            release_notes: None,
+            writable: false,
+            mode: "store-managed".into(),
+            install_method: "mas".into(),
+            upgrade_hint: None,
+        });
+    }
     if settings.egress_mode == "local-only" {
         return Ok(UpdateCheckResultDto {
             current_version: current_version.into(),
