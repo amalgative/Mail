@@ -2457,6 +2457,91 @@ export async function amalgativeMarkMentionRead(id: string): Promise<void> {
   await invoke("amalgative_mark_mention_read", { id });
 }
 
+export interface AmalgativeChatRoomDto {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: string;
+  readonly unread: number;
+  readonly huddleUrl: string | null;
+  readonly projectId: string | null;
+}
+
+export interface AmalgativeChatMessageDto {
+  readonly id: string;
+  readonly roomId: string;
+  readonly senderName: string;
+  readonly senderEmail: string | null;
+  readonly body: string;
+  readonly createdAt: number;
+  readonly threadEmailRef: string | null;
+}
+
+export interface AmalgativeChatPageDto {
+  readonly messages: readonly AmalgativeChatMessageDto[];
+  readonly hasMore: boolean;
+}
+
+export interface AmalgativeHuddleDto {
+  readonly huddleId: string;
+  readonly joinUrl: string;
+  readonly expiresAt: number | null;
+}
+
+export interface AmalgativeHuddleStartedEventDto {
+  readonly roomId: string | null;
+  readonly huddleId: string;
+  readonly title: string;
+  readonly joinUrl: string;
+}
+
+export async function amalgativeListChatRooms(): Promise<readonly AmalgativeChatRoomDto[]> {
+  const invoke = invoker();
+  if (!invoke) return [];
+  return (await invoke("amalgative_list_chat_rooms")) as AmalgativeChatRoomDto[];
+}
+
+export async function amalgativeListChatMessages(
+  roomId: string,
+  before?: string | null,
+  limit = 50,
+): Promise<AmalgativeChatPageDto> {
+  const invoke = invoker();
+  if (!invoke) return { messages: [], hasMore: false };
+  return (await invoke("amalgative_list_chat_messages", {
+    roomId,
+    before: before ?? null,
+    limit,
+  })) as AmalgativeChatPageDto;
+}
+
+export async function amalgativePostChatMessage(
+  roomId: string,
+  body: string,
+  threadEmailRef?: string | null,
+): Promise<AmalgativeChatMessageDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("amalgative_post_chat_message", {
+    roomId,
+    body,
+    threadEmailRef: threadEmailRef ?? null,
+  })) as AmalgativeChatMessageDto;
+}
+
+export async function amalgativeStartHuddle(
+  title: string,
+  roomId?: string | null,
+  participants: readonly string[] = [],
+): Promise<AmalgativeHuddleDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("amalgative_start_huddle", {
+    title,
+    roomId: roomId ?? null,
+    participants: [...participants],
+  })) as AmalgativeHuddleDto;
+}
+
 export interface FindInMessageResult {
   readonly count: number;
   readonly activeIndex: number;

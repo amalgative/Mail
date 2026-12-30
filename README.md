@@ -11,15 +11,15 @@ Amalgative Mail stores your mail, schedules, and contacts locally on your machin
 
 | Platform / Format | Primary | Alternate / Arch | Notes |
 | --- | --- | --- | --- |
-| **Linux AppImage** | [Amalgative-Mail-0.2.68-x86_64.AppImage](https://github.com/amalgative/Mail/releases/download/v0.2.68/Amalgative-Mail-0.2.68-x86_64.AppImage) | [Amalgative-Mail-0.2.68-aarch64.AppImage](https://github.com/amalgative/Mail/releases/download/v0.2.68/Amalgative-Mail-0.2.68-aarch64.AppImage) | Portable single-file binary (recommended for most Linux users) |
-| **Debian / Ubuntu (`.deb`)** | [Amalgative-Mail-0.2.68-amd64.deb](https://github.com/amalgative/Mail/releases/download/v0.2.68/Amalgative-Mail-0.2.68-amd64.deb) | [Amalgative-Mail-0.2.68-arm64.deb](https://github.com/amalgative/Mail/releases/download/v0.2.68/Amalgative-Mail-0.2.68-arm64.deb) | No FUSE required |
-| **Fedora / RHEL / openSUSE (`.rpm`)** | [Amalgative-Mail-0.2.68-x86_64.rpm](https://github.com/amalgative/Mail/releases/download/v0.2.68/Amalgative-Mail-0.2.68-x86_64.rpm) | [Amalgative-Mail-0.2.68-aarch64.rpm](https://github.com/amalgative/Mail/releases/download/v0.2.68/Amalgative-Mail-0.2.68-aarch64.rpm) | No FUSE required |
-| **Flatpak (`.flatpak`)** | [Amalgative-Mail-0.2.68-x86_64.flatpak](https://github.com/amalgative/Mail/releases/download/v0.2.68/Amalgative-Mail-0.2.68-x86_64.flatpak) | [Amalgative-Mail-0.2.68-aarch64.flatpak](https://github.com/amalgative/Mail/releases/download/v0.2.68/Amalgative-Mail-0.2.68-aarch64.flatpak) | Sandboxed single-file bundle |
-| **Arch Linux (`.pkg.tar.zst`)** | [amalgative-mail-0.2.68-1-x86_64.pkg.tar.zst](https://github.com/amalgative/Mail/releases/download/v0.2.68/amalgative-mail-0.2.68-1-x86_64.pkg.tar.zst) | [amalgative-mail-0.2.68-1-aarch64.pkg.tar.zst](https://github.com/amalgative/Mail/releases/download/v0.2.68/amalgative-mail-0.2.68-1-aarch64.pkg.tar.zst) | No FUSE required (`packaging/PKGBUILD` also included) |
-| **macOS (`.dmg`)** | [Amalgative-Mail-0.2.68-macos-aarch64.dmg](https://github.com/amalgative/Mail/releases/download/v0.2.68/Amalgative-Mail-0.2.68-macos-aarch64.dmg) | [Amalgative-Mail-0.2.68-macos-x64.dmg](https://github.com/amalgative/Mail/releases/download/v0.2.68/Amalgative-Mail-0.2.68-macos-x64.dmg) | Apple Silicon (M1–M4) & Intel (unsigned) |
-| **Windows (x64)** | [Amalgative-Mail-0.2.68-windows-x64-setup.exe](https://github.com/amalgative/Mail/releases/download/v0.2.68/Amalgative-Mail-0.2.68-windows-x64-setup.exe) | [Amalgative-Mail-0.2.68-windows-x64.msi](https://github.com/amalgative/Mail/releases/download/v0.2.68/Amalgative-Mail-0.2.68-windows-x64.msi) | NSIS installer & MSI package |
-| **Windows (ARM64)** | [Amalgative-Mail-0.2.68-windows-arm64-setup.exe](https://github.com/amalgative/Mail/releases/download/v0.2.68/Amalgative-Mail-0.2.68-windows-arm64-setup.exe) | — | Native ARM64 NSIS installer (Snapdragon X, NVIDIA N1/N1X, Surface) |
-| All Releases & Checksums | [GitHub Releases](https://github.com/amalgative/Mail/releases/latest) | — | Includes `.zsync` delta files and `SHA256SUMS` |
+| **Linux AppImage** | [Amalgative-Mail-0.2.69-x86_64.AppImage](https://github.com/amalgative/Mail/releases/download/v0.2.69/Amalgative-Mail-0.2.69-x86_64.AppImage) | [Amalgative-Mail-0.2.69-aarch64.AppImage](https://github.com/amalgative/Mail/releases/download/v0.2.69/Amalgative-Mail-0.2.69-aarch64.AppImage) | Portable single-file binary (recommended for most Linux users) |
+| **Debian / Ubuntu (`.deb`)** | [Amalgative-Mail-0.2.69-amd64.deb](https://github.com/amalgative/Mail/releases/download/v0.2.69/Amalgative-Mail-0.2.69-amd64.deb) | [Amalgative-Mail-0.2.69-arm64.deb](https://github.com/amalgative/Mail/releases/download/v0.2.69/Amalgative-Mail-0.2.69-arm64.deb) | No FUSE required |
+| **Fedora / RHEL / openSUSE (`.rpm`)** | [Amalgative-Mail-0.2.69-x86_64.rpm](https://github.com/amalgative/Mail/releases/download/v0.2.69/Amalgative-Mail-0.2.69-x86_64.rpm) | [Amalgative-Mail-0.2.69-aarch64.rpm](https://github.com/amalgative/Mail/releases/download/v0.2.69/Amalgative-Mail-0.2.69-aarch64.rpm) | No FUSE required |
+| **Flatpak (`.flatpak`)** | [Amalgative-Mail-0.2.69-x86_64.flatpak](https://github.com/amalgative/Mail/releases/download/v0.2.69/Amalgative-Mail-0.2.69-x86_64.flatpak) | [Amalgative-Mail-0.2.69-aarch64.flatpak](https://github.com/amalgative/Mail/releases/download/v0.2.69/Amalgative-Mail-0.2.69-aarch64.flatpak) | Sandboxed single-file bundle |
+| **Arch Linux (`.pkg.tar.zst`)** | [amalgative-mail-0.2.69-1-x86_64.pkg.tar.zst](https://github.com/amalgative/Mail/releases/download/v0.2.69/amalgative-mail-0.2.69-1-x86_64.pkg.tar.zst) | [amalgative-mail-0.2.69-1-aarch64.pkg.tar.zst](https://github.com/amalgative/Mail/releases/download/v0.2.69/amalgative-mail-0.2.69-1-aarch64.pkg.tar.zst) | No FUSE required (`packaging/PKGBUILD` also included) |
+| **macOS (`.dmg`)** | [Amalgative-Mail-0.2.69-macos-aarch64.dmg](https://github.com/amalgative/Mail/releases/download/v0.2.69/Amalgative-Mail-0.2.69-macos-aarch64.dmg) | [Amalgative-Mail-0.2.69-macos-x64.dmg](https://github.com/amalgative/Mail/releases/download/v0.2.69/Amalgative-Mail-0.2.69-macos-x64.dmg) | Apple Silicon (M1–M4) & Intel (unsigned) |
+| **Windows (x64)** | [Amalgative-Mail-0.2.69-windows-x64-setup.exe](https://github.com/amalgative/Mail/releases/download/v0.2.69/Amalgative-Mail-0.2.69-windows-x64-setup.exe) | [Amalgative-Mail-0.2.69-windows-x64.msi](https://github.com/amalgative/Mail/releases/download/v0.2.69/Amalgative-Mail-0.2.69-windows-x64.msi) | NSIS installer & MSI package |
+| **Windows (ARM64)** | [Amalgative-Mail-0.2.69-windows-arm64-setup.exe](https://github.com/amalgative/Mail/releases/download/v0.2.69/Amalgative-Mail-0.2.69-windows-arm64-setup.exe) | — | Native ARM64 NSIS installer (Snapdragon X, NVIDIA N1/N1X, Surface) |
+| All Releases & Checksums | [GitHub Releases](https://github.com/amalgative/Mail/releases/latest) | — | Includes `.zsync` delta files, `SHA256SUMS`, and `SHA256SUMS.asc` (GPG signature) |
 
 ## Screenshots
 
@@ -87,6 +87,14 @@ sudo pacman -U ./amalgative-mail-*.pkg.tar.zst
 On **macOS**, open the downloaded `.dmg` and drag **Amalgative Mail** to Applications. Because releases are currently unsigned, right-click the app → **Open** on first launch (or run `xattr -cr "/Applications/Amalgative Mail.app"`).
 
 On **Windows**, run `Amalgative-Mail-*-windows-x64-setup.exe` (or the `.msi` package) on x64 PCs, or `Amalgative-Mail-*-windows-arm64-setup.exe` on Windows on ARM PCs (Snapdragon X, NVIDIA N1/N1X, Surface).
+
+### Verifying Releases (SHA-256 + GPG)
+
+```bash
+curl -fsSL https://amalgative.github.io/Mail/amalgative-mail.asc | gpg --import
+gpg --verify SHA256SUMS.asc SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+```
 
 ### Auto-updating GPG-Signed APT & DNF Repositories (GitHub Pages)
 

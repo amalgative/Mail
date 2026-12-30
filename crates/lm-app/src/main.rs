@@ -4145,6 +4145,93 @@ async fn amalgative_mark_mention_read(
 }
 
 #[tauri::command]
+async fn amalgative_list_chat_rooms(
+    state: tauri::State<'_, StoreHandles>,
+) -> Result<Vec<amalgative::AmalgativeChatRoomDto>, String> {
+    let writer = state.writer.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        writer
+            .write_blocking(move |conn| Ok(amalgative::list_chat_rooms(conn)))
+            .map_err(|e| e.to_string())?
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn amalgative_list_chat_messages(
+    state: tauri::State<'_, StoreHandles>,
+    room_id: String,
+    before: Option<String>,
+    limit: Option<usize>,
+) -> Result<amalgative::AmalgativeChatPageDto, String> {
+    let writer = state.writer.clone();
+    let lim = limit.unwrap_or(50);
+    tauri::async_runtime::spawn_blocking(move || {
+        writer
+            .write_blocking(move |conn| {
+                Ok(amalgative::list_chat_messages(
+                    conn,
+                    &room_id,
+                    before.as_deref(),
+                    lim,
+                ))
+            })
+            .map_err(|e| e.to_string())?
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn amalgative_post_chat_message(
+    state: tauri::State<'_, StoreHandles>,
+    room_id: String,
+    body: String,
+    thread_email_ref: Option<String>,
+) -> Result<amalgative::AmalgativeChatMessageDto, String> {
+    let writer = state.writer.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        writer
+            .write_blocking(move |conn| {
+                Ok(amalgative::post_chat_message(
+                    conn,
+                    &room_id,
+                    &body,
+                    thread_email_ref.as_deref(),
+                ))
+            })
+            .map_err(|e| e.to_string())?
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn amalgative_start_huddle(
+    state: tauri::State<'_, StoreHandles>,
+    title: String,
+    room_id: Option<String>,
+    participants: Vec<String>,
+) -> Result<amalgative::AmalgativeHuddleDto, String> {
+    let writer = state.writer.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        writer
+            .write_blocking(move |conn| {
+                Ok(amalgative::start_huddle(
+                    conn,
+                    &title,
+                    room_id.as_deref(),
+                    &participants,
+                ))
+            })
+            .map_err(|e| e.to_string())?
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn take_launch_action() -> Option<String> {
     LAUNCH_ACTION
         .get()
@@ -9401,6 +9488,10 @@ fn main() {
             amalgative_config_sync_pull,
             amalgative_list_mentions,
             amalgative_mark_mention_read,
+            amalgative_list_chat_rooms,
+            amalgative_list_chat_messages,
+            amalgative_post_chat_message,
+            amalgative_start_huddle,
             list_profiles,
             launch_profile,
             delete_profile,

@@ -4,30 +4,40 @@ import { Icon } from "./Icon";
 import { HubMoreMenu } from "./HubMoreMenu";
 import { WindowControls } from "./WindowControls";
 import { windowCommand } from "../lib/host";
+import { isMacPlatform } from "../lib/menus";
 import {
+  allowRemoteFrom,
   archiveMessages,
   buildPrintableMessagesHtml,
+  composeAndQueue,
   deleteMessages,
+  downloadAttachment,
   exportMessageEml,
   getMessageSummary,
+  loadAccountStatus,
   loadBody,
   loadMailboxes,
   loadMessageImip,
   oneClickUnsubscribe,
   openAttachment,
+  previewAttachment,
   respondToImip,
   saveAttachment,
   setMessagesFlags,
   setWindowTheme,
+  type AttachmentPreviewDto,
   type MessageSummaryDto,
 } from "../lib/store";
 import { printHtmlDocument } from "../lib/printMessages";
+import type { AccountStatus } from "../ipc/AccountStatus";
+import type { ComposeSeed } from "../ipc/ComposeSeed";
 import type { ImipInvite } from "../ipc/ImipInvite";
 import type { MessageBody } from "../ipc/MessageBody";
 import {
   getMailTags,
   getMessageNote,
   getMessageTagsMap,
+  getUndoHoldSecs,
   isMessagePinned,
   setMessageNote,
   toggleMessageTag,
@@ -85,6 +95,23 @@ export function PopoutReader({ messageId }: { readonly messageId: number }) {
   const [noteOpen, setNoteOpen] = useState(false);
   const [noteDraft, setNoteDraft] = useState<string>(() => getMessageNote(messageId));
   const [noteSaved, setNoteSaved] = useState<string>(() => getMessageNote(messageId));
+  const [accounts, setAccounts] = useState<readonly AccountStatus[]>([]);
+  const [darkMessages, setDarkMessages] = useState<boolean>(
+    () =>
+      typeof document !== "undefined" &&
+      (document.documentElement.dataset["mode"] === "dark" ||
+        document.documentElement.dataset["mode"] === "oled"),
+  );
+  const [quickLook, setQuickLook] = useState<{
+    messageId: number;
+    partId: number;
+    parts: readonly number[];
+    zoom: number;
+    loading: boolean;
+    error: string | null;
+    data: AttachmentPreviewDto | null;
+    copied?: boolean;
+  } | null>(null);
 
   useEffect(() => {
     const t = new URLSearchParams(location.search).get("theme");
@@ -122,13 +149,15 @@ export function PopoutReader({ messageId }: { readonly messageId: number }) {
       document.documentElement.dataset["mode"] === "oled");
 
   const reload = useCallback(async () => {
-    const [sum, b, inv, mbs] = await Promise.all([
+    const [sum, b, inv, mbs, accts] = await Promise.all([
       getMessageSummary(messageId),
-      loadBody(messageId, dark),
+      loadBody(messageId, darkMessages),
       loadMessageImip(messageId),
       loadMailboxes(),
+      loadAccountStatus(),
     ]);
     setSummary(sum);
+    if (Array.isArray(accts)) setAccounts(accts);
     if (sum?.mailboxId != null && Array.isArray(mbs)) {
       const mb = mbs.find((x) => Number(x.id) === Number(sum.mailboxId));
       setAccountMeta(
@@ -139,7 +168,7 @@ export function PopoutReader({ messageId }: { readonly messageId: number }) {
     }
     setBody(b);
     setImip(inv);
-  }, [messageId, dark]);
+  }, [messageId, darkMessages]);
 
   useEffect(() => {
     void reload();
@@ -148,12 +177,16 @@ export function PopoutReader({ messageId }: { readonly messageId: number }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        void windowCommand("close");
+        if (quickLook) {
+          setQuickLook(null);
+        } else {
+          void windowCommand("close");
+        }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [quickLook]);
 
   const message: Message | null = summary
     ? {
@@ -313,12 +346,16 @@ export function PopoutReader({ messageId }: { readonly messageId: number }) {
               </>
             )}
           </HubMoreMenu>
-          <span className="popout-reader-sep" aria-hidden="true" />
-          <WindowControls
-            side="right"
-            order={["minimise", "maximise", "close"]}
-            onAction={(a) => void windowCommand(a)}
-          />
+          {!isMacPlatform() && (
+            <>
+              <span className="popout-reader-sep" aria-hidden="true" />
+              <WindowControls
+                side="right"
+                order={["minimise", "maximise", "close"]}
+                onAction={(a) => void windowCommand(a)}
+              />
+            </>
+          )}
         </div>
       </header>
       {notice && <div className="popout-reader-notice">{notice}</div>}
@@ -391,7 +428,69 @@ export function PopoutReader({ messageId }: { readonly messageId: number }) {
             onToggleHeader={() => setHeaderOpen((v) => !v)}
             body={body}
             imip={imip}
+            darkTheme={dark}
+            darkMessages={darkMessages}
+            onToggleDarkMessages={() => setDarkMessages((v) => !v)}
             storeBacked
+            replyAccounts={accounts
+              .filter((a) => a.enabled)
+              .map((a) => ({
+                id: Number(a.id),
+                email: a.email,
+                displayName: a.displayName,
+              }))}
+            onAllowRemote={(address, displayName) => {
+              void allowRemoteFrom(address, displayName, messageId)
+                .then(() => reload())
+                .catch((e: unknown) => setNotice(String(e)));
+            }}
+            onQuickReply={async (msgId, text, replyMode, opts) => {
+              const seed = await callHost<ComposeSeed | null>("prepare_compose", {
+                messageId: msgId,
+                mode: replyMode,
+              });
+              if (!seed) {
+                setNotice("Could not prepare reply.");
+                return;
+              }
+              const targetAcctId = opts?.accountId ?? Number(seed.accountId);
+              const acct =
+                accounts.find((a) => Number(a.id) === targetAcctId) ?? accounts[0];
+              if (!acct) {
+                setNotice("No account available to send from.");
+                return;
+              }
+              const mergedCc = new Set<string>(replyMode === "reply_all" ? seed.cc : []);
+              for (const c of opts?.cc ?? []) mergedCc.add(c);
+              await composeAndQueue({
+                accountId: Number(acct.id),
+                from: opts?.fromEmail || acct.email,
+                to: seed.to,
+                cc: [...mergedCc],
+                bcc: [...(opts?.bcc ?? [])],
+                subject: seed.subject,
+                body: `${text.trim()}\n\n${seed.body}`,
+                htmlBody: null,
+                attachments: [],
+                inReplyTo: seed.inReplyTo,
+                references: seed.references,
+                holdSecs: getUndoHoldSecs(),
+                sendAt: null,
+                replyTo: null,
+                priority: null,
+              });
+              setNotice(replyMode === "reply_all" ? "Reply All queued." : "Reply queued.");
+            }}
+            onPopOutReply={(_msgId, text, replyMode) => {
+              try {
+                if (text.trim()) {
+                  localStorage.setItem("lm-mail:compose-quick-prefix", text);
+                }
+              } catch {
+                // ignore
+              }
+              openReply(replyMode);
+            }}
             onExportEml={exportMessageEml}
             mailTags={mailTags}
             activeTagIds={msgTagsMap[String(message.id)] ?? []}
@@ -426,14 +525,181 @@ export function PopoutReader({ messageId }: { readonly messageId: number }) {
                 .then((saved) => setNotice(saved ? `Saved ${saved.filename}` : "Saved."))
                 .catch((e: unknown) => setNotice(String(e)));
             }}
+            onSaveAllAttachments={async (id, partIds) => {
+              for (const pid of partIds) {
+                await saveAttachment(id, pid);
+              }
+              setNotice(`Saved ${partIds.length} attachments.`);
+            }}
             onOpenAttachment={(id, partId) => {
               void openAttachment(id, partId).catch((e: unknown) => setNotice(String(e)));
+            }}
+            onDownloadAttachment={async (id, partId) => {
+              await downloadAttachment(id, partId);
+              await reload();
+            }}
+            onPreviewAttachment={(id, partId) => {
+              const parts =
+                body?.attachments?.filter((a) => a.downloaded).map((a) => Number(a.partId)) ?? [
+                  partId,
+                ];
+              const list = parts.includes(partId) ? parts : [partId, ...parts];
+              setQuickLook({
+                messageId: id,
+                partId,
+                parts: list,
+                zoom: 1,
+                loading: true,
+                error: null,
+                data: null,
+              });
+              void previewAttachment(id, partId)
+                .then((data) =>
+                  setQuickLook((cur) =>
+                    cur && cur.messageId === id && cur.partId === partId
+                      ? { ...cur, loading: false, data }
+                      : cur,
+                  ),
+                )
+                .catch((e: unknown) =>
+                  setQuickLook((cur) =>
+                    cur && cur.messageId === id && cur.partId === partId
+                      ? { ...cur, loading: false, error: String(e) }
+                      : cur,
+                  ),
+                );
             }}
           />
         ) : (
           <div className="empty-pane">Loading message…</div>
         )}
       </div>
+      {quickLook && (
+        <div
+          className="sheet-scrim"
+          onPointerDown={(e) => e.target === e.currentTarget && setQuickLook(null)}
+        >
+          <div
+            className="sheet ql-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Attachment preview"
+          >
+            <div className="sheet-head">
+              <h2>{quickLook.data?.filename ?? "Attachment Preview"}</h2>
+              <span className="raw-source-acts">
+                {quickLook.data?.textContent && (
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      const txt = quickLook.data?.textContent;
+                      if (!txt) return;
+                      void navigator.clipboard?.writeText(txt).then(() => {
+                        setQuickLook((cur) => (cur ? { ...cur, copied: true } : cur));
+                      });
+                    }}
+                  >
+                    {quickLook.copied ? "Copied" : "Copy Text"}
+                  </button>
+                )}
+                {quickLook.data?.kind === "image" && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn"
+                      title="Zoom out"
+                      onClick={() =>
+                        setQuickLook((cur) =>
+                          cur
+                            ? { ...cur, zoom: Math.max(0.5, +(cur.zoom - 0.25).toFixed(2)) }
+                            : cur,
+                        )
+                      }
+                    >
+                      −
+                    </button>
+                    <button
+                      type="button"
+                      className="btn ql-zoom-readout"
+                      title="Reset zoom"
+                      onClick={() => setQuickLook((cur) => (cur ? { ...cur, zoom: 1 } : cur))}
+                    >
+                      {Math.round(quickLook.zoom * 100)}%
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      title="Zoom in"
+                      onClick={() =>
+                        setQuickLook((cur) =>
+                          cur
+                            ? { ...cur, zoom: Math.min(2, +(cur.zoom + 0.25).toFixed(2)) }
+                            : cur,
+                        )
+                      }
+                    >
+                      +
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    void saveAttachment(quickLook.messageId, quickLook.partId)
+                      .then((s) => setNotice(s ? `Saved ${s.filename}` : "Saved."))
+                      .catch((e: unknown) => setNotice(String(e)));
+                  }}
+                >
+                  Save
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    void openAttachment(quickLook.messageId, quickLook.partId).catch(
+                      (e: unknown) => setNotice(String(e)),
+                    );
+                  }}
+                >
+                  Open Externally
+                </button>
+                <button type="button" className="btn primary" onClick={() => setQuickLook(null)}>
+                  Close
+                </button>
+              </span>
+            </div>
+            {quickLook.loading ? (
+              <div className="raw-source-status">Loading preview…</div>
+            ) : quickLook.error ? (
+              <div className="raw-source-status raw-source-err">{quickLook.error}</div>
+            ) : quickLook.data?.kind === "image" && quickLook.data.previewUrl ? (
+              <div className="ql-frame-wrap">
+                <iframe
+                  className="ql-frame"
+                  title={quickLook.data.filename}
+                  src={quickLook.data.previewUrl}
+                  sandbox=""
+                  style={
+                    quickLook.zoom !== 1
+                      ? { transform: `scale(${quickLook.zoom})`, transformOrigin: "center top" }
+                      : undefined
+                  }
+                />
+              </div>
+            ) : quickLook.data?.textContent !== null &&
+              quickLook.data?.textContent !== undefined ? (
+              <pre className="raw-source-pre ql-text">{quickLook.data.textContent}</pre>
+            ) : (
+              <div className="raw-source-status">
+                Inline preview is not available for {quickLook.data?.mimeType ?? "this file type"}.
+                Use Save or Open Externally.
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

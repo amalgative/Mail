@@ -655,6 +655,8 @@ jobs:
 
       - name: Generate combined checksums
         working-directory: release-assets
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
         run: |
           sha256sum \
             Amalgative-Mail-*.AppImage \
@@ -667,6 +669,16 @@ jobs:
             Amalgative-Mail-*.exe \
             Amalgative-Mail-*.msi \
             > SHA256SUMS
+          if [ -n "${GPG_PRIVATE_KEY:-}" ]; then
+            export GNUPGHOME="$(mktemp -d)"
+            chmod 700 "$GNUPGHOME"
+            trap 'rm -rf "$GNUPGHOME"' EXIT
+            printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
+            KEY_FPR="$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/{print $10; exit}')"
+            gpg --batch --yes --digest-algo SHA256 -u "$KEY_FPR" \
+              --detach-sign --armor -o SHA256SUMS.asc SHA256SUMS
+            gpg --batch --verify SHA256SUMS.asc SHA256SUMS
+          fi
 
       - name: Create GitHub Release
         env:
@@ -687,7 +699,7 @@ jobs:
           | **macOS (\`.dmg\`)** | [\`Amalgative-Mail-${VER}-macos-aarch64.dmg\`](${BASE}/Amalgative-Mail-${VER}-macos-aarch64.dmg) | [\`Amalgative-Mail-${VER}-macos-x64.dmg\`](${BASE}/Amalgative-Mail-${VER}-macos-x64.dmg) | Apple Silicon (M1–M4) & Intel (unsigned; right-click → Open or \`xattr -cr\`) |
           | **Windows (x64)** | [\`Amalgative-Mail-${VER}-windows-x64-setup.exe\`](${BASE}/Amalgative-Mail-${VER}-windows-x64-setup.exe) | [\`Amalgative-Mail-${VER}-windows-x64.msi\`](${BASE}/Amalgative-Mail-${VER}-windows-x64.msi) | NSIS installer & MSI package |
           | **Windows (ARM64)** | [\`Amalgative-Mail-${VER}-windows-arm64-setup.exe\`](${BASE}/Amalgative-Mail-${VER}-windows-arm64-setup.exe) | — | Native ARM64 NSIS installer (Snapdragon X, NVIDIA N1/N1X, Surface) |
-          | Checksums | [\`SHA256SUMS\`](${BASE}/SHA256SUMS) | — | SHA-256 verification for all artifacts |
+          | Checksums | [\`SHA256SUMS\`](${BASE}/SHA256SUMS) | [\`SHA256SUMS.asc\`](${BASE}/SHA256SUMS.asc) | SHA-256 checksums + detached GPG signature (\`gpg --verify SHA256SUMS.asc SHA256SUMS\`, key: https://amalgative.github.io/Mail/amalgative-mail.asc) |
 
           EOF
           gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
@@ -706,7 +718,7 @@ jobs:
             release-assets/Amalgative-Mail-*.dmg \
             release-assets/Amalgative-Mail-*.exe \
             release-assets/Amalgative-Mail-*.msi \
-            release-assets/SHA256SUMS
+            release-assets/SHA256SUMS*
 
       - name: Publish APT & RPM repositories to GitHub Pages
         env:

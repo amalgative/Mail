@@ -1,5 +1,16 @@
-import { useEffect, useMemo, useState } from "react";
-import { loadContacts } from "../lib/store";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  amalgativeGetConfig,
+  amalgativeListChatMessages,
+  amalgativeListChatRooms,
+  amalgativePostChatMessage,
+  amalgativeStartHuddle,
+  loadContacts,
+  type AmalgativeChatMessageDto,
+  type AmalgativeChatRoomDto,
+  type AmalgativeConfigDto,
+  type AmalgativeHuddleStartedEventDto,
+} from "../lib/store";
 import type { ContactInfo } from "../ipc/ContactInfo";
 import {
   buildChatUrl,
@@ -78,6 +89,142 @@ export function CallChatDrawer({
   const [contacts, setContacts] = useState<readonly ContactInfo[]>([]);
   const [contactQuery, setContactQuery] = useState("");
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+  const [amCfg, setAmCfg] = useState<AmalgativeConfigDto | null>(null);
+  const [chatRooms, setChatRooms] = useState<AmalgativeChatRoomDto[]>([]);
+  const [selectedRoomId, setSelectedRoomId] = useState("");
+  const [chatMessages, setChatMessages] = useState<AmalgativeChatMessageDto[]>([]);
+  const [chatDraft, setChatDraft] = useState("");
+  const [chatBusy, setChatBusy] = useState(false);
+  const [chatErr, setChatErr] = useState("");
+  const [liveHuddle, setLiveHuddle] = useState<AmalgativeHuddleStartedEventDto | null>(null);
+
+  const loadRooms = useCallback(async () => {
+    try {
+      const list = await amalgativeListChatRooms();
+      setChatRooms([...list]);
+      setSelectedRoomId((prev) => {
+        if (prev && list.some((r) => r.id === prev)) return prev;
+        return list[0]?.id ?? "";
+      });
+      setChatErr("");
+    } catch (e) {
+      setChatErr(String(e));
+    }
+  }, []);
+
+  useEffect(() => {
+    let live = true;
+    void amalgativeGetConfig().then((c) => {
+      if (!live) return;
+      setAmCfg(c);
+      if (c?.connected) void loadRooms();
+    });
+    return () => {
+      live = false;
+    };
+  }, [refreshTick, loadRooms]);
+
+  useEffect(() => {
+    if (!amCfg?.connected || !selectedRoomId) {
+      setChatMessages([]);
+      return;
+    }
+    let live = true;
+    void amalgativeListChatMessages(selectedRoomId, null, 50)
+      .then((page) => {
+        if (!live) return;
+        setChatMessages([...page.messages]);
+        setChatRooms((prev) =>
+          prev.map((r) => (r.id === selectedRoomId ? { ...r, unread: 0 } : r)),
+        );
+      })
+      .catch((e) => {
+        if (live) setChatErr(String(e));
+      });
+    return () => {
+      live = false;
+    };
+  }, [amCfg?.connected, selectedRoomId]);
+
+  useEffect(() => {
+    const ev = (
+      window as unknown as {
+        __TAURI__?: {
+          event?: {
+            listen: (e: string, h: (evt: { payload: unknown }) => void) => Promise<() => void>;
+          };
+        };
+      }
+    ).__TAURI__?.event;
+    if (!ev) return;
+    let live = true;
+    const unsubs: Array<() => void> = [];
+    void ev
+      .listen("amalgative://chat-message", (evt) => {
+        if (!live) return;
+        const msg = evt.payload as AmalgativeChatMessageDto | null;
+        if (!msg || typeof msg.id !== "string") return;
+        if (msg.roomId === selectedRoomId) {
+          setChatMessages((prev) =>
+            prev.some((m) => m.id === msg.id) ? prev : [...prev, msg],
+          );
+        } else {
+          setChatRooms((prev) =>
+            prev.map((r) => (r.id === msg.roomId ? { ...r, unread: r.unread + 1 } : r)),
+          );
+        }
+      })
+      .then((u) => {
+        if (live) unsubs.push(u);
+        else u();
+      });
+    void ev
+      .listen("amalgative://huddle-started", (evt) => {
+        if (!live) return;
+        const h = evt.payload as AmalgativeHuddleStartedEventDto | null;
+        if (h && typeof h.joinUrl === "string") setLiveHuddle(h);
+      })
+      .then((u) => {
+        if (live) unsubs.push(u);
+        else u();
+      });
+    return () => {
+      live = false;
+      for (const u of unsubs) u();
+    };
+  }, [selectedRoomId]);
+
+  const selectedRoom = chatRooms.find((r) => r.id === selectedRoomId) ?? null;
+
+  const handleStartHuddle = () => {
+    setChatErr("");
+    setChatBusy(true);
+    const title = topic.trim() || selectedRoom?.name || "Workspace Huddle";
+    void amalgativeStartHuddle(title, selectedRoomId || null, [])
+      .then((h) => {
+        void launchExternalCall(h.joinUrl);
+        flashNotice("Started Amalgative Huddle.");
+      })
+      .catch((e) => setChatErr(String(e)))
+      .finally(() => setChatBusy(false));
+  };
+
+  const handleSendChat = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedRoomId || !chatDraft.trim() || chatBusy) return;
+    setChatErr("");
+    setChatBusy(true);
+    const text = chatDraft.trim();
+    void amalgativePostChatMessage(selectedRoomId, text, null)
+      .then((msg) => {
+        setChatMessages((prev) =>
+          prev.some((m) => m.id === msg.id) ? prev : [...prev, msg],
+        );
+        setChatDraft("");
+      })
+      .catch((err) => setChatErr(String(err)))
+      .finally(() => setChatBusy(false));
+  };
 
   useEffect(() => {
     const syncProv = () => {
@@ -196,6 +343,137 @@ export function CallChatDrawer({
       {notice && <div className="call-drawer-notice">{notice}</div>}
 
       <div className="call-drawer-scroll">
+        {amCfg?.connected && (
+          <section className="call-drawer-sec">
+            <div className="call-sec-hdr-row">
+              <h4 className="tasks-drawer-sec-hdr">Workspace Chat &amp; Huddle</h4>
+              <div className="call-person-actions">
+                <button
+                  type="button"
+                  className="call-link-btn"
+                  disabled={chatBusy}
+                  onClick={handleStartHuddle}
+                >
+                  + Huddle
+                </button>
+                <button
+                  type="button"
+                  className="call-link-btn"
+                  disabled={chatBusy}
+                  onClick={() => void loadRooms()}
+                >
+                  Refresh
+                </button>
+              </div>
+            </div>
+            {liveHuddle && (
+              <div className="call-huddle-live" role="status">
+                <span className="call-meeting-title" title={liveHuddle.title}>
+                  Live: {liveHuddle.title}
+                </span>
+                <button
+                  type="button"
+                  className="btn primary call-btn-sm"
+                  onClick={() => void launchExternalCall(liveHuddle.joinUrl)}
+                >
+                  Join
+                </button>
+                <button
+                  type="button"
+                  className="call-icon-btn"
+                  aria-label="Dismiss huddle alert"
+                  onClick={() => setLiveHuddle(null)}
+                >
+                  <Icon name="close" size={12} />
+                </button>
+              </div>
+            )}
+            {chatErr && <div className="tasks-drawer-error">{chatErr}</div>}
+            {chatRooms.length === 0 ? (
+              <div className="tasks-drawer-empty">
+                No workspace chat channels reported by your Amalgative Server yet. Use + Huddle to
+                start an instant room.
+              </div>
+            ) : (
+              <>
+                <div className="call-chat-room-bar">
+                  <select
+                    className="tasks-select"
+                    aria-label="Workspace chat room"
+                    value={selectedRoomId}
+                    onChange={(e) => setSelectedRoomId(e.currentTarget.value)}
+                  >
+                    {chatRooms.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        #{r.name}
+                        {r.unread > 0 ? ` (${r.unread})` : ""}
+                      </option>
+                    ))}
+                  </select>
+                  {selectedRoom?.huddleUrl && (
+                    <button
+                      type="button"
+                      className="btn primary call-btn-sm"
+                      onClick={() => void launchExternalCall(selectedRoom.huddleUrl!)}
+                    >
+                      Join Room Huddle
+                    </button>
+                  )}
+                </div>
+                <div className="call-chat-timeline" role="log" aria-label="Chat messages">
+                  {chatMessages.length === 0 ? (
+                    <div className="tasks-drawer-empty">No messages in this room yet.</div>
+                  ) : (
+                    chatMessages.map((msg) => (
+                      <div key={msg.id} className="call-chat-msg">
+                        <div className="call-chat-msg-head">
+                          <strong>{msg.senderName}</strong>
+                          <span>
+                            {msg.createdAt > 0
+                              ? new Date(msg.createdAt * 1000).toLocaleTimeString([], {
+                                  hour: "numeric",
+                                  minute: "2-digit",
+                                })
+                              : ""}
+                          </span>
+                        </div>
+                        <div className="call-chat-msg-body">{msg.body}</div>
+                        {msg.threadEmailRef && (
+                          <button
+                            type="button"
+                            className="call-chat-ref-pill"
+                            title={msg.threadEmailRef}
+                            onClick={() => copyText(msg.threadEmailRef!, "Email reference copied.")}
+                          >
+                            Email linked
+                          </button>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+                <form className="call-chat-compose" onSubmit={handleSendChat}>
+                  <input
+                    type="text"
+                    className="tasks-drawer-search"
+                    placeholder="Message room…"
+                    aria-label="Message room"
+                    value={chatDraft}
+                    onChange={(e) => setChatDraft(e.currentTarget.value)}
+                  />
+                  <button
+                    type="submit"
+                    className="btn primary call-btn-sm"
+                    disabled={chatBusy || !chatDraft.trim()}
+                  >
+                    Send
+                  </button>
+                </form>
+              </>
+            )}
+          </section>
+        )}
+
         <section className="call-drawer-sec">
           <h4 className="tasks-drawer-sec-hdr">Upcoming Meetings</h4>
           {upcomingMeetings.length === 0 ? (

@@ -1709,6 +1709,348 @@ pub fn mark_mention_read(conn: &Connection, id: &str, now: i64) -> Result<(), St
     Ok(())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AmalgativeChatRoomDto {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub unread: i64,
+    pub huddle_url: Option<String>,
+    pub project_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AmalgativeChatMessageDto {
+    pub id: String,
+    pub room_id: String,
+    pub sender_name: String,
+    pub sender_email: Option<String>,
+    pub body: String,
+    pub created_at: i64,
+    pub thread_email_ref: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AmalgativeChatPageDto {
+    pub messages: Vec<AmalgativeChatMessageDto>,
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AmalgativeHuddleDto {
+    pub huddle_id: String,
+    pub join_url: String,
+    pub expires_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AmalgativeHuddleStartedEventDto {
+    pub room_id: Option<String>,
+    pub huddle_id: String,
+    pub title: String,
+    pub join_url: String,
+}
+
+fn cloud_or_server_connection(conn: &Connection) -> Result<(String, String), String> {
+    let cfg = load_stored(conn);
+    let base = base_cloud_url(&cfg);
+    if base.is_empty() {
+        return Err("Configure an Amalgative Server or Cloud URL first.".into());
+    }
+    let validated = validate_server_url(&base)?;
+    let token = read_secret(SECRET_SESSION_TOKEN)
+        .ok_or_else(|| "No Amalgative session token saved.".to_string())?;
+    Ok((validated, token))
+}
+
+fn scrub_chat_text(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
+        .collect();
+    if cleaned.chars().count() <= 8000 {
+        cleaned
+    } else {
+        cleaned.chars().take(8000).collect()
+    }
+}
+
+fn validate_thread_email_ref(raw: Option<&str>) -> Result<Option<String>, String> {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if !s.starts_with("amalgative-mail://open?")
+        || s.len() > 256
+        || s.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err("Invalid threadEmailRef format.".into());
+    }
+    Ok(Some(s.to_string()))
+}
+
+fn parse_chat_room_json(v: &Value) -> Option<AmalgativeChatRoomDto> {
+    let id = v.get("id")?.as_str()?.trim();
+    let name = v.get("name")?.as_str()?.trim();
+    if id.is_empty() || name.is_empty() {
+        return None;
+    }
+    let kind = v
+        .get("kind")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("channel")
+        .to_string();
+    let unread = v.get("unread").and_then(Value::as_i64).unwrap_or(0).max(0);
+    let huddle_url = v
+        .get("huddleUrl")
+        .and_then(Value::as_str)
+        .and_then(|u| crate::body::validate_external_url(u).ok());
+    let project_id = v
+        .get("projectId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    Some(AmalgativeChatRoomDto {
+        id: id.to_string(),
+        name: name.to_string(),
+        kind,
+        unread,
+        huddle_url,
+        project_id,
+    })
+}
+
+fn parse_chat_message_json(v: &Value, fallback_room_id: &str) -> Option<AmalgativeChatMessageDto> {
+    let id = v.get("id")?.as_str()?.trim();
+    if id.is_empty() {
+        return None;
+    }
+    let room_id = v
+        .get("roomId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback_room_id)
+        .to_string();
+    let sender_name = v
+        .get("senderName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Teammate")
+        .to_string();
+    let sender_email = v
+        .get("senderEmail")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let body = v
+        .get("body")
+        .and_then(Value::as_str)
+        .map(scrub_chat_text)
+        .unwrap_or_default();
+    let created_at = v.get("createdAt").and_then(Value::as_i64).unwrap_or(0);
+    let thread_email_ref =
+        validate_thread_email_ref(v.get("threadEmailRef").and_then(Value::as_str))
+            .ok()
+            .flatten();
+    Some(AmalgativeChatMessageDto {
+        id: id.to_string(),
+        room_id,
+        sender_name,
+        sender_email,
+        body,
+        created_at,
+        thread_email_ref,
+    })
+}
+
+pub fn list_chat_rooms(conn: &Connection) -> Result<Vec<AmalgativeChatRoomDto>, String> {
+    let (base, token) = cloud_or_server_connection(conn)?;
+    let http = http_for_url(&base, 15)?;
+    let auth = format!("Bearer {token}");
+    let resp = http
+        .get_json(
+            &format!("{base}/cloud/chat/rooms"),
+            &[("Authorization", &auth)],
+        )
+        .map_err(|e| format!("Could not load chat rooms: {e}"))?;
+    if resp.status == 404 {
+        return Ok(Vec::new());
+    }
+    if resp.status >= 400 {
+        return Err(format!(
+            "Server returned HTTP {}: {}",
+            resp.status, resp.body
+        ));
+    }
+    let val: Value = serde_json::from_str(&resp.body).unwrap_or(Value::Null);
+    let rooms = val
+        .get("rooms")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(parse_chat_room_json).collect())
+        .unwrap_or_default();
+    Ok(rooms)
+}
+
+pub fn list_chat_messages(
+    conn: &Connection,
+    room_id: &str,
+    before: Option<&str>,
+    limit: usize,
+) -> Result<AmalgativeChatPageDto, String> {
+    let room = room_id.trim();
+    if room.is_empty() {
+        return Err("Room ID is required.".into());
+    }
+    let (base, token) = cloud_or_server_connection(conn)?;
+    let http = http_for_url(&base, 15)?;
+    let auth = format!("Bearer {token}");
+    let enc_room: String = url::form_urlencoded::byte_serialize(room.as_bytes()).collect();
+    let clamped = limit.clamp(1, 100);
+    let mut qs = url::form_urlencoded::Serializer::new(String::new());
+    qs.append_pair("limit", &clamped.to_string());
+    if let Some(b) = before.map(str::trim).filter(|s| !s.is_empty()) {
+        qs.append_pair("before", b);
+    }
+    let url = format!(
+        "{base}/cloud/chat/rooms/{enc_room}/messages?{}",
+        qs.finish()
+    );
+    let resp = http
+        .get_json(&url, &[("Authorization", &auth)])
+        .map_err(|e| format!("Could not load chat messages: {e}"))?;
+    if resp.status == 404 {
+        return Ok(AmalgativeChatPageDto {
+            messages: Vec::new(),
+            has_more: false,
+        });
+    }
+    if resp.status >= 400 {
+        return Err(format!(
+            "Server returned HTTP {}: {}",
+            resp.status, resp.body
+        ));
+    }
+    let val: Value = serde_json::from_str(&resp.body).unwrap_or(Value::Null);
+    let messages = val
+        .get("messages")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| parse_chat_message_json(m, room))
+                .collect()
+        })
+        .unwrap_or_default();
+    let has_more = val.get("hasMore").and_then(Value::as_bool).unwrap_or(false);
+    Ok(AmalgativeChatPageDto { messages, has_more })
+}
+
+pub fn post_chat_message(
+    conn: &Connection,
+    room_id: &str,
+    body: &str,
+    thread_email_ref: Option<&str>,
+) -> Result<AmalgativeChatMessageDto, String> {
+    let room = room_id.trim();
+    if room.is_empty() {
+        return Err("Room ID is required.".into());
+    }
+    let clean_body = scrub_chat_text(body).trim().to_string();
+    if clean_body.is_empty() {
+        return Err("Message body cannot be empty.".into());
+    }
+    let valid_ref = validate_thread_email_ref(thread_email_ref)?;
+    let (base, token) = cloud_or_server_connection(conn)?;
+    let http = http_for_url(&base, 15)?;
+    let auth = format!("Bearer {token}");
+    let enc_room: String = url::form_urlencoded::byte_serialize(room.as_bytes()).collect();
+    let payload = json!({
+        "body": clean_body,
+        "threadEmailRef": valid_ref,
+    })
+    .to_string();
+    let resp = http
+        .post_json(
+            &format!("{base}/cloud/chat/rooms/{enc_room}/messages"),
+            &[("Authorization", &auth)],
+            &payload,
+        )
+        .map_err(|e| format!("Could not send chat message: {e}"))?;
+    if resp.status >= 400 {
+        return Err(format!(
+            "Server returned HTTP {}: {}",
+            resp.status, resp.body
+        ));
+    }
+    let val: Value = serde_json::from_str(&resp.body).unwrap_or(Value::Null);
+    let msg_val = val.get("message").unwrap_or(&val);
+    parse_chat_message_json(msg_val, room)
+        .ok_or_else(|| "Server returned an invalid chat message payload.".into())
+}
+
+pub fn start_huddle(
+    conn: &Connection,
+    title: &str,
+    room_id: Option<&str>,
+    participants: &[String],
+) -> Result<AmalgativeHuddleDto, String> {
+    let clean_title = scrub_chat_text(title).trim().to_string();
+    let final_title = if clean_title.is_empty() {
+        "Workspace Huddle".to_string()
+    } else {
+        clean_title
+    };
+    let clean_room = room_id.map(str::trim).filter(|s| !s.is_empty());
+    let (base, token) = cloud_or_server_connection(conn)?;
+    let http = http_for_url(&base, 15)?;
+    let auth = format!("Bearer {token}");
+    let payload = json!({
+        "title": final_title,
+        "roomId": clean_room,
+        "participants": participants,
+    })
+    .to_string();
+    let resp = http
+        .post_json(
+            &format!("{base}/cloud/chat/huddles"),
+            &[("Authorization", &auth)],
+            &payload,
+        )
+        .map_err(|e| format!("Could not start Huddle: {e}"))?;
+    if resp.status >= 400 {
+        return Err(format!(
+            "Server returned HTTP {}: {}",
+            resp.status, resp.body
+        ));
+    }
+    let val: Value = serde_json::from_str(&resp.body).unwrap_or(Value::Null);
+    let raw_join = val
+        .get("joinUrl")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Server did not return a joinUrl.".to_string())?;
+    let join_url = crate::body::validate_external_url(raw_join)?;
+    let huddle_id = val
+        .get("huddleId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let expires_at = val.get("expiresAt").and_then(Value::as_i64);
+    Ok(AmalgativeHuddleDto {
+        huddle_id,
+        join_url,
+        expires_at,
+    })
+}
+
 fn parse_mention_json(v: &Value, cloud_base: &str) -> Option<AmalgativeMentionDto> {
     let id = v.get("id")?.as_str()?.to_string();
     let actor = v
@@ -1851,6 +2193,44 @@ pub fn start_mentions_sse(
                                         });
                                     }
                                 }
+                            } else if cur_event == "chat.message" && !cur_data.is_empty() {
+                                if let Ok(val) = serde_json::from_str::<Value>(&cur_data) {
+                                    let room =
+                                        val.get("roomId").and_then(Value::as_str).unwrap_or("");
+                                    let msg_val = val.get("message").unwrap_or(&val);
+                                    if let Some(msg) = parse_chat_message_json(msg_val, room) {
+                                        use tauri::Emitter;
+                                        let _ = app.emit("amalgative://chat-message", &msg);
+                                    }
+                                }
+                            } else if cur_event == "chat.huddle_started" && !cur_data.is_empty() {
+                                if let Ok(val) = serde_json::from_str::<Value>(&cur_data) {
+                                    let raw_join =
+                                        val.get("joinUrl").and_then(Value::as_str).unwrap_or("");
+                                    if let Ok(join_url) =
+                                        crate::body::validate_external_url(raw_join)
+                                    {
+                                        let evt = AmalgativeHuddleStartedEventDto {
+                                            room_id: val
+                                                .get("roomId")
+                                                .and_then(Value::as_str)
+                                                .map(str::to_string),
+                                            huddle_id: val
+                                                .get("huddleId")
+                                                .and_then(Value::as_str)
+                                                .unwrap_or("")
+                                                .to_string(),
+                                            title: val
+                                                .get("title")
+                                                .and_then(Value::as_str)
+                                                .map(scrub_chat_text)
+                                                .unwrap_or_else(|| "Workspace Huddle".into()),
+                                            join_url,
+                                        };
+                                        use tauri::Emitter;
+                                        let _ = app.emit("amalgative://huddle-started", &evt);
+                                    }
+                                }
                             }
                             cur_event.clear();
                             cur_data.clear();
@@ -1930,5 +2310,50 @@ mod tests {
         mark_mention_read(conn, "ntf-1", 2000).unwrap();
         assert!(list_mentions(conn, true).unwrap().is_empty());
         assert_eq!(list_mentions(conn, false).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn chat_room_parser_scrubs_unsafe_huddle_urls() {
+        let bad = json!({
+            "id": "r1",
+            "name": "General",
+            "kind": "channel",
+            "unread": 3,
+            "huddleUrl": "javascript:alert(1)"
+        });
+        let r_bad = parse_chat_room_json(&bad).unwrap();
+        assert_eq!(r_bad.huddle_url, None);
+        assert_eq!(r_bad.unread, 3);
+
+        let good = json!({
+            "id": "r2",
+            "name": "Project",
+            "huddleUrl": "https://huddle.example.com/r2"
+        });
+        let r_good = parse_chat_room_json(&good).unwrap();
+        assert_eq!(
+            r_good.huddle_url.as_deref(),
+            Some("https://huddle.example.com/r2")
+        );
+    }
+
+    #[test]
+    fn chat_message_scrubs_control_chars_and_validates_email_ref() {
+        let v = json!({
+            "id": "m1",
+            "senderName": "Maya",
+            "body": "hello\x00\x07\nworld",
+            "createdAt": 1234,
+            "threadEmailRef": "amalgative-mail://open?messageId=42"
+        });
+        let m = parse_chat_message_json(&v, "room_1").unwrap();
+        assert_eq!(m.room_id, "room_1");
+        assert_eq!(m.body, "hello\nworld");
+        assert_eq!(
+            m.thread_email_ref.as_deref(),
+            Some("amalgative-mail://open?messageId=42")
+        );
+        assert!(validate_thread_email_ref(Some("https://evil.com")).is_err());
+        assert!(validate_thread_email_ref(Some("amalgative-mail://open?a=1 bad")).is_err());
     }
 }

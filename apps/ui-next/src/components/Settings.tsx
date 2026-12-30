@@ -304,6 +304,7 @@ export function Settings({
   const [oauthMGraph, setOauthMGraph] = useState(false);
   const [oauthStatus, setOauthStatus] = useState("");
   const [itConsentCopied, setItConsentCopied] = useState(false);
+  const [googleItCopied, setGoogleItCopied] = useState(false);
   const [videoProvider, setVideoProvider] = useState<VideoCallProvider>(() => getVideoProviderPref());
   const [videoCustomBase, setVideoCustomBase] = useState<string>(() => getVideoCustomBasePref());
   const [vaultStatus, setVaultStatus] = useState<VaultStatusDto | null>(null);
@@ -2467,42 +2468,70 @@ export function Settings({
               </div>
 
               <div className="oauth-it-box">
-                <div className="oauth-it-hdr">
+                <div className="oauth-it-hdr" style={{ flexWrap: "wrap", gap: 6 }}>
                   <strong>University / Org IT Admin Consent</strong>
-                  <button
-                    type="button"
-                    className="btn oauth-reset-btn"
-                    onClick={() => {
-                      const snippet = [
-                        "Subject: Microsoft 365 App Approval Request — Amalgative Mail",
-                        "",
-                        "Please grant tenant admin consent for Amalgative Mail (desktop email client):",
-                        "- Verified Publisher: Amalgative LLC (Microsoft Partner MPN ID: 7228383)",
-                        "- Application (client) ID: 0386c7d0-a1f3-438f-b16a-e3ac9e9f964d",
-                        "- Admin Consent URL: https://login.microsoftonline.com/common/adminconsent?client_id=0386c7d0-a1f3-438f-b16a-e3ac9e9f964d",
-                        "- Delegated Scopes: IMAP.AccessAsUser.All, SMTP.Send, Mail.ReadWrite, Mail.Send, Calendars.ReadWrite, Contacts.ReadWrite, Tasks.ReadWrite, offline_access, openid, email",
-                        "- Redirect URI: http://127.0.0.1/ (public desktop client with PKCE; tokens stay local in OS keyring)",
-                      ].join("\n");
-                      void navigator.clipboard?.writeText(snippet).then(() => {
-                        setItConsentCopied(true);
-                        window.setTimeout(() => setItConsentCopied(false), 2200);
-                      });
-                    }}
-                  >
-                    {itConsentCopied ? "Copied!" : "Copy IT Approval Request"}
-                  </button>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                    <button
+                      type="button"
+                      className="btn oauth-reset-btn"
+                      onClick={() => {
+                        const snippet = [
+                          "Subject: Microsoft 365 App Approval Request — Amalgative Mail",
+                          "",
+                          "Please grant tenant admin consent for Amalgative Mail (desktop email client):",
+                          "- Verified Publisher: Amalgative LLC (Microsoft Partner MPN ID: 7228383)",
+                          "- Application (client) ID: 0386c7d0-a1f3-438f-b16a-e3ac9e9f964d",
+                          "- Admin Consent URL: https://login.microsoftonline.com/common/adminconsent?client_id=0386c7d0-a1f3-438f-b16a-e3ac9e9f964d",
+                          "- Delegated Scopes: IMAP.AccessAsUser.All, SMTP.Send, Mail.ReadWrite, Mail.Send, Calendars.ReadWrite, Contacts.ReadWrite, Tasks.ReadWrite, offline_access, openid, email",
+                          "- Redirect URI: http://127.0.0.1/ (public desktop client with PKCE; tokens stay local in OS keyring)",
+                        ].join("\n");
+                        void navigator.clipboard?.writeText(snippet).then(() => {
+                          setItConsentCopied(true);
+                          window.setTimeout(() => setItConsentCopied(false), 2200);
+                        });
+                      }}
+                    >
+                      {itConsentCopied ? "Copied!" : "Copy Microsoft 365 IT Request"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn oauth-reset-btn"
+                      onClick={() => {
+                        const snippet = [
+                          "Subject: Google Workspace OAuth Allowlist Request — Amalgative Mail",
+                          "",
+                          "Please trust Amalgative Mail (local-first desktop email client) in Google Admin → Security → API controls → App access control → Configure new app:",
+                          "- Publisher: Amalgative LLC (https://amalgative.com/software/mail/)",
+                          "- OAuth Client ID: 853974914099-vc66i1hnf7rkpclgk051oopmvj9vslfr.apps.googleusercontent.com",
+                          "- Scopes: https://mail.google.com/, gmail.settings.basic, calendar, contacts, tasks",
+                          "- Privacy Policy: https://amalgative.com/legal/privacy/ (zero Amalgative servers; tokens stay local in OS keyring)",
+                        ].join("\n");
+                        void navigator.clipboard?.writeText(snippet).then(() => {
+                          setGoogleItCopied(true);
+                          window.setTimeout(() => setGoogleItCopied(false), 2200);
+                        });
+                      }}
+                    >
+                      {googleItCopied ? "Copied!" : "Copy Google Workspace IT Request"}
+                    </button>
+                  </div>
                 </div>
                 <p className="prefs-note" style={{ margin: "4px 0 6px" }}>
-                  Some university and corporate tenants block user consent for Mail/IMAP/SMTP scopes even for verified publishers. Send these details to your IT administrator if you see &ldquo;Need admin approval&rdquo;:
+                  Some university and corporate tenants block user consent for Mail/IMAP/SMTP scopes even for verified publishers. Send these details to your IT administrator if you see &ldquo;Need admin approval&rdquo; (Microsoft) or &ldquo;Access blocked&rdquo; (Google Workspace):
                 </p>
                 <dl className="oauth-it-meta">
                   <dt>Verified Publisher</dt>
                   <dd>Amalgative LLC (MPN ID 7228383)</dd>
-                  <dt>Application ID</dt>
+                  <dt>Microsoft App ID</dt>
                   <dd><code>0386c7d0-a1f3-438f-b16a-e3ac9e9f964d</code></dd>
                   <dt>Admin Consent URL</dt>
                   <dd><code>https://login.microsoftonline.com/common/adminconsent?client_id=0386c7d0-a1f3-438f-b16a-e3ac9e9f964d</code></dd>
+                  <dt>Google Client ID</dt>
+                  <dd><code style={{ wordBreak: "break-all" }}>853974914099-vc66i1hnf7rkpclgk051oopmvj9vslfr.apps.googleusercontent.com</code></dd>
                 </dl>
+                <p className="prefs-note" style={{ margin: "6px 0 0" }}>
+                  Admins and reviewers: see <code>docs/google-oauth-verification-checklist.md</code> for scope justifications and CASA Tier 2 local-desktop details.
+                </p>
               </div>
               </div>
 

@@ -34,9 +34,11 @@ import {
 import {
   amalgativeFileToProject,
   amalgativeGetConfig,
+  amalgativeListChatRooms,
   amalgativeListCloudProjects,
   amalgativeListDestinations,
   amalgativeListFiledForMessage,
+  amalgativePostChatMessage,
   amalgativeSaveAttachment,
   buildPrintableMessagesHtml,
   decryptMessageCrypto,
@@ -49,6 +51,7 @@ import {
   previewSenderCleanup,
   sendReadReceipt,
   verifyMessageCrypto,
+  type AmalgativeChatRoomDto,
   type AmalgativeConfigDto,
   type AmalgativeDestinationsDto,
   type AmalgativeFiledThreadDto,
@@ -355,6 +358,11 @@ export function ReadingPane({
   const [fileProjId, setFileProjId] = useState("");
   const [fileMode, setFileMode] = useState<"link" | "snapshot">("link");
   const [fileBusy, setFileBusy] = useState(false);
+  const [shareChatOpen, setShareChatOpen] = useState(false);
+  const [shareChatRooms, setShareChatRooms] = useState<readonly AmalgativeChatRoomDto[]>([]);
+  const [shareChatRoomId, setShareChatRoomId] = useState("");
+  const [shareChatComment, setShareChatComment] = useState("");
+  const [shareChatBusy, setShareChatBusy] = useState(false);
   const [saveAttPart, setSaveAttPart] = useState<{ partId: number; filename: string } | null>(null);
   const [dests, setDests] = useState<AmalgativeDestinationsDto | null>(null);
   const [destKind, setDestKind] = useState<"planroom" | "draft_space" | "sign_request">("planroom");
@@ -527,6 +535,8 @@ export function ReadingPane({
     setAmNote("");
     setSaveAttPart(null);
     setFileModalOpen(false);
+    setShareChatOpen(false);
+    setShareChatComment("");
     if (!storeBacked || !activeMsgId) {
       setCryptoState(null);
       setFiledThreads([]);
@@ -1584,24 +1594,46 @@ export function ReadingPane({
                   </button>
                 )}
                 {amCfg?.connected && body && (
-                  <button
-                    type="button"
-                    className="rp-snooze-item"
-                    role="menuitem"
-                    onClick={() => {
-                      setMoreOpen(false);
-                      setFileModalOpen(true);
-                      setAmNote("");
-                      void amalgativeListCloudProjects()
-                        .then((ps) => {
-                          setCloudProjects(ps);
-                          if (ps.length > 0 && !fileProjId) setFileProjId(ps[0]!.id);
-                        })
-                        .catch((e) => setAmNote(String(e)));
-                    }}
-                  >
-                    File to Project…
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className="rp-snooze-item"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        setFileModalOpen(true);
+                        setAmNote("");
+                        void amalgativeListCloudProjects()
+                          .then((ps) => {
+                            setCloudProjects(ps);
+                            if (ps.length > 0 && !fileProjId) setFileProjId(ps[0]!.id);
+                          })
+                          .catch((e) => setAmNote(String(e)));
+                      }}
+                    >
+                      File to Project…
+                    </button>
+                    <button
+                      type="button"
+                      className="rp-snooze-item"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        setShareChatOpen(true);
+                        setAmNote("");
+                        void amalgativeListChatRooms()
+                          .then((rooms) => {
+                            setShareChatRooms(rooms);
+                            if (rooms.length > 0 && !shareChatRoomId) {
+                              setShareChatRoomId(rooms[0]!.id);
+                            }
+                          })
+                          .catch((e) => setAmNote(String(e)));
+                      }}
+                    >
+                      Share to Workspace Chat…
+                    </button>
+                  </>
                 )}
                 {(onToggleMuteThread || (onBlockSender && (body?.senderAddr || m.from.addr))) && (
                   <>
@@ -2209,6 +2241,61 @@ export function ReadingPane({
               {fileBusy ? "Filing…" : "File"}
             </button>
             <button type="button" className="btn" onClick={() => setFileModalOpen(false)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {shareChatOpen && body && (
+        <div className="am-inline-panel" role="dialog" aria-label="Share email to Workspace Chat">
+          <div className="am-inline-panel-row">
+            <strong>Share to Chat</strong>
+            <select
+              value={shareChatRoomId}
+              onChange={(e) => setShareChatRoomId(e.target.value)}
+            >
+              {shareChatRooms.length === 0 && <option value="">No rooms available</option>}
+              {shareChatRooms.map((r) => (
+                <option key={r.id} value={r.id}>
+                  #{r.name}
+                </option>
+              ))}
+            </select>
+            <input
+              type="text"
+              placeholder="Optional comment…"
+              value={shareChatComment}
+              onChange={(e) => setShareChatComment(e.target.value)}
+            />
+            <button
+              type="button"
+              className="btn primary"
+              disabled={shareChatBusy || !shareChatRoomId}
+              onClick={() => {
+                const room = shareChatRooms.find((r) => r.id === shareChatRoomId);
+                if (!room) return;
+                setShareChatBusy(true);
+                const msgText = shareChatComment.trim()
+                  ? `${shareChatComment.trim()}\nEmail: ${m.subject}`
+                  : `Shared email: ${m.subject}`;
+                void amalgativePostChatMessage(
+                  shareChatRoomId,
+                  msgText,
+                  `amalgative-mail://open?messageId=${body.messageId}`,
+                )
+                  .then(() => {
+                    setAmNote(`Shared to #${room.name}.`);
+                    setShareChatComment("");
+                    setShareChatOpen(false);
+                  })
+                  .catch((e) => setAmNote(String(e)))
+                  .finally(() => setShareChatBusy(false));
+              }}
+            >
+              {shareChatBusy ? "Sharing…" : "Share"}
+            </button>
+            <button type="button" className="btn" onClick={() => setShareChatOpen(false)}>
               Cancel
             </button>
           </div>

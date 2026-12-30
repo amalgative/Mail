@@ -1008,11 +1008,12 @@ export function App() {
     };
   }, [viewingId, source, bodyDark]);
 
-  // Calendar event reminders (30s poll)
+  // Calendar event reminders (30s poll) — always refresh upcomingMeetings & tasksCount
+  // even when notifications are turned off so Calls & Chat and the toolbar pill stay live.
   useEffect(() => {
     if (source !== "store") return;
     const check = () => {
-      if (!getNotificationsPref()) return;
+      const notifyEnabled = getNotificationsPref();
       const now = Math.floor(Date.now() / 1000);
       void loadOccurrences(now - 3600, now + 86400).then((occs) => {
         if (!occs) return;
@@ -1020,26 +1021,31 @@ export function App() {
         for (const o of occs) {
           const start = Number(o.startUtc);
           const end = Number(o.endUtc);
-          if (!o.isAllDay && end >= now - 300) {
-            const mtg = extractMeetingUrl(o.location, o.description);
-            if (mtg) {
-              found.push({
-                eventId: Number(o.eventId),
-                summary: o.summary || "Meeting",
-                startUtc: start,
-                endUtc: end,
-                location: o.location,
-                url: mtg.url,
-                label: mtg.label,
-                attendees: o.attendees ?? [],
-              });
-            }
+          const mtg = !o.isAllDay ? extractMeetingUrl(o.location, o.description) : null;
+          if (mtg && end >= now - 300) {
+            found.push({
+              eventId: Number(o.eventId),
+              summary: o.summary || "Meeting",
+              startUtc: start,
+              endUtc: end,
+              location: o.location,
+              url: mtg.url,
+              label: mtg.label,
+              attendees: o.attendees ?? [],
+            });
           }
-          if (o.alarmOffsetSecs === null || o.alarmOffsetSecs === undefined) continue;
-          const offset = Number(o.alarmOffsetSecs);
+          if (!notifyEnabled) continue;
+          const hasExplicitAlarm =
+            o.alarmOffsetSecs !== null && o.alarmOffsetSecs !== undefined;
+          const effectiveOffsetSecs = hasExplicitAlarm
+            ? Number(o.alarmOffsetSecs)
+            : mtg
+              ? 300
+              : null;
+          if (effectiveOffsetSecs === null) continue;
           const key = `${o.eventId}:${o.startUtc}`;
           if (firedRemindersRef.current.has(key)) continue;
-          if (now >= start - offset && now <= start + 300) {
+          if (now >= start - effectiveOffsetSecs && now <= start + 300) {
             firedRemindersRef.current.add(key);
             try {
               localStorage.setItem(
@@ -1053,9 +1059,12 @@ export function App() {
               ? "All day"
               : new Date(start * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
             const bodyText = o.location ? `${when} · ${o.location}` : when;
-            const mtg = extractMeetingUrl(o.location, o.description);
+            const title =
+              mtg && !hasExplicitAlarm
+                ? `Starting soon (${mtg.label}): ${o.summary}`
+                : `Reminder: ${o.summary}`;
             pushInAppToast({
-              title: `Reminder: ${o.summary}`,
+              title,
               body: bodyText,
               ...(mtg ? { actionUrl: mtg.url } : {}),
               onOpen: () => {
@@ -1066,12 +1075,13 @@ export function App() {
             });
             if (shouldNotifyDesktop(false)) {
               void notifyDesktop(
-                `Reminder: ${o.summary}`,
+                title,
                 bodyText,
                 JSON.stringify({
                   kind: "calendar",
                   eventId: Number(o.eventId),
                   startUtc: start,
+                  ...(mtg ? { meetingUrl: mtg.url, summary: o.summary } : {}),
                 }),
               );
             }
@@ -1082,6 +1092,7 @@ export function App() {
       });
       void listTasks(false).then((rows) => {
         setTasksCount(rows.length);
+        if (!notifyEnabled) return;
         for (const t of rows) {
           if (!t.dueUtc) continue;
           const key = `task:${t.id}:${t.dueUtc}`;
@@ -3619,6 +3630,7 @@ export function App() {
             messageId?: number;
             eventId?: number;
             startUtc?: number;
+            meetingUrl?: string;
           };
           if (data.kind === "calendar") {
             setMode("calendar");
@@ -3627,6 +3639,9 @@ export function App() {
             }
             if (typeof data.eventId === "number") {
               setCalFocusEventId(data.eventId);
+            }
+            if (typeof data.meetingUrl === "string" && data.meetingUrl.trim()) {
+              setCallDrawerOpen(true);
             }
           } else if (data.kind === "tasks") {
             setMode("tasks");

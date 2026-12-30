@@ -1,6 +1,6 @@
 # ADR-0011: Amalgative Server Huddle & Chat API Contract (Draft)
 
-- **Status:** Draft spec for Amalgative Server integration
+- **Status:** Implemented (client wired in v0.2.69)
 - **Client surface:** `apps/ui-next/src/components/CallChatDrawer.tsx` & `crates/lm-app/src/amalgative.rs`
 
 ## Goals

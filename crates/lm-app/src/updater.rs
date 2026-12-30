@@ -188,7 +188,6 @@ pub fn update_existing_desktop_entries(xdg_data_home: &Path, new_exec: &Path) ->
 }
 
 /// FIPS 180-4 pure-Rust SHA-256 hex digest (zero external crates).
-#[allow(dead_code)] // Unit-tested helper used by verify_update_payload (11 §6).
 pub fn sha256_hex(data: &[u8]) -> String {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
@@ -304,8 +303,100 @@ pub fn parse_latest_appstream_release(xml: &str) -> Option<(String, String)> {
     Some((version, notes))
 }
 
+/// Embedded release-signing PGP public key used to verify `SHA256SUMS.asc`.
+pub const RELEASE_SIGNING_PUBKEY_ASC: &str = include_str!("../../../packaging/amalgative-mail.asc");
+
+/// Return true when `sig_asc` looks like an ASCII-armored detached PGP signature.
+pub fn has_pgp_signature_armor(sig_asc: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(sig_asc) else {
+        return false;
+    };
+    text.contains("-----BEGIN PGP SIGNATURE-----") && text.contains("-----END PGP SIGNATURE-----")
+}
+
+/// Verify detached PGP signature `sig_asc` over `sums_bytes` against `pubkey_asc`.
+/// Always requires valid PGP signature armor; runs `gpg --verify` in an isolated
+/// temp homedir when `gpg` is installed on PATH. Returns `Ok(true)` when verified
+/// with `gpg`, `Ok(false)` when `gpg` is unavailable on this host, or `Err` on failure.
+pub fn verify_detached_gpg_signature(
+    sums_bytes: &[u8],
+    sig_asc: &[u8],
+    pubkey_asc: &str,
+) -> Result<bool, String> {
+    use std::process::{Command, Stdio};
+
+    if !has_pgp_signature_armor(sig_asc) {
+        return Err("missing or malformed PGP detached signature (SHA256SUMS.asc)".into());
+    }
+    let gpg_ready = Command::new("gpg")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !gpg_ready {
+        return Ok(false);
+    }
+
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = std::env::temp_dir().join(format!("lm-gpg-{}-{stamp}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).map_err(|e| format!("failed to create temp GPG dir: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700));
+    }
+
+    let res = (|| {
+        let key_path = tmp.join("pubkey.asc");
+        let sums_path = tmp.join("SHA256SUMS");
+        let sig_path = tmp.join("SHA256SUMS.asc");
+        std::fs::write(&key_path, pubkey_asc).map_err(|e| e.to_string())?;
+        std::fs::write(&sums_path, sums_bytes).map_err(|e| e.to_string())?;
+        std::fs::write(&sig_path, sig_asc).map_err(|e| e.to_string())?;
+
+        let imported = Command::new("gpg")
+            .args(["--batch", "--no-tty", "--homedir"])
+            .arg(&tmp)
+            .arg("--import")
+            .arg(&key_path)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|e| format!("failed to invoke gpg --import: {e}"))?;
+        if !imported.success() {
+            return Err("failed to import embedded release signing key".into());
+        }
+
+        let verified = Command::new("gpg")
+            .args(["--batch", "--no-tty", "--homedir"])
+            .arg(&tmp)
+            .arg("--verify")
+            .arg(&sig_path)
+            .arg(&sums_path)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|e| format!("failed to invoke gpg --verify: {e}"))?;
+        if !verified.success() {
+            return Err(concat!(
+                "GPG signature verification failed for SHA256SUMS.asc",
+                " — refusing update as security event"
+            )
+            .into());
+        }
+        Ok(true)
+    })();
+
+    let _ = std::fs::remove_dir_all(&tmp);
+    res
+}
+
 /// 11 §6 step 5: Verify detached GPG signature presence AND SHA-256 before touching disk binary.
-#[allow(dead_code)] // Unit-tested verifier validated by perturb D27 (11 §6).
 pub fn verify_update_payload(
     bytes: &[u8],
     expected_sha256_hex: &str,
@@ -709,6 +800,15 @@ pub fn download_and_verify_update(version: &str, dest_dir: &Path) -> Result<Stri
             4,
         )
         .map_err(|e| format!("failed to download SHA256SUMS: {e}"))?;
+    let (_ct_sig, sig_bytes) = http
+        .get_bytes_checked(
+            &format!("{base}/SHA256SUMS.asc"),
+            "AmalgativeMail-Updater",
+            64 * 1024,
+            4,
+        )
+        .map_err(|e| format!("failed to download SHA256SUMS.asc: {e}"))?;
+    verify_detached_gpg_signature(&sums_bytes, &sig_bytes, RELEASE_SIGNING_PUBKEY_ASC)?;
     let sums_text = String::from_utf8_lossy(&sums_bytes);
     let expected = sums_text
         .lines()
@@ -728,12 +828,7 @@ pub fn download_and_verify_update(version: &str, dest_dir: &Path) -> Result<Stri
             4,
         )
         .map_err(|e| format!("failed to download {filename}: {e}"))?;
-    let actual = sha256_hex(&app_bytes);
-    if !actual.eq_ignore_ascii_case(&expected) {
-        return Err(format!(
-            "SHA-256 verification failed for {filename} (expected {expected}, got {actual})"
-        ));
-    }
+    verify_update_payload(&app_bytes, &expected, true).map_err(|e| format!("{filename}: {e}"))?;
 
     std::fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
     let dest = dest_dir.join(&filename);
@@ -991,6 +1086,31 @@ mod tests {
         )
         .expect_err("mismatched SHA-256 must abort update as security event");
         assert!(bad_sha.contains("security event"));
+    }
+
+    #[test]
+    fn detached_gpg_verifier_rejects_missing_or_forged_signature() {
+        let sums = b"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  abc\n";
+        assert!(verify_detached_gpg_signature(sums, b"", RELEASE_SIGNING_PUBKEY_ASC).is_err());
+        assert!(verify_detached_gpg_signature(
+            sums,
+            b"not a pgp signature",
+            RELEASE_SIGNING_PUBKEY_ASC
+        )
+        .is_err());
+        let forged = b"-----BEGIN PGP SIGNATURE-----\nZm9yZ2Vk\n-----END PGP SIGNATURE-----\n";
+        let has_gpg = std::process::Command::new("gpg")
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        let res = verify_detached_gpg_signature(sums, forged, RELEASE_SIGNING_PUBKEY_ASC);
+        if has_gpg {
+            assert!(res.is_err(), "gpg must reject forged detached signature");
+        } else {
+            assert_eq!(res, Ok(false));
+        }
     }
 
     #[test]
