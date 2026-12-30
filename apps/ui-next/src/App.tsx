@@ -4,7 +4,7 @@ import { MESSAGES } from "./lib/messages";
 import type { MessageBody } from "./ipc/MessageBody";
 import type { ImipInvite } from "./ipc/ImipInvite";
 import type { LinkClick } from "./ipc/LinkClick";
-import { allowRemoteFrom, amalgativeConfigSyncPull, amalgativeConfigSyncPush, amalgativeGetConfig, amalgativeListMentions, applyAppimageUpdate, archiveMessages, archiveSubscriptionSender, autoArchiveSubscriptionSender, buildPrintableMessagesHtml, cancelSubmission, checkForUpdates, composeAndQueue, createMailbox, deleteMailbox, deleteMessages, discardSubmission, dismissFollowUp, downloadAttachment, emptyMailbox, exportMailboxMbox, exportMessageEml, fetchMessageRawSource, getLocalVaultStatus, getMessageEmlAttachment, isAppStoreBuild, launchProfile, listFollowUps, listProfiles, listSavedDrafts, listSnoozed, listSubscriptions, listTasks, loadAccountStatus, loadAiSettings, loadBody, loadContacts, loadMailboxes, loadMessageImip, loadMessages, loadOccurrences, loadOutbox, loadSmartMailboxes, loadThreadMessages, loadUnifiedMessages, markAllRead, markMessagesJunk, moveMessages, notifyDesktop, oneClickUnsubscribe, openAttachment, openExternalUrl, openMessageWindow, parseNaturalEventText, previewAttachment, readEmlFilePreview, reconsentAccount, reconnectAccount, removeSavedDraft, removeSmartMailbox, renameMailbox, reportReady, rescheduleSubmission, resolveAmalgativeMailLink, respondToImip, restartIntoUpdate, retrySubmission, runRulesOnMailbox, runRulesOnMessages, saveAttachment, saveContactEntry, saveSmartMailbox, saveTask, searchCalendarEvents, searchImapServer, searchMessages, sendSubmissionNow, setBadgeCount, setFollowUp, setMessageFlagColour, setMessagesFlags, setWindowTheme, setWindowTitle, snoozeFollowUp, snoozeMessages, syncAllDavSources, syncMailboxNow, syncNow, takeLaunchAction, unlockLocalVault, unsnoozeMessages, type AttachmentPreviewDto, type CalendarSearchHit, type FollowUpItemDto, type Loaded, type SubscriptionSenderDto, type UnifiedKind, type UpdateInstallResultDto } from "./lib/store";
+import { allowRemoteFrom, amalgativeConfigSyncPull, amalgativeConfigSyncPush, amalgativeGetConfig, amalgativeListChatRooms, amalgativeListMentions, applyAppimageUpdate, archiveMessages, archiveSubscriptionSender, autoArchiveSubscriptionSender, buildPrintableMessagesHtml, cancelSubmission, checkForUpdates, composeAndQueue, createMailbox, deleteMailbox, deleteMessages, discardSubmission, dismissFollowUp, downloadAttachment, emptyMailbox, exportMailboxMbox, exportMessageEml, fetchMessageRawSource, getLocalVaultStatus, getMessageEmlAttachment, isAppStoreBuild, launchProfile, listFollowUps, listProfiles, listSavedDrafts, listSnoozed, listSubscriptions, listTasks, loadAccountStatus, loadAiSettings, loadBody, loadContacts, loadMailboxes, loadMessageImip, loadMessages, loadOccurrences, loadOutbox, loadSmartMailboxes, loadThreadMessages, loadUnifiedMessages, markAllRead, markMessagesJunk, moveMessages, notifyDesktop, oneClickUnsubscribe, openAttachment, openExternalUrl, openMessageWindow, parseNaturalEventText, previewAttachment, readEmlFilePreview, reconsentAccount, reconnectAccount, removeSavedDraft, removeSmartMailbox, renameMailbox, reportReady, rescheduleSubmission, resolveAmalgativeMailLink, respondToImip, restartIntoUpdate, retrySubmission, runRulesOnMailbox, runRulesOnMessages, saveAttachment, saveContactEntry, saveSmartMailbox, saveTask, searchCalendarEvents, searchImapServer, searchMessages, sendSubmissionNow, setBadgeCount, setFollowUp, setMessageFlagColour, setMessagesFlags, setWindowTheme, setWindowTitle, snoozeFollowUp, snoozeMessages, syncAllDavSources, syncMailboxNow, syncNow, takeLaunchAction, unlockLocalVault, unsnoozeMessages, type AmalgativeHuddleStartedEventDto, type AttachmentPreviewDto, type CalendarSearchHit, type FollowUpItemDto, type Loaded, type SubscriptionSenderDto, type UnifiedKind, type UpdateInstallResultDto } from "./lib/store";
 import { printHtmlDocument } from "./lib/printMessages";
 import type { UpdateCheckResultDto } from "./ipc/UpdateCheckResultDto";
 import { exportAppPrefsSnapshot, formatHoldDuration, getAiEnabledPref, getAutoCheckUpdatesPref, getAutoDownloadUpdatesPref, getCollapsedSectionsPref, getCompactMsgButtonsPref, getDarkMessagesPref, getDateGroupsPref, getHeaderAddressModePref, getInboxCategoriesPref, getLastMailViewPref, getMailTags, getMarkReadDelayMs, getMessageTagsMap, getMinimizeOnClosePref, getMutedThreads, getNotificationsPref, getPinnedFoldersPref, getQuietHoursPref, getShortcutPrefs, getShowAvatarsPref, getSkippedUpdateVersionPref, getUndoHoldSecs, getWorkOfflinePref, hasAiEnabledPref, importAppPrefsSnapshot, isNotificationsQuietNow, removeTagFromAllMessages, saveMailTags, setAiEnabledPref, setCollapsedSectionsPref, setCompactMsgButtonsPref, setDarkMessagesPref, setHeaderAddressModePref, setInboxCategoriesPref, setLastMailViewPref, setQuietHoursPref, setSkippedUpdateVersionPref, setWorkOfflinePref, toggleMessageTag, togglePinnedFolderPref, togglePinnedMessage, toggleThreadMuted, type AppPrefsSnapshot, type MailTag, type QuietHoursPref } from "./lib/prefs";
@@ -36,7 +36,13 @@ const TasksView = lazy(() => import("./components/TasksView"));
 const TasksDrawer = lazy(() => import("./components/TasksDrawer").then((m) => ({ default: m.TasksDrawer })));
 const CallChatDrawer = lazy(() => import("./components/CallChatDrawer").then((m) => ({ default: m.CallChatDrawer })));
 import type { UpcomingMeeting } from "./components/CallChatDrawer";
-import { extractMeetingUrl, launchExternalCall } from "./lib/videoCall";
+import {
+  buildVideoCallUrl,
+  extractMeetingUrl,
+  getVideoProviderPref,
+  launchExternalCall,
+  videoProviderLabel,
+} from "./lib/videoCall";
 const AttachmentsView = lazy(() => import("./components/AttachmentsView").then((m) => ({ default: m.AttachmentsView })));
 const InsightsView = lazy(() => import("./components/InsightsView").then((m) => ({ default: m.InsightsView })));
 import type { SavedDraft } from "./ipc/SavedDraft";
@@ -812,6 +818,9 @@ export function App() {
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [tasksDrawerOpen, setTasksDrawerOpen] = useState(false);
   const [callDrawerOpen, setCallDrawerOpen] = useState(false);
+  const callDrawerOpenRef = useRef(false);
+  callDrawerOpenRef.current = callDrawerOpen;
+  const [chatUnreadCount, setChatUnreadCount] = useState(0);
   const [upcomingMeetings, setUpcomingMeetings] = useState<UpcomingMeeting[]>([]);
   const [dismissedAcctBannerSig, setDismissedAcctBannerSig] = useState<string>("");
   const [inAppToasts, setInAppToasts] = useState<
@@ -2756,18 +2765,34 @@ export function App() {
         }
         openCompose();
       } else if (/^amalgative-mail:/i.test(arg)) {
-        setMode("mail");
-        void resolveAmalgativeMailLink(arg)
-          .then((target) => {
-            if (target.found && target.messageId !== null) {
-              setSelection(new Set([Number(target.messageId)]));
-            } else if (target.searchQuery) {
-              setQuery({ tokens: [], text: target.searchQuery });
-            }
-          })
-          .catch(() => {
-            // ignore malformed launch link
-          });
+        const qIdx = arg.indexOf("?");
+        const qs = new URLSearchParams(qIdx >= 0 ? arg.slice(qIdx + 1) : "");
+        const kind = qs.get("kind");
+        if (kind === "calendar") {
+          setMode("calendar");
+          const st = Number(qs.get("startUtc"));
+          if (Number.isFinite(st) && st > 0) setCalAnchor(new Date(st * 1000));
+          const eid = Number(qs.get("eventId"));
+          if (Number.isFinite(eid) && eid > 0) setCalFocusEventId(eid);
+          if (qs.get("meetingUrl")) setCallDrawerOpen(true);
+        } else if (kind === "tasks") {
+          setMode("tasks");
+        } else {
+          setMode("mail");
+          void resolveAmalgativeMailLink(arg)
+            .then((target) => {
+              if (target.found && target.messageId !== null) {
+                const mid = Number(target.messageId);
+                setSelection(new Set([mid]));
+                setAnchor(mid);
+              } else if (target.searchQuery) {
+                setQuery({ tokens: [], text: target.searchQuery });
+              }
+            })
+            .catch(() => {
+              // ignore malformed launch link
+            });
+        }
       } else if (arg.startsWith("import-ics:")) {
         const icsPath = arg.slice("import-ics:".length).trim();
         if (icsPath) {
@@ -3611,6 +3636,69 @@ export function App() {
   }, [nativeMac]);
 
   useEffect(() => {
+    if (source !== "store") return;
+    let live = true;
+    void amalgativeGetConfig()
+      .then((c) => (c?.connected ? amalgativeListChatRooms() : []))
+      .then((rooms) => {
+        if (!live) return;
+        const total = rooms.reduce((acc, r) => acc + Math.max(0, r.unread), 0);
+        setChatUnreadCount(total);
+      })
+      .catch(() => {
+        // optional
+      });
+    const ev = (
+      window as unknown as {
+        __TAURI__?: {
+          event?: {
+            listen: (e: string, h: (evt: { payload: unknown }) => void) => Promise<() => void>;
+          };
+        };
+      }
+    ).__TAURI__?.event;
+    if (!ev) {
+      return () => {
+        live = false;
+      };
+    }
+    const unsubs: Array<() => void> = [];
+    void ev
+      .listen("amalgative://chat-message", () => {
+        if (live && !callDrawerOpenRef.current) {
+          setChatUnreadCount((n) => n + 1);
+        }
+      })
+      .then((u) => {
+        if (live) unsubs.push(u);
+        else u();
+      })
+      .catch(() => {});
+    void ev
+      .listen("amalgative://huddle-started", (evt) => {
+        if (!live || callDrawerOpenRef.current) return;
+        const h = evt.payload as AmalgativeHuddleStartedEventDto | null;
+        if (h && typeof h.joinUrl === "string" && h.joinUrl.trim()) {
+          pushInAppToast({
+            title: `Live Huddle: ${h.title || "Workspace Huddle"}`,
+            body: "Click Join to open the Amalgative Huddle",
+            actionUrl: h.joinUrl,
+            onOpen: () => setCallDrawerOpen(true),
+          });
+        }
+      })
+      .then((u) => {
+        if (live) unsubs.push(u);
+        else u();
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+      for (const u of unsubs) u();
+    };
+  }, [source, pushInAppToast]);
+
+  useEffect(() => {
     const ev = (window as unknown as {
       __TAURI__?: {
         event?: {
@@ -3968,7 +4056,8 @@ export function App() {
         cmd !== "modeMail" &&
         cmd !== "modeCalendar" &&
         cmd !== "modeContacts" &&
-        cmd !== "modeTasks"
+        cmd !== "modeTasks" &&
+        cmd !== "toggleCallChat"
       )
         return;
       e.preventDefault();
@@ -4002,6 +4091,7 @@ export function App() {
       else if (cmd === "modeCalendar") setMode("calendar");
       else if (cmd === "modeContacts") setMode("contacts");
       else if (cmd === "modeTasks") setMode("tasks");
+      else if (cmd === "toggleCallChat") menuActions.openCallChat?.();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
@@ -4633,7 +4723,7 @@ export function App() {
         })()}
         {source === "store" && (
           <div
-            className={`tb${callDrawerOpen ? " accent" : ""}`}
+            className={`tb tb-call-wrap${callDrawerOpen ? " accent" : ""}`}
             role="button"
             tabIndex={0}
             aria-label="Calls & Chat"
@@ -4663,6 +4753,14 @@ export function App() {
             }}
           >
             <Icon name="video" />
+            {chatUnreadCount > 0 && (
+              <span
+                className="tb-unread-dot"
+                aria-label={`${chatUnreadCount} unread chat messages`}
+              >
+                {chatUnreadCount > 9 ? "9+" : chatUnreadCount}
+              </span>
+            )}
           </div>
         )}
         {mode === "mail" && source === "store" && (
@@ -5091,6 +5189,21 @@ export function App() {
             refreshTick={syncRefreshTick + tasksTick}
             onOpenContacts={() => setMode("contacts")}
             onOpenTasks={() => setMode("tasks")}
+            onEmailEvent={({ to, subject, body }) => {
+              try {
+                localStorage.setItem(
+                  "lm-mail:compose-mailto",
+                  JSON.stringify({
+                    subject,
+                    body,
+                    ...(to.length > 0 ? { to } : {}),
+                  }),
+                );
+              } catch {
+                // ignore
+              }
+              openCompose();
+            }}
             onTasksChanged={() => {
               setTasksTick((n) => n + 1);
               void listTasks(false).then((rows) => setTasksCount(rows.length));
@@ -5910,6 +6023,8 @@ export function App() {
             <CallChatDrawer
               refreshTick={syncRefreshTick}
               upcomingMeetings={upcomingMeetings}
+              onOpenEmailRef={(uri) => handleLaunchAction(uri)}
+              onUnreadCountChange={setChatUnreadCount}
               activeSender={
                 selectedId !== undefined
                   ? (() => {
@@ -6624,8 +6739,34 @@ export function App() {
         <CommandPalette
           onClose={() => setPaletteOpen(false)}
           items={(() => {
+            const nextMtg = upcomingMeetings[0];
+            const videoProv = getVideoProviderPref();
             const list: PaletteItem[] = [
+              ...(nextMtg
+                ? [
+                    {
+                      id: "act-join-next-meeting",
+                      group: "Meeting",
+                      label: `Join Next Meeting: ${nextMtg.summary}`,
+                      hint: nextMtg.label,
+                      run: () => void launchExternalCall(nextMtg.url),
+                    },
+                  ]
+                : []),
               { id: "act-compose", group: "Action", label: "New Message", hint: fmtKeyCombo("Mod+N", modifier), run: () => openCompose() },
+              {
+                id: "act-call-chat",
+                group: "View",
+                label: "Toggle Calls & Chat",
+                hint: fmtKeyCombo("Mod+Shift+M", modifier),
+                run: () => menuActions.openCallChat?.(),
+              },
+              {
+                id: "act-instant-call",
+                group: "Action",
+                label: `Start Instant Video Call (${videoProviderLabel(videoProv)})`,
+                run: () => void launchExternalCall(buildVideoCallUrl(videoProv)),
+              },
               { id: "act-tasks", group: "View", label: "Open Tasks & Reminders", hint: fmtKeyCombo("Mod+4", modifier), run: () => setMode("tasks") },
               { id: "act-attachments", group: "View", label: "Open Attachments Browser", run: () => onSelectAttachments() },
               {

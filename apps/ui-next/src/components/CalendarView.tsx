@@ -3,6 +3,9 @@ import type { CalendarInfo } from "../ipc/CalendarInfo";
 import type { EventOccurrence } from "../ipc/EventOccurrence";
 import type { ParsedEventPreview } from "../ipc/ParsedEventPreview";
 import {
+  amalgativeGetConfig,
+  amalgativeListChatRooms,
+  amalgativePostChatMessage,
   createCalendar,
   createMicrosoftGraphEvent,
   deleteCalendar,
@@ -27,6 +30,7 @@ import {
   syncDavSourceNow,
   toggleTaskComplete,
   updateCalendar,
+  type AmalgativeChatRoomDto,
   type TaskDto,
 } from "../lib/store";
 import { buildVideoCallUrl, extractMeetingUrl, getVideoProviderPref } from "../lib/videoCall";
@@ -282,6 +286,7 @@ export function CalendarView({
   showRail = true,
   onOpenContacts,
   onOpenTasks,
+  onEmailEvent,
   onTasksChanged,
   refreshTick,
 }: {
@@ -301,11 +306,33 @@ export function CalendarView({
   readonly showRail?: boolean;
   readonly onOpenContacts?: () => void;
   readonly onOpenTasks?: () => void;
+  readonly onEmailEvent?: (opts: {
+    readonly to: readonly string[];
+    readonly subject: string;
+    readonly body: string;
+  }) => void;
   readonly onTasksChanged?: () => void;
   readonly refreshTick?: number;
 }) {
   const setSpan = onSpanChange;
   const setAnchor = onAnchorChange;
+  const [amConnected, setAmConnected] = useState(false);
+  const [calChatOpen, setCalChatOpen] = useState(false);
+  const [calChatRooms, setCalChatRooms] = useState<readonly AmalgativeChatRoomDto[]>([]);
+  const [calChatRoomId, setCalChatRoomId] = useState("");
+  const [calChatBusy, setCalChatBusy] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    void amalgativeGetConfig()
+      .then((c) => {
+        if (live) setAmConnected(Boolean(c?.connected));
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [refreshTick]);
   const [calendars, setCalendars] = useState<readonly CalendarInfo[]>([]);
   const [collapsedCalGroups, setCollapsedCalGroups] = useState<ReadonlySet<string>>(() => {
     try {
@@ -3754,6 +3781,51 @@ export function CalendarView({
                 </label>
               </div>
             )}
+            {calChatOpen && eventDraft.id !== null && (
+              <div className="am-inline-panel" role="region" aria-label="Share event to Workspace Chat">
+                <div className="am-inline-panel-row">
+                  <strong>Share to Chat</strong>
+                  <select
+                    value={calChatRoomId}
+                    onChange={(e) => setCalChatRoomId(e.currentTarget.value)}
+                  >
+                    {calChatRooms.length === 0 && <option value="">No rooms available</option>}
+                    {calChatRooms.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        #{r.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={calChatBusy || !calChatRoomId}
+                    onClick={() => {
+                      const room = calChatRooms.find((r) => r.id === calChatRoomId);
+                      if (!room) return;
+                      setCalChatBusy(true);
+                      const when = eventDraft.isAllDay
+                        ? `${eventDraft.startLocal.slice(0, 10)} (All day)`
+                        : `${eventDraft.startLocal.replace("T", " ")} → ${eventDraft.endLocal.replace("T", " ")}`;
+                      const parts = [`Event: ${eventDraft.summary || "(Untitled)"} (${when})`];
+                      if (eventDraft.location.trim()) parts.push(`Location: ${eventDraft.location.trim()}`);
+                      void amalgativePostChatMessage(calChatRoomId, parts.join("\n"), null)
+                        .then(() => {
+                          setCalNotice(`Shared event to #${room.name}.`);
+                          setCalChatOpen(false);
+                        })
+                        .catch((e) => setCalNotice(String(e)))
+                        .finally(() => setCalChatBusy(false));
+                    }}
+                  >
+                    {calChatBusy ? "Sharing…" : "Send"}
+                  </button>
+                  <button type="button" className="btn" onClick={() => setCalChatOpen(false)}>
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
             <div className="cal-form-actions">
               {(() => {
                 const meeting = extractMeetingUrl(eventDraft.location, eventDraft.description);
@@ -3775,6 +3847,63 @@ export function CalendarView({
               )}
               {eventDraft.id !== null && (
                 <>
+                  {onEmailEvent && eventDraft.attendees.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn"
+                      title="Compose email to all attendees"
+                      onClick={() =>
+                        onEmailEvent({
+                          to: eventDraft.attendees,
+                          subject: eventDraft.summary || "Calendar Event",
+                          body: `Hi everyone,\n\nRegarding ${eventDraft.summary || "our upcoming event"} (${eventDraft.startLocal.replace("T", " ")}):\n\n`,
+                        })
+                      }
+                    >
+                      Email Attendees
+                    </button>
+                  )}
+                  {onEmailEvent && (
+                    <button
+                      type="button"
+                      className="btn"
+                      title="Draft meeting notes email"
+                      onClick={() => {
+                        const mtg = extractMeetingUrl(eventDraft.location, eventDraft.description);
+                        const dateStr = eventDraft.startLocal.slice(0, 10);
+                        const linkLine = mtg ? `\nLink: ${mtg.url}\n` : "";
+                        onEmailEvent({
+                          to: eventDraft.attendees,
+                          subject: `Notes: ${eventDraft.summary || "Meeting"} (${dateStr})`,
+                          body: `Hi everyone,\n\nNotes and action items from ${eventDraft.summary || "our meeting"}:\n\nSummary\n- \n\nAction Items\n- \n${linkLine}`,
+                        });
+                      }}
+                    >
+                      Meeting Notes
+                    </button>
+                  )}
+                  {amConnected && (
+                    <button
+                      type="button"
+                      className="btn"
+                      title="Share event to Amalgative Workspace Chat"
+                      onClick={() => {
+                        if (calChatOpen) {
+                          setCalChatOpen(false);
+                          return;
+                        }
+                        setCalChatOpen(true);
+                        void amalgativeListChatRooms()
+                          .then((rooms) => {
+                            setCalChatRooms(rooms);
+                            if (rooms.length > 0 && !calChatRoomId) setCalChatRoomId(rooms[0]!.id);
+                          })
+                          .catch((e) => setCalNotice(String(e)));
+                      }}
+                    >
+                      Share to Chat
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn"

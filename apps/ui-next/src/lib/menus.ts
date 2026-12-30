@@ -250,7 +250,14 @@ export function buildMenus(s: MenuState, a: MenuActions): Menu[] {
           run: () => a.setMode("tasks"),
         },
         ...(a.openCallChat
-          ? [{ kind: "item" as const, label: "Calls & Chat", run: a.openCallChat }]
+          ? [
+              {
+                kind: "item" as const,
+                label: "Calls & Chat",
+                accel: `${mod}+Shift+M`,
+                run: a.openCallChat,
+              },
+            ]
           : []),
         ...(a.openAttachments
           ? [{ kind: "item" as const, label: "Attachments Browser", run: a.openAttachments }]

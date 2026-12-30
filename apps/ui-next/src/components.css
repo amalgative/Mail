@@ -11472,6 +11472,25 @@ button.acct-backoff-btn:hover {
   flex: 1;
   min-width: 0;
 }
+.tb-call-wrap {
+  position: relative;
+}
+.tb-unread-dot {
+  position: absolute;
+  top: 2px;
+  inset-inline-end: 2px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+  pointer-events: none;
+}
 
 .account-alert-banner {
   display: flex;

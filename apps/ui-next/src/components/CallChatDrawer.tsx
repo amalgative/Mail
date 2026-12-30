@@ -44,6 +44,8 @@ export interface CallChatDrawerProps {
   readonly onClose: () => void;
   readonly onEmailInvite?: (subject: string, body: string, to?: readonly string[]) => void;
   readonly onComposeTo?: (email: string) => void;
+  readonly onOpenEmailRef?: (uri: string) => void;
+  readonly onUnreadCountChange?: (unread: number) => void;
   readonly activeSender?: { readonly name: string; readonly email: string } | null;
   readonly upcomingMeetings: readonly UpcomingMeeting[];
   readonly refreshTick?: number;
@@ -71,6 +73,8 @@ export function CallChatDrawer({
   onClose,
   onEmailInvite,
   onComposeTo,
+  onOpenEmailRef,
+  onUnreadCountChange,
   activeSender,
   upcomingMeetings,
   refreshTick = 0,
@@ -193,6 +197,11 @@ export function CallChatDrawer({
       for (const u of unsubs) u();
     };
   }, [selectedRoomId]);
+
+  useEffect(() => {
+    const total = chatRooms.reduce((acc, r) => acc + Math.max(0, r.unread), 0);
+    onUnreadCountChange?.(total);
+  }, [chatRooms, onUnreadCountChange]);
 
   const selectedRoom = chatRooms.find((r) => r.id === selectedRoomId) ?? null;
 
@@ -443,9 +452,16 @@ export function CallChatDrawer({
                             type="button"
                             className="call-chat-ref-pill"
                             title={msg.threadEmailRef}
-                            onClick={() => copyText(msg.threadEmailRef!, "Email reference copied.")}
+                            onClick={() => {
+                              if (onOpenEmailRef) {
+                                onOpenEmailRef(msg.threadEmailRef!);
+                                flashNotice("Opened linked email.");
+                              } else {
+                                copyText(msg.threadEmailRef!, "Email reference copied.");
+                              }
+                            }}
                           >
-                            Email linked
+                            Open linked email
                           </button>
                         )}
                       </div>

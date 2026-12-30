@@ -813,7 +813,12 @@ fn build_macos_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<t
             Some("CmdOrCtrl+3"),
         )?)
         .item(&mi(app, "view.mode.tasks", "Tasks", Some("CmdOrCtrl+4"))?)
-        .item(&mi(app, "view.call_chat", "Calls & Chat", None)?)
+        .item(&mi(
+            app,
+            "view.call_chat",
+            "Calls & Chat",
+            Some("CmdOrCtrl+Shift+M"),
+        )?)
         .item(&mi(app, "view.attachments", "Attachments Browser", None)?)
         .item(&mi(app, "view.insights", "Mail Insights & Hygiene", None)?)
         .separator()
@@ -3329,6 +3334,11 @@ fn parse_amalgative_mail_uri(uri: &str) -> Result<ParsedMailLink, String> {
         match k.as_ref() {
             "messageId" | "message_id_hdr" | "msgid" => {
                 out.message_id_hdr = Some(val.trim_matches(['<', '>']).to_owned());
+                if out.message_id.is_none() {
+                    if let Ok(num) = val.parse::<i64>() {
+                        out.message_id = Some(num);
+                    }
+                }
             }
             "id" | "rowId" => {
                 out.message_id = val.parse::<i64>().ok();
@@ -10712,6 +10722,10 @@ mod window_capability_tests {
         assert_eq!(parsed.message_id_hdr.as_deref(), Some("abc@corp.test"));
         assert_eq!(parsed.thread_id, Some(42));
         assert_eq!(parsed.message_id, Some(9));
+
+        let numeric =
+            crate::parse_amalgative_mail_uri("amalgative-mail://open?messageId=101").unwrap();
+        assert_eq!(numeric.message_id, Some(101));
     }
 
     #[test]

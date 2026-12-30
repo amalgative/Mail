@@ -378,11 +378,10 @@ jobs:
             dist/*.flatpak
           retention-days: 14
 
-  build-macos:
-    name: Build macOS (aarch64 + x64)
-    # Use Intel runner to avoid congested GitHub arm64 macOS queues
-    # (supported until Aug 2027 deprecation / Nov 2027 retirement);
-    # both aarch64-apple-darwin and x86_64-apple-darwin targets build cleanly.
+  build-macos-aarch64:
+    name: Build macOS (Apple Silicon aarch64)
+    # Parallelized across two macos-15-intel runners so aarch64 and x64 DMGs build
+    # concurrently (~25m instead of ~50m) without hitting congested arm64 macOS queues.
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
@@ -393,14 +392,15 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: cargo-macos-intel-all-${{ hashFiles('Cargo.lock') }}
+          key: cargo-macos-aarch64-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
+            cargo-macos-aarch64-
             cargo-macos-intel-all-
 
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.90.0"
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: aarch64-apple-darwin
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -440,6 +440,47 @@ jobs:
           cp "$DMG" "dist/macos-aarch64/Amalgative-Mail-${VER}-macos-aarch64.dmg"
           ls -lh "dist/macos-aarch64/Amalgative-Mail-${VER}-macos-aarch64.dmg"
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-aarch64
+          path: dist/macos-aarch64/*.dmg
+          retention-days: 14
+
+  build-macos-x64:
+    name: Build macOS (Intel x64)
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-macos-x64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-macos-x64-
+            cargo-macos-intel-all-
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.90.0"
+          targets: x86_64-apple-darwin
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/ui-next/package-lock.json
+
+      - name: Build frontend
+        working-directory: apps/ui-next
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
       - name: Build macOS .dmg (x64)
         working-directory: crates/lm-app
         env:
@@ -458,12 +499,6 @@ jobs:
           test -n "$DMG"
           cp "$DMG" "dist/macos-x64/Amalgative-Mail-${VER}-macos-x64.dmg"
           ls -lh "dist/macos-x64/Amalgative-Mail-${VER}-macos-x64.dmg"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: macos-aarch64
-          path: dist/macos-aarch64/*.dmg
-          retention-days: 14
 
       - uses: actions/upload-artifact@v4
         with:
@@ -604,7 +639,7 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: [build, build-aarch64, package-x86_64, package-aarch64, build-macos, build-windows, build-windows-arm64, matrix, lint]
+    needs: [build, build-aarch64, package-x86_64, package-aarch64, build-macos-aarch64, build-macos-x64, build-windows, build-windows-arm64, matrix, lint]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:

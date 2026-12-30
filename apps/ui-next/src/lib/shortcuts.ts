@@ -39,7 +39,8 @@ export type Command =
   | "modeMail"
   | "modeCalendar"
   | "modeContacts"
-  | "modeTasks";
+  | "modeTasks"
+  | "toggleCallChat";
 
 export interface Shortcut {
   readonly command: Command;
@@ -130,6 +131,9 @@ export function matchShortcut(
     case "t":
     case "T":
       return e.shiftKey ? "quickFollowUp" : null;
+    case "m":
+    case "M":
+      return e.shiftKey ? "toggleCallChat" : null;
     // 03 §12's `⌘⇧S` — save the current search as a smart mailbox (§9 point 5).
     //
     // ⚠⚠ SHIFT IS REQUIRED, and the `⌥` branch above has already returned, so
