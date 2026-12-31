@@ -1,0 +1,38 @@
+Package: amalgative-mail
+Version: 0.2.72
+Architecture: arm64
+Maintainer: amalgative-luke <luke.r@amalgative.com>
+Installed-Size: 227496
+Depends: libc6 (>= 2.35), libgtk-3-0 | libgtk-3-0t64, libdbus-1-3, zlib1g
+Filename: ./Amalgative-Mail-0.2.72-arm64.deb
+Size: 69509492
+MD5sum: f708504f4f9094ad4030d28db5477686
+SHA1: 64604962d3a9a540e33c4904e665577d46e6a4c0
+SHA256: 8a050afad179043a04fd0f6f21725545bc419001367fee5db787afa07c450056
+Section: mail
+Priority: optional
+Homepage: https://github.com/amalgative/Mail
+Description: Fast email, calendar, and contacts client for Linux
+ Amalgative Mail stores your mail, schedules, and contacts locally, works
+ offline by default, and includes optional AI assistance and user-approved
+ automations. Packaged from the self-contained release payload — no FUSE required.
+
+Package: amalgative-mail
+Version: 0.2.72
+Architecture: amd64
+Maintainer: amalgative-luke <luke.r@amalgative.com>
+Installed-Size: 232924
+Depends: libc6 (>= 2.35), libgtk-3-0 | libgtk-3-0t64, libdbus-1-3, zlib1g
+Filename: ./Amalgative-Mail-0.2.72-amd64.deb
+Size: 70529548
+MD5sum: 81702ca7a84b2aa0b2323085af49d1b9
+SHA1: 03748b8e868031c73c1ebf90ef1da7b145971f9c
+SHA256: 8efb592d24a6e86cd268e00f7376af800a0d2753e63812d9cf0d11dc61ded640
+Section: mail
+Priority: optional
+Homepage: https://github.com/amalgative/Mail
+Description: Fast email, calendar, and contacts client for Linux
+ Amalgative Mail stores your mail, schedules, and contacts locally, works
+ offline by default, and includes optional AI assistance and user-approved
+ automations. Packaged from the self-contained release payload — no FUSE required.
+
