@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { LOCALE_OPTIONS, t, type AppLocale } from "../i18n";
-import { modLabel, type MenuState, type Theme } from "../lib/menus";
+import { fmtKeyCombo, modLabel, type MenuState, type Theme } from "../lib/menus";
 import { resolveSingleKeyMap, SINGLE_KEY_LABELS } from "../lib/shortcuts";
 import { FLAG_COLOURS, getFlagLabelsPref, setFlagLabelsPref } from "../lib/flags";
 import {
@@ -16,12 +16,17 @@ import {
   ACCENT_SWATCHES,
   ACCOUNT_PALETTE,
   BACKDROP_OPTIONS,
+  countEnabledSurfaces,
   formatHoldDuration,
   getAccentPref,
   getAccountColour,
   getAccountColoursMap,
   getBackdropPref,
+  getEnabledSurfacesPref,
   setAccountColour,
+  setEnabledSurfacesPref,
+  type EnabledSurfacesPref,
+  type SurfaceKey,
   getComposeDefaultsPref,
   getCryptoPrefs,
   getDateGroupsPref,
@@ -223,7 +228,7 @@ const NAV_GROUPS: readonly { readonly title: string; readonly items: readonly Na
   {
     title: "Mail",
     items: [
-      { id: "general", label: "General", icon: "gear", keywords: "theme dark messages tint accent density language notifications quiet hours avatars shortcuts" },
+      { id: "general", label: "General", icon: "gear", keywords: "theme dark messages tint accent density language notifications quiet hours avatars shortcuts surfaces workspace tabs mail calendar contacts tasks calls chat" },
       { id: "composing", label: "Composing", icon: "compose", keywords: "font size cc bcc undo send recall delay" },
       { id: "signatures", label: "Signatures & Templates", icon: "drafts", keywords: "signature template reply previous recipients autocomplete" },
     ],
@@ -497,12 +502,25 @@ export function Settings({
   const [showAvatars, setShowAvatars] = useState<boolean>(() => getShowAvatarsPref());
   const [confirmResetApp, setConfirmResetApp] = useState(false);
   const [openAppSec, setOpenAppSec] = useState<{
+    surfaces: boolean;
     theme: boolean;
     layout: boolean;
     behavior: boolean;
-  }>({ theme: true, layout: false, behavior: false });
-  const toggleAppSec = (k: "theme" | "layout" | "behavior") =>
+  }>({ surfaces: true, theme: true, layout: false, behavior: false });
+  const toggleAppSec = (k: "surfaces" | "theme" | "layout" | "behavior") =>
     setOpenAppSec((prev) => ({ ...prev, [k]: !prev[k] }));
+  const [enabledSurfaces, setEnabledSurfaces] = useState<EnabledSurfacesPref>(() =>
+    getEnabledSurfacesPref(),
+  );
+  useEffect(() => {
+    const sync = () => setEnabledSurfaces(getEnabledSurfacesPref());
+    window.addEventListener("lm-surfaces-changed", sync);
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener("lm-surfaces-changed", sync);
+      window.removeEventListener("storage", sync);
+    };
+  }, []);
   const [showDateGroups, setShowDateGroups] = useState<boolean>(() => getDateGroupsPref());
   const [quietHours, setQuietHours] = useState<QuietHoursPref>(() => getQuietHoursPref());
   const [storageInfo, setStorageInfo] = useState<StorageBreakdownDto | null>(null);
@@ -933,6 +951,109 @@ export function Settings({
                   </div>
                 </div>
                 <div className="prefs-accordions">
+                  <div className="prefs-accordion">
+                    <button
+                      type="button"
+                      className="prefs-acc-hdr"
+                      aria-expanded={openAppSec.surfaces}
+                      onClick={() => toggleAppSec("surfaces")}
+                    >
+                      <span className="prefs-acc-title">Workspace Surfaces</span>
+                      <span className="prefs-acc-summary">
+                        {countEnabledSurfaces(enabledSurfaces)} of 5 enabled
+                      </span>
+                      <span className="prefs-acc-chev" aria-hidden="true">
+                        {openAppSec.surfaces ? "▾" : "▸"}
+                      </span>
+                    </button>
+                    {openAppSec.surfaces && (
+                      <div className="prefs-acc-body">
+                        <div className="prefs-form">
+                          <span className="prefs-label top">Active surfaces:</span>
+                          <div className="prefs-control">
+                            {(
+                              [
+                                {
+                                  key: "mail",
+                                  label: "Mail",
+                                  shortcut: "Mod+1",
+                                  desc: "Inbox, folders, compose, and reading pane",
+                                },
+                                {
+                                  key: "calendar",
+                                  label: "Calendar",
+                                  shortcut: "Mod+2",
+                                  desc: "Events, schedules, and invitations",
+                                },
+                                {
+                                  key: "contacts",
+                                  label: "Contacts",
+                                  shortcut: "Mod+3",
+                                  desc: "Address book and contact groups",
+                                },
+                                {
+                                  key: "tasks",
+                                  label: "Tasks",
+                                  shortcut: "Mod+4",
+                                  desc: "Tasks, reminders, and Mail tasks drawer",
+                                },
+                                {
+                                  key: "calls",
+                                  label: "Calls & Chat",
+                                  shortcut: "Mod+5",
+                                  desc: "Video calls, pass-through chat, and Share to Chat",
+                                },
+                              ] as const satisfies readonly {
+                                key: SurfaceKey;
+                                label: string;
+                                shortcut: string;
+                                desc: string;
+                              }[]
+                            ).map((item) => {
+                              const isLastEnabled =
+                                enabledSurfaces[item.key] &&
+                                countEnabledSurfaces(enabledSurfaces) <= 1;
+                              return (
+                                <label
+                                  key={item.key}
+                                  className="prefs-check"
+                                  title={
+                                    isLastEnabled
+                                      ? "At least one workspace surface must remain enabled."
+                                      : undefined
+                                  }
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={enabledSurfaces[item.key]}
+                                    disabled={isLastEnabled}
+                                    onChange={(e) => {
+                                      const next = setEnabledSurfacesPref({
+                                        [item.key]: e.target.checked,
+                                      });
+                                      setEnabledSurfaces(next);
+                                    }}
+                                  />
+                                  <span>
+                                    <strong>{item.label}</strong>{" "}
+                                    <span style={{ opacity: 0.65 }}>
+                                      ({fmtKeyCombo(item.shortcut, state.modifier)})
+                                    </span>{" "}
+                                    — {item.desc}
+                                  </span>
+                                </label>
+                              );
+                            })}
+                            <p className="prefs-note">
+                              Turn off any surface you don&apos;t use to hide its tab, menus,
+                              shortcuts, and quick drawers. At least one surface must stay enabled.
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
                   <div className="prefs-accordion">
                     <button
                       type="button"

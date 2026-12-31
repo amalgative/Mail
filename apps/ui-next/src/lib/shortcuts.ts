@@ -40,6 +40,7 @@ export type Command =
   | "modeCalendar"
   | "modeContacts"
   | "modeTasks"
+  | "modeCalls"
   | "toggleCallChat";
 
 export interface Shortcut {
@@ -77,6 +78,7 @@ export function matchShortcut(
     if (e.key === "2") return "modeCalendar";
     if (e.key === "3") return "modeContacts";
     if (e.key === "4") return "modeTasks";
+    if (e.key === "5") return "modeCalls";
   }
 
   // 03 §12: `⌃⌘A` for Archive when `⌘` is Super (`Ctrl+Meta+A`).

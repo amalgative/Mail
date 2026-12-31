@@ -1199,7 +1199,7 @@ pub fn upsert_graph_contacts(
     Ok(synced)
 }
 
-fn load_graph_access_token(
+pub(crate) fn load_graph_access_token(
     writer: &lm_store::Writer,
     account_id: i64,
     now_utc: i64,

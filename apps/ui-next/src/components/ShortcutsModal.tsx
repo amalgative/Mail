@@ -32,6 +32,7 @@ export function ShortcutsModal({
       { group: "Navigation & Search", keys: `${mod}+2`, desc: "Switch to Calendar" },
       { group: "Navigation & Search", keys: `${mod}+3`, desc: "Switch to Contacts" },
       { group: "Navigation & Search", keys: `${mod}+4`, desc: "Switch to Tasks" },
+      { group: "Navigation & Search", keys: `${mod}+5`, desc: "Switch to Calls & Chat" },
       { group: "Navigation & Search", keys: `${mod}+Shift+M`, desc: "Toggle Calls & Chat drawer" },
       { group: "Navigation & Search", keys: `${mod}+F`, desc: "Focus search bar" },
       { group: "Navigation & Search", keys: `${mod}+P`, desc: "Print selected message(s)" },

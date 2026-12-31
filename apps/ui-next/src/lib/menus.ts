@@ -1,8 +1,9 @@
 import type { HeaderAddressMode } from "./format";
+import type { EnabledSurfacesPref } from "./prefs";
 import type { LayoutMode, SortKey } from "./types";
 
 export type Theme = "light" | "dark" | "oled";
-export type AppMode = "mail" | "calendar" | "contacts" | "tasks";
+export type AppMode = "mail" | "calendar" | "contacts" | "tasks" | "calls";
 
 export type MenuItem =
   | {
@@ -38,6 +39,7 @@ export interface MenuState {
   readonly inboxCategories?: boolean;
   readonly tasksOpen?: boolean;
   readonly workOffline?: boolean;
+  readonly enabledSurfaces?: EnabledSurfacesPref;
   readonly modifier: "ctrl" | "super";
 }
 
@@ -220,51 +222,86 @@ export function buildMenus(s: MenuState, a: MenuActions): Menu[] {
     },
     {
       title: "View",
-      items: [
-        {
-          kind: "item",
-          label: "Mail",
-          accel: `${mod}+1`,
-          checked: s.mode === "mail",
-          run: () => a.setMode("mail"),
-        },
-        {
-          kind: "item",
-          label: "Calendar",
-          accel: `${mod}+2`,
-          checked: s.mode === "calendar",
-          run: () => a.setMode("calendar"),
-        },
-        {
-          kind: "item",
-          label: "Contacts",
-          accel: `${mod}+3`,
-          checked: s.mode === "contacts",
-          run: () => a.setMode("contacts"),
-        },
-        {
-          kind: "item",
-          label: "Tasks",
-          accel: fmtKeyCombo("Mod+4", s.modifier),
-          checked: s.mode === "tasks",
-          run: () => a.setMode("tasks"),
-        },
-        ...(a.openCallChat
-          ? [
-              {
-                kind: "item" as const,
-                label: "Calls & Chat",
-                accel: `${mod}+Shift+M`,
-                run: a.openCallChat,
-              },
-            ]
-          : []),
-        ...(a.openAttachments
-          ? [{ kind: "item" as const, label: "Attachments Browser", run: a.openAttachments }]
-          : []),
-        ...(a.openInsights
-          ? [{ kind: "item" as const, label: "Mail Insights & Hygiene", run: a.openInsights }]
-          : []),
+      items: (() => {
+        const surf = s.enabledSurfaces ?? {
+          mail: true,
+          calendar: true,
+          contacts: true,
+          tasks: true,
+          calls: true,
+        };
+        return [
+          ...(surf.mail
+            ? [
+                {
+                  kind: "item" as const,
+                  label: "Mail",
+                  accel: `${mod}+1`,
+                  checked: s.mode === "mail",
+                  run: () => a.setMode("mail"),
+                },
+              ]
+            : []),
+          ...(surf.calendar
+            ? [
+                {
+                  kind: "item" as const,
+                  label: "Calendar",
+                  accel: `${mod}+2`,
+                  checked: s.mode === "calendar",
+                  run: () => a.setMode("calendar"),
+                },
+              ]
+            : []),
+          ...(surf.contacts
+            ? [
+                {
+                  kind: "item" as const,
+                  label: "Contacts",
+                  accel: `${mod}+3`,
+                  checked: s.mode === "contacts",
+                  run: () => a.setMode("contacts"),
+                },
+              ]
+            : []),
+          ...(surf.tasks
+            ? [
+                {
+                  kind: "item" as const,
+                  label: "Tasks",
+                  accel: fmtKeyCombo("Mod+4", s.modifier),
+                  checked: s.mode === "tasks",
+                  run: () => a.setMode("tasks"),
+                },
+              ]
+            : []),
+          ...(surf.calls
+            ? [
+                {
+                  kind: "item" as const,
+                  label: "Calls & Chat",
+                  accel: fmtKeyCombo("Mod+5", s.modifier),
+                  checked: s.mode === "calls",
+                  run: () => a.setMode("calls"),
+                },
+              ]
+            : []),
+          ...(surf.calls && a.openCallChat
+            ? [
+                {
+                  kind: "item" as const,
+                  label: "Calls & Chat Drawer",
+                  accel: `${mod}+Shift+M`,
+                  run: a.openCallChat,
+                },
+              ]
+            : []),
+          ...(surf.mail && a.openAttachments
+            ? [{ kind: "item" as const, label: "Attachments Browser", run: a.openAttachments }]
+            : []),
+          ...(surf.mail && a.openInsights
+            ? [{ kind: "item" as const, label: "Mail Insights & Hygiene", run: a.openInsights }]
+            : []),
         { kind: "separator" },
         {
           kind: "item",
@@ -375,7 +412,8 @@ export function buildMenus(s: MenuState, a: MenuActions): Menu[] {
               },
             ]
           : []),
-      ],
+        ];
+      })(),
     },
     {
       title: "Mailbox",

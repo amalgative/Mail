@@ -2457,89 +2457,211 @@ export async function amalgativeMarkMentionRead(id: string): Promise<void> {
   await invoke("amalgative_mark_mention_read", { id });
 }
 
-export interface AmalgativeChatRoomDto {
+export interface MatrixConfigDto {
+  readonly homeserverUrl: string;
+  readonly userId: string;
+  readonly connected: boolean;
+}
+
+export interface PassthroughRoomDto {
   readonly id: string;
   readonly name: string;
   readonly kind: string;
-  readonly unread: number;
-  readonly huddleUrl: string | null;
-  readonly projectId: string | null;
+  readonly webUrl: string | null;
 }
 
-export interface AmalgativeChatMessageDto {
+export interface PassthroughMessageDto {
   readonly id: string;
   readonly roomId: string;
+  readonly senderId: string;
   readonly senderName: string;
-  readonly senderEmail: string | null;
   readonly body: string;
   readonly createdAt: number;
   readonly threadEmailRef: string | null;
 }
 
-export interface AmalgativeChatPageDto {
-  readonly messages: readonly AmalgativeChatMessageDto[];
-  readonly hasMore: boolean;
+export interface PassthroughMemberDto {
+  readonly id: string;
+  readonly displayName: string;
+  readonly email: string | null;
 }
 
-export interface AmalgativeHuddleDto {
-  readonly huddleId: string;
-  readonly joinUrl: string;
-  readonly expiresAt: number | null;
+export interface PassthroughRoomFeedDto {
+  readonly messages: readonly PassthroughMessageDto[];
+  readonly members: readonly PassthroughMemberDto[];
 }
 
-export interface AmalgativeHuddleStartedEventDto {
-  readonly roomId: string | null;
-  readonly huddleId: string;
-  readonly title: string;
-  readonly joinUrl: string;
+export interface TeamsChatListDto {
+  readonly scopeMissing: boolean;
+  readonly detail: string | null;
+  readonly chats: readonly PassthroughRoomDto[];
 }
 
-export async function amalgativeListChatRooms(): Promise<readonly AmalgativeChatRoomDto[]> {
+export interface WebhookChannelDto {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: string;
+  readonly openUrl: string | null;
+}
+
+export interface ChatShareTargetDto {
+  readonly targetId: string;
+  readonly label: string;
+  readonly kind: string;
+}
+
+export async function chatMatrixGetConfig(): Promise<MatrixConfigDto> {
+  const invoke = invoker();
+  if (!invoke) return { homeserverUrl: "", userId: "", connected: false };
+  return (await invoke("chat_matrix_get_config")) as MatrixConfigDto;
+}
+
+export async function chatMatrixConnect(
+  homeserverUrl: string,
+  usernameOrToken: string,
+  password?: string | null,
+): Promise<MatrixConfigDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("chat_matrix_connect", {
+    homeserverUrl,
+    usernameOrToken,
+    password: password ?? null,
+  })) as MatrixConfigDto;
+}
+
+export async function chatMatrixDisconnect(): Promise<void> {
+  const invoke = invoker();
+  if (!invoke) return;
+  await invoke("chat_matrix_disconnect");
+}
+
+export async function chatMatrixListRooms(): Promise<readonly PassthroughRoomDto[]> {
   const invoke = invoker();
   if (!invoke) return [];
-  return (await invoke("amalgative_list_chat_rooms")) as AmalgativeChatRoomDto[];
+  return (await invoke("chat_matrix_list_rooms")) as PassthroughRoomDto[];
 }
 
-export async function amalgativeListChatMessages(
+export async function chatMatrixRoomFeed(
   roomId: string,
-  before?: string | null,
-  limit = 50,
-): Promise<AmalgativeChatPageDto> {
+  limit = 40,
+): Promise<PassthroughRoomFeedDto> {
   const invoke = invoker();
-  if (!invoke) return { messages: [], hasMore: false };
-  return (await invoke("amalgative_list_chat_messages", {
+  if (!invoke) return { messages: [], members: [] };
+  return (await invoke("chat_matrix_room_feed", {
     roomId,
-    before: before ?? null,
     limit,
-  })) as AmalgativeChatPageDto;
+  })) as PassthroughRoomFeedDto;
 }
 
-export async function amalgativePostChatMessage(
+export async function chatMatrixSendMessage(
   roomId: string,
   body: string,
   threadEmailRef?: string | null,
-): Promise<AmalgativeChatMessageDto> {
+): Promise<PassthroughMessageDto> {
   const invoke = invoker();
   if (!invoke) throw new Error("not running in the app");
-  return (await invoke("amalgative_post_chat_message", {
+  return (await invoke("chat_matrix_send_message", {
     roomId,
     body,
     threadEmailRef: threadEmailRef ?? null,
-  })) as AmalgativeChatMessageDto;
+  })) as PassthroughMessageDto;
 }
 
-export async function amalgativeStartHuddle(
-  title: string,
-  roomId?: string | null,
-  participants: readonly string[] = [],
-): Promise<AmalgativeHuddleDto> {
+export async function chatTeamsListChats(accountId: number): Promise<TeamsChatListDto> {
+  const invoke = invoker();
+  if (!invoke) return { scopeMissing: false, detail: null, chats: [] };
+  return (await invoke("chat_teams_list_chats", { accountId })) as TeamsChatListDto;
+}
+
+export async function chatTeamsChatFeed(
+  accountId: number,
+  chatId: string,
+): Promise<PassthroughRoomFeedDto> {
+  const invoke = invoker();
+  if (!invoke) return { messages: [], members: [] };
+  return (await invoke("chat_teams_chat_feed", {
+    accountId,
+    chatId,
+  })) as PassthroughRoomFeedDto;
+}
+
+export async function chatTeamsSendMessage(
+  accountId: number,
+  chatId: string,
+  body: string,
+  threadEmailRef?: string | null,
+): Promise<PassthroughMessageDto> {
   const invoke = invoker();
   if (!invoke) throw new Error("not running in the app");
-  return (await invoke("amalgative_start_huddle", {
-    title,
-    roomId: roomId ?? null,
-    participants: [...participants],
-  })) as AmalgativeHuddleDto;
+  return (await invoke("chat_teams_send_message", {
+    accountId,
+    chatId,
+    body,
+    threadEmailRef: threadEmailRef ?? null,
+  })) as PassthroughMessageDto;
+}
+
+export async function chatWebhookList(): Promise<readonly WebhookChannelDto[]> {
+  const invoke = invoker();
+  if (!invoke) return [];
+  return (await invoke("chat_webhook_list")) as WebhookChannelDto[];
+}
+
+export async function chatWebhookSave(
+  name: string,
+  kind: string,
+  webhookUrl: string,
+  openUrl?: string | null,
+): Promise<WebhookChannelDto> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  return (await invoke("chat_webhook_save", {
+    name,
+    kind,
+    webhookUrl,
+    openUrl: openUrl ?? null,
+  })) as WebhookChannelDto;
+}
+
+export async function chatWebhookDelete(id: string): Promise<void> {
+  const invoke = invoker();
+  if (!invoke) return;
+  await invoke("chat_webhook_delete", { id });
+}
+
+export async function chatWebhookSend(
+  id: string,
+  body: string,
+  threadEmailRef?: string | null,
+): Promise<void> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  await invoke("chat_webhook_send", {
+    id,
+    body,
+    threadEmailRef: threadEmailRef ?? null,
+  });
+}
+
+export async function chatListShareTargets(): Promise<readonly ChatShareTargetDto[]> {
+  const invoke = invoker();
+  if (!invoke) return [];
+  return (await invoke("chat_list_share_targets")) as ChatShareTargetDto[];
+}
+
+export async function chatPostShareTarget(
+  targetId: string,
+  body: string,
+  threadEmailRef?: string | null,
+): Promise<void> {
+  const invoke = invoker();
+  if (!invoke) throw new Error("not running in the app");
+  await invoke("chat_post_share_target", {
+    targetId,
+    body,
+    threadEmailRef: threadEmailRef ?? null,
+  });
 }
 
 export interface FindInMessageResult {

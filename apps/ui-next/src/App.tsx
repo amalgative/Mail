@@ -4,10 +4,10 @@ import { MESSAGES } from "./lib/messages";
 import type { MessageBody } from "./ipc/MessageBody";
 import type { ImipInvite } from "./ipc/ImipInvite";
 import type { LinkClick } from "./ipc/LinkClick";
-import { allowRemoteFrom, amalgativeConfigSyncPull, amalgativeConfigSyncPush, amalgativeGetConfig, amalgativeListChatRooms, amalgativeListMentions, applyAppimageUpdate, archiveMessages, archiveSubscriptionSender, autoArchiveSubscriptionSender, buildPrintableMessagesHtml, cancelSubmission, checkForUpdates, composeAndQueue, createMailbox, deleteMailbox, deleteMessages, discardSubmission, dismissFollowUp, downloadAttachment, emptyMailbox, exportMailboxMbox, exportMessageEml, fetchMessageRawSource, getLocalVaultStatus, getMessageEmlAttachment, isAppStoreBuild, launchProfile, listFollowUps, listProfiles, listSavedDrafts, listSnoozed, listSubscriptions, listTasks, loadAccountStatus, loadAiSettings, loadBody, loadContacts, loadMailboxes, loadMessageImip, loadMessages, loadOccurrences, loadOutbox, loadSmartMailboxes, loadThreadMessages, loadUnifiedMessages, markAllRead, markMessagesJunk, moveMessages, notifyDesktop, oneClickUnsubscribe, openAttachment, openExternalUrl, openMessageWindow, parseNaturalEventText, previewAttachment, readEmlFilePreview, reconsentAccount, reconnectAccount, removeSavedDraft, removeSmartMailbox, renameMailbox, reportReady, rescheduleSubmission, resolveAmalgativeMailLink, respondToImip, restartIntoUpdate, retrySubmission, runRulesOnMailbox, runRulesOnMessages, saveAttachment, saveContactEntry, saveSmartMailbox, saveTask, searchCalendarEvents, searchImapServer, searchMessages, sendSubmissionNow, setBadgeCount, setFollowUp, setMessageFlagColour, setMessagesFlags, setWindowTheme, setWindowTitle, snoozeFollowUp, snoozeMessages, syncAllDavSources, syncMailboxNow, syncNow, takeLaunchAction, unlockLocalVault, unsnoozeMessages, type AmalgativeHuddleStartedEventDto, type AttachmentPreviewDto, type CalendarSearchHit, type FollowUpItemDto, type Loaded, type SubscriptionSenderDto, type UnifiedKind, type UpdateInstallResultDto } from "./lib/store";
+import { allowRemoteFrom, amalgativeConfigSyncPull, amalgativeConfigSyncPush, amalgativeGetConfig, amalgativeListMentions, applyAppimageUpdate, archiveMessages, archiveSubscriptionSender, autoArchiveSubscriptionSender, buildPrintableMessagesHtml, cancelSubmission, checkForUpdates, composeAndQueue, createMailbox, deleteMailbox, deleteMessages, discardSubmission, dismissFollowUp, downloadAttachment, emptyMailbox, exportMailboxMbox, exportMessageEml, fetchMessageRawSource, getLocalVaultStatus, getMessageEmlAttachment, isAppStoreBuild, launchProfile, listFollowUps, listProfiles, listSavedDrafts, listSnoozed, listSubscriptions, listTasks, loadAccountStatus, loadAiSettings, loadBody, loadContacts, loadMailboxes, loadMessageImip, loadMessages, loadOccurrences, loadOutbox, loadSmartMailboxes, loadThreadMessages, loadUnifiedMessages, markAllRead, markMessagesJunk, moveMessages, notifyDesktop, oneClickUnsubscribe, openAttachment, openExternalUrl, openMessageWindow, parseNaturalEventText, previewAttachment, readEmlFilePreview, reconsentAccount, reconnectAccount, removeSavedDraft, removeSmartMailbox, renameMailbox, reportReady, rescheduleSubmission, resolveAmalgativeMailLink, respondToImip, restartIntoUpdate, retrySubmission, runRulesOnMailbox, runRulesOnMessages, saveAttachment, saveContactEntry, saveSmartMailbox, saveTask, searchCalendarEvents, searchImapServer, searchMessages, sendSubmissionNow, setBadgeCount, setFollowUp, setMessageFlagColour, setMessagesFlags, setWindowTheme, setWindowTitle, snoozeFollowUp, snoozeMessages, syncAllDavSources, syncMailboxNow, syncNow, takeLaunchAction, unlockLocalVault, unsnoozeMessages, type AttachmentPreviewDto, type CalendarSearchHit, type FollowUpItemDto, type Loaded, type SubscriptionSenderDto, type UnifiedKind, type UpdateInstallResultDto } from "./lib/store";
 import { printHtmlDocument } from "./lib/printMessages";
 import type { UpdateCheckResultDto } from "./ipc/UpdateCheckResultDto";
-import { exportAppPrefsSnapshot, formatHoldDuration, getAiEnabledPref, getAutoCheckUpdatesPref, getAutoDownloadUpdatesPref, getCollapsedSectionsPref, getCompactMsgButtonsPref, getDarkMessagesPref, getDateGroupsPref, getHeaderAddressModePref, getInboxCategoriesPref, getLastMailViewPref, getMailTags, getMarkReadDelayMs, getMessageTagsMap, getMinimizeOnClosePref, getMutedThreads, getNotificationsPref, getPinnedFoldersPref, getQuietHoursPref, getShortcutPrefs, getShowAvatarsPref, getSkippedUpdateVersionPref, getUndoHoldSecs, getWorkOfflinePref, hasAiEnabledPref, importAppPrefsSnapshot, isNotificationsQuietNow, removeTagFromAllMessages, saveMailTags, setAiEnabledPref, setCollapsedSectionsPref, setCompactMsgButtonsPref, setDarkMessagesPref, setHeaderAddressModePref, setInboxCategoriesPref, setLastMailViewPref, setQuietHoursPref, setSkippedUpdateVersionPref, setWorkOfflinePref, toggleMessageTag, togglePinnedFolderPref, togglePinnedMessage, toggleThreadMuted, type AppPrefsSnapshot, type MailTag, type QuietHoursPref } from "./lib/prefs";
+import { countEnabledSurfaces, exportAppPrefsSnapshot, firstEnabledSurface, formatHoldDuration, getAiEnabledPref, getAutoCheckUpdatesPref, getAutoDownloadUpdatesPref, getCollapsedSectionsPref, getCompactMsgButtonsPref, getDarkMessagesPref, getDateGroupsPref, getEnabledSurfacesPref, getHeaderAddressModePref, getInboxCategoriesPref, getLastMailViewPref, getMailTags, getMarkReadDelayMs, getMessageTagsMap, getMinimizeOnClosePref, getMutedThreads, getNotificationsPref, getPinnedFoldersPref, getQuietHoursPref, getShortcutPrefs, getShowAvatarsPref, getSkippedUpdateVersionPref, getUndoHoldSecs, getWorkOfflinePref, hasAiEnabledPref, importAppPrefsSnapshot, isNotificationsQuietNow, removeTagFromAllMessages, saveMailTags, setAiEnabledPref, setCollapsedSectionsPref, setCompactMsgButtonsPref, setDarkMessagesPref, setHeaderAddressModePref, setInboxCategoriesPref, setLastMailViewPref, setQuietHoursPref, setSkippedUpdateVersionPref, setWorkOfflinePref, toggleMessageTag, togglePinnedFolderPref, togglePinnedMessage, toggleThreadMuted, type AppPrefsSnapshot, type EnabledSurfacesPref, type MailTag, type QuietHoursPref } from "./lib/prefs";
 import {
   getCategoryOverrides,
   setSenderCategoryOverride,
@@ -35,7 +35,7 @@ const MentionsView = lazy(() => import("./components/MentionsView").then((m) => 
 const TasksView = lazy(() => import("./components/TasksView"));
 const TasksDrawer = lazy(() => import("./components/TasksDrawer").then((m) => ({ default: m.TasksDrawer })));
 const CallChatDrawer = lazy(() => import("./components/CallChatDrawer").then((m) => ({ default: m.CallChatDrawer })));
-import type { UpcomingMeeting } from "./components/CallChatDrawer";
+import type { InboxMeetingLink, UpcomingMeeting } from "./components/CallChatDrawer";
 import {
   buildVideoCallUrl,
   extractMeetingUrl,
@@ -763,7 +763,32 @@ export function App() {
       }
     })(),
   );
-  const [mode, setMode] = useState<AppMode>("mail");
+  const [enabledSurfaces, setEnabledSurfaces] = useState<EnabledSurfacesPref>(() =>
+    getEnabledSurfacesPref(),
+  );
+  const enabledSurfacesRef = useRef(enabledSurfaces);
+  enabledSurfacesRef.current = enabledSurfaces;
+  useEffect(() => {
+    const sync = () => setEnabledSurfaces(getEnabledSurfacesPref());
+    window.addEventListener("lm-surfaces-changed", sync);
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener("lm-surfaces-changed", sync);
+      window.removeEventListener("storage", sync);
+    };
+  }, []);
+  const [mode, setModeRaw] = useState<AppMode>(() => firstEnabledSurface(getEnabledSurfacesPref()));
+  const setMode = useCallback((next: AppMode) => {
+    if (!enabledSurfacesRef.current[next]) return;
+    setModeRaw(next);
+  }, []);
+  useEffect(() => {
+    if (!enabledSurfaces[mode]) {
+      setModeRaw(firstEnabledSurface(enabledSurfaces));
+    }
+    if (!enabledSurfaces.calls) setCallDrawerOpen(false);
+    if (!enabledSurfaces.tasks) setTasksDrawerOpen(false);
+  }, [enabledSurfaces, mode]);
   const [calSpan, setCalSpan] = useState<CalendarSpan>("month");
   const [calAnchor, setCalAnchor] = useState<Date>(() => {
     const d = new Date();
@@ -820,6 +845,8 @@ export function App() {
   const [callDrawerOpen, setCallDrawerOpen] = useState(false);
   const callDrawerOpenRef = useRef(false);
   callDrawerOpenRef.current = callDrawerOpen;
+  const [callsQuery, setCallsQuery] = useState("");
+  const [callsNewTick, setCallsNewTick] = useState(0);
   const [chatUnreadCount, setChatUnreadCount] = useState(0);
   const [upcomingMeetings, setUpcomingMeetings] = useState<UpcomingMeeting[]>([]);
   const [dismissedAcctBannerSig, setDismissedAcctBannerSig] = useState<string>("");
@@ -2071,6 +2098,24 @@ export function App() {
   // added to stop.
   const messages =
     source === "store" ? (loaded?.messages ?? []) : source === "fixture" ? MESSAGES : [];
+  const inboxMeetingLinks = useMemo<readonly InboxMeetingLink[]>(() => {
+    const out: InboxMeetingLink[] = [];
+    const seen = new Set<string>();
+    for (const m of messages) {
+      const mtg = extractMeetingUrl(m.subject, m.preview);
+      if (!mtg || seen.has(mtg.url)) continue;
+      seen.add(mtg.url);
+      out.push({
+        messageId: m.id,
+        subject: m.subject || "(No subject)",
+        sender: m.from.name || m.from.addr,
+        url: mtg.url,
+        label: mtg.label,
+      });
+      if (out.length >= 12) break;
+    }
+    return out;
+  }, [messages]);
   const order = useMemo(() => messages.map((m) => m.id), [messages]);
 
   // ⚠⚠ 03 §5'S VIRTUALISED LIST, AND THE GATE IS THE INTERESTING PART.
@@ -3433,7 +3478,7 @@ export function App() {
 
   const nativeMac = isMacPlatform();
   const menuState: MenuState = {
-    mode, layout, sidebar, menubar, addresses, headerAddressMode, compactMsgButtons, theme, darkMessages, sort, grouped, inboxCategories: inboxCatsEnabled, workOffline, modifier, sortbar,
+    mode, layout, sidebar, menubar, addresses, headerAddressMode, compactMsgButtons, theme, darkMessages, sort, grouped, inboxCategories: inboxCatsEnabled, workOffline, enabledSurfaces, modifier, sortbar,
   };
   const menuActions: MenuActions = {
     setMode,
@@ -3460,15 +3505,24 @@ export function App() {
       setMentionsOpen(false);
       setInsightsOpen(true);
     },
-    openTasks: () => onSelectTasks(),
+    openTasks: () => {
+      if (!enabledSurfacesRef.current.tasks) return;
+      onSelectTasks();
+    },
     openCallChat: () => {
-      setCallDrawerOpen((o) => {
-        if (!o) {
-          setTasksDrawerOpen(false);
-          setAssistantOpen(false);
-        }
-        return !o;
-      });
+      if (!enabledSurfacesRef.current.calls) return;
+      if (mode === "mail") {
+        setCallDrawerOpen((o) => {
+          if (!o) {
+            setTasksDrawerOpen(false);
+            setAssistantOpen(false);
+          }
+          return !o;
+        });
+      } else {
+        setCallDrawerOpen(false);
+        setMode("calls");
+      }
     },
     setInboxCategories: (on: boolean) => {
       setInboxCategoriesPref(on);
@@ -3565,6 +3619,7 @@ export function App() {
       case "view.mode.calendar": menuActions.setMode("calendar"); break;
       case "view.mode.contacts": menuActions.setMode("contacts"); break;
       case "view.mode.tasks": menuActions.setMode("tasks"); break;
+      case "view.mode.calls": setCallDrawerOpen(false); menuActions.setMode("calls"); break;
       case "view.call_chat": menuActions.openCallChat?.(); break;
       case "view.attachments": menuActions.openAttachments?.(); break;
       case "view.insights": menuActions.openInsights?.(); break;
@@ -3634,69 +3689,6 @@ export function App() {
       off?.();
     };
   }, [nativeMac]);
-
-  useEffect(() => {
-    if (source !== "store") return;
-    let live = true;
-    void amalgativeGetConfig()
-      .then((c) => (c?.connected ? amalgativeListChatRooms() : []))
-      .then((rooms) => {
-        if (!live) return;
-        const total = rooms.reduce((acc, r) => acc + Math.max(0, r.unread), 0);
-        setChatUnreadCount(total);
-      })
-      .catch(() => {
-        // optional
-      });
-    const ev = (
-      window as unknown as {
-        __TAURI__?: {
-          event?: {
-            listen: (e: string, h: (evt: { payload: unknown }) => void) => Promise<() => void>;
-          };
-        };
-      }
-    ).__TAURI__?.event;
-    if (!ev) {
-      return () => {
-        live = false;
-      };
-    }
-    const unsubs: Array<() => void> = [];
-    void ev
-      .listen("amalgative://chat-message", () => {
-        if (live && !callDrawerOpenRef.current) {
-          setChatUnreadCount((n) => n + 1);
-        }
-      })
-      .then((u) => {
-        if (live) unsubs.push(u);
-        else u();
-      })
-      .catch(() => {});
-    void ev
-      .listen("amalgative://huddle-started", (evt) => {
-        if (!live || callDrawerOpenRef.current) return;
-        const h = evt.payload as AmalgativeHuddleStartedEventDto | null;
-        if (h && typeof h.joinUrl === "string" && h.joinUrl.trim()) {
-          pushInAppToast({
-            title: `Live Huddle: ${h.title || "Workspace Huddle"}`,
-            body: "Click Join to open the Amalgative Huddle",
-            actionUrl: h.joinUrl,
-            onOpen: () => setCallDrawerOpen(true),
-          });
-        }
-      })
-      .then((u) => {
-        if (live) unsubs.push(u);
-        else u();
-      })
-      .catch(() => {});
-    return () => {
-      live = false;
-      for (const u of unsubs) u();
-    };
-  }, [source, pushInAppToast]);
 
   useEffect(() => {
     const ev = (window as unknown as {
@@ -4057,6 +4049,7 @@ export function App() {
         cmd !== "modeCalendar" &&
         cmd !== "modeContacts" &&
         cmd !== "modeTasks" &&
+        cmd !== "modeCalls" &&
         cmd !== "toggleCallChat"
       )
         return;
@@ -4091,6 +4084,10 @@ export function App() {
       else if (cmd === "modeCalendar") setMode("calendar");
       else if (cmd === "modeContacts") setMode("contacts");
       else if (cmd === "modeTasks") setMode("tasks");
+      else if (cmd === "modeCalls") {
+        setCallDrawerOpen(false);
+        setMode("calls");
+      }
       else if (cmd === "toggleCallChat") menuActions.openCallChat?.();
     };
     document.addEventListener("keydown", onKey);
@@ -4347,60 +4344,90 @@ export function App() {
              onClick={() => setSidebar((s) => !s)}>
           <Icon name="sidebar" />
         </div>
-        <div className="mode-switch" role="tablist" aria-label="Workspace">
-          <button
-            type="button"
-            role="tab"
-            aria-label="Mail"
-            title={`Mail (${fmtKeyCombo("Mod+1", modifier)})`}
-            data-tip="Mail"
-            aria-selected={mode === "mail"}
-            className={`mode-seg${mode === "mail" ? " active" : ""}`}
-            onClick={() => setMode("mail")}
-          >
-            <Icon name="envelope" size={15} />
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-label="Calendar"
-            title={`Calendar (${fmtKeyCombo("Mod+2", modifier)})`}
-            data-tip="Calendar"
-            aria-selected={mode === "calendar"}
-            className={`mode-seg${mode === "calendar" ? " active" : ""}`}
-            onClick={() => setMode("calendar")}
-          >
-            <Icon name="calendar" size={15} />
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-label="Contacts"
-            title={`Contacts (${fmtKeyCombo("Mod+3", modifier)})`}
-            data-tip="Contacts"
-            aria-selected={mode === "contacts"}
-            className={`mode-seg${mode === "contacts" ? " active" : ""}`}
-            onClick={() => setMode("contacts")}
-          >
-            <Icon name="contacts" size={15} />
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-label="Tasks"
-            title={`Tasks & Reminders (${fmtKeyCombo("Mod+4", modifier)})`}
-            data-tip="Tasks"
-            aria-selected={mode === "tasks"}
-            className={`mode-seg${mode === "tasks" ? " active" : ""}`}
-            onClick={() => setMode("tasks")}
-          >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <rect x="3" y="4" width="18" height="16" rx="3" />
-              <path d="M8 12l3 3 5-6" />
-            </svg>
-            {tasksCount > 0 && <span className="mode-badge">{tasksCount}</span>}
-          </button>
-        </div>
+        {countEnabledSurfaces(enabledSurfaces) > 1 && (
+          <div className="mode-switch" role="tablist" aria-label="Workspace">
+            {enabledSurfaces.mail && (
+              <button
+                type="button"
+                role="tab"
+                aria-label="Mail"
+                title={`Mail (${fmtKeyCombo("Mod+1", modifier)})`}
+                data-tip="Mail"
+                aria-selected={mode === "mail"}
+                className={`mode-seg${mode === "mail" ? " active" : ""}`}
+                onClick={() => setMode("mail")}
+              >
+                <Icon name="envelope" size={15} />
+              </button>
+            )}
+            {enabledSurfaces.calendar && (
+              <button
+                type="button"
+                role="tab"
+                aria-label="Calendar"
+                title={`Calendar (${fmtKeyCombo("Mod+2", modifier)})`}
+                data-tip="Calendar"
+                aria-selected={mode === "calendar"}
+                className={`mode-seg${mode === "calendar" ? " active" : ""}`}
+                onClick={() => setMode("calendar")}
+              >
+                <Icon name="calendar" size={15} />
+              </button>
+            )}
+            {enabledSurfaces.contacts && (
+              <button
+                type="button"
+                role="tab"
+                aria-label="Contacts"
+                title={`Contacts (${fmtKeyCombo("Mod+3", modifier)})`}
+                data-tip="Contacts"
+                aria-selected={mode === "contacts"}
+                className={`mode-seg${mode === "contacts" ? " active" : ""}`}
+                onClick={() => setMode("contacts")}
+              >
+                <Icon name="contacts" size={15} />
+              </button>
+            )}
+            {enabledSurfaces.tasks && (
+              <button
+                type="button"
+                role="tab"
+                aria-label="Tasks"
+                title={`Tasks & Reminders (${fmtKeyCombo("Mod+4", modifier)})`}
+                data-tip="Tasks"
+                aria-selected={mode === "tasks"}
+                className={`mode-seg${mode === "tasks" ? " active" : ""}`}
+                onClick={() => setMode("tasks")}
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="3" y="4" width="18" height="16" rx="3" />
+                  <path d="M8 12l3 3 5-6" />
+                </svg>
+                {tasksCount > 0 && <span className="mode-badge">{tasksCount}</span>}
+              </button>
+            )}
+            {enabledSurfaces.calls && (
+              <button
+                type="button"
+                role="tab"
+                aria-label="Calls & Chat"
+                title={`Calls & Chat (${fmtKeyCombo("Mod+5", modifier)})`}
+                data-tip="Calls & Chat"
+                aria-selected={mode === "calls"}
+                className={`mode-seg${mode === "calls" ? " active" : ""}`}
+                onClick={() => {
+                  setCallDrawerOpen(false);
+                  setMode("calls");
+                }}
+              >
+                <Icon name="video" size={15} />
+                {chatUnreadCount > 0 && (
+                  <span className="mode-badge">{chatUnreadCount > 9 ? "9+" : chatUnreadCount}</span>
+                )}
+              </button>
+            )}
+          </div>
+        )}
         {mode === "mail" ? (
           <>
             <div className="tb accent" role="button" tabIndex={0} aria-label="New Message"
@@ -4697,10 +4724,34 @@ export function App() {
               />
             </div>
           </>
+        ) : mode === "calls" ? (
+          <>
+            <span className="cal-tb-heading">Calls &amp; Chat</span>
+            <button
+              type="button"
+              className="btn primary cal-tb-new"
+              aria-label="New Instant Call"
+              title="New Instant Call"
+              data-tip="New Instant Call"
+              onClick={() => setCallsNewTick((n) => n + 1)}
+            >
+              +
+            </button>
+            <div className="cal-tb-search">
+              <Icon name="search" size={13} />
+              <input
+                type="search"
+                aria-label="Search contacts for call or chat"
+                placeholder="Search contacts…"
+                value={callsQuery}
+                onChange={(e) => setCallsQuery(e.currentTarget.value)}
+              />
+            </div>
+          </>
         ) : (
           <div className="toolbar-spacer" />
         )}
-        {source === "store" && (() => {
+        {source === "store" && enabledSurfaces.calls && (() => {
           const nextMtg = upcomingMeetings.find(
             (m) => nowSec >= m.startUtc - 900 && nowSec <= m.endUtc,
           );
@@ -4721,14 +4772,14 @@ export function App() {
             </button>
           );
         })()}
-        {source === "store" && (
+        {mode === "mail" && source === "store" && enabledSurfaces.calls && (
           <div
             className={`tb tb-call-wrap${callDrawerOpen ? " accent" : ""}`}
             role="button"
             tabIndex={0}
             aria-label="Calls & Chat"
-            title="Calls & Chat"
-            data-tip="Calls & Chat"
+            title="Calls & Chat Drawer"
+            data-tip="Calls & Chat Drawer"
             aria-pressed={callDrawerOpen}
             onClick={() => {
               setCallDrawerOpen((o) => {
@@ -4763,7 +4814,7 @@ export function App() {
             )}
           </div>
         )}
-        {mode === "mail" && source === "store" && (
+        {mode === "mail" && source === "store" && enabledSurfaces.tasks && (
           <div
             className={`tb${tasksDrawerOpen ? " accent" : ""}`}
             role="button"
@@ -5187,8 +5238,8 @@ export function App() {
             onConsumedFocusEvent={() => setCalFocusEventId(null)}
             showRail={sidebar}
             refreshTick={syncRefreshTick + tasksTick}
-            onOpenContacts={() => setMode("contacts")}
-            onOpenTasks={() => setMode("tasks")}
+            onOpenContacts={enabledSurfaces.contacts ? () => setMode("contacts") : undefined}
+            onOpenTasks={enabledSurfaces.tasks ? () => setMode("tasks") : undefined}
             onEmailEvent={({ to, subject, body }) => {
               try {
                 localStorage.setItem(
@@ -5260,6 +5311,51 @@ export function App() {
             }}
           />
           </Suspense>
+        ) : mode === "calls" ? (
+          <Suspense fallback={<div style={{ padding: 16, opacity: 0.65, fontSize: 13 }}>Loading Calls &amp; Chat…</div>}>
+            <CallChatDrawer
+              variant="workspace"
+              showRail={sidebar}
+              searchQuery={callsQuery}
+              newCallTick={callsNewTick}
+              onConsumedNewCall={() => setCallsNewTick(0)}
+              refreshTick={syncRefreshTick}
+              accounts={statuses}
+              inboxMeetingLinks={inboxMeetingLinks}
+              activeEmailRef={
+                selectedId !== undefined ? `amalgative-mail://open?messageId=${selectedId}` : null
+              }
+              upcomingMeetings={upcomingMeetings}
+              onOpenEmailRef={(uri) => handleLaunchAction(uri)}
+              onUnreadCountChange={setChatUnreadCount}
+              activeSender={
+                selectedId !== undefined
+                  ? (() => {
+                      const sm = findMessage(selectedId);
+                      return sm?.from.addr
+                        ? { name: sm.from.name || sm.from.addr, email: sm.from.addr }
+                        : null;
+                    })()
+                  : null
+              }
+              onComposeTo={onComposeTo}
+              onEmailInvite={(subject, body, to) => {
+                try {
+                  localStorage.setItem(
+                    "lm-mail:compose-mailto",
+                    JSON.stringify({
+                      subject,
+                      body,
+                      ...(to && to.length > 0 ? { to } : {}),
+                    }),
+                  );
+                } catch {
+                  // ignore
+                }
+                openCompose();
+              }}
+            />
+          </Suspense>
         ) : (
           <>
         <Sidebar
@@ -5329,7 +5425,7 @@ export function App() {
                 draftsCount: savedDrafts.length,
                 onSelectDrafts,
                 tasksCount,
-                onSelectTasks,
+                onSelectTasks: enabledSurfaces.tasks ? onSelectTasks : undefined,
                 attachmentsOpen,
                 onSelectAttachments,
                 onMarkAllReadMailbox,
@@ -5851,22 +5947,26 @@ export function App() {
                 onCreateRuleFromMessage,
                 onFilterFromSender,
                 onComposeToAddr: onComposeTo,
-                onAddContactFromSender,
+                onAddContactFromSender: enabledSurfaces.contacts ? onAddContactFromSender : undefined,
                 contactLookup,
                 storeBacked: true,
               }
             : {})}
-          onCreateEventFromMessage={onCreateEventFromMessage}
-          onAddToTasks={(msg) => {
-            void saveTask({
-              id: null,
-              summary: msg.subject?.trim() || "(No subject)",
-              description: `From ${msg.from.name || msg.from.addr}\n[msg:${msg.id}]`,
-              priority: 0,
-              dueUtc: null,
-              isAllDay: false,
-            }).then(() => listTasks(false).then((rows) => setTasksCount(rows.length)));
-          }}
+          onCreateEventFromMessage={enabledSurfaces.calendar ? onCreateEventFromMessage : undefined}
+          onAddToTasks={
+            enabledSurfaces.tasks
+              ? (msg) => {
+                  void saveTask({
+                    id: null,
+                    summary: msg.subject?.trim() || "(No subject)",
+                    description: `From ${msg.from.name || msg.from.addr}\n[msg:${msg.id}]`,
+                    priority: 0,
+                    dueUtc: null,
+                    isAllDay: false,
+                  }).then(() => listTasks(false).then((rows) => setTasksCount(rows.length)));
+                }
+              : undefined
+          }
           onForwardAsAttachment={source === "store" ? onForwardAsAttachment : undefined}
           darkTheme={bodyDark}
           darkMessages={darkMessages}
@@ -5963,7 +6063,7 @@ export function App() {
         />
           </>
         )}
-        {mode === "mail" && source === "store" && tasksDrawerOpen && (
+        {mode === "mail" && source === "store" && enabledSurfaces.tasks && tasksDrawerOpen && (
           <Suspense fallback={null}>
             <TasksDrawer
               refreshTick={syncRefreshTick + tasksTick}
@@ -6018,10 +6118,20 @@ export function App() {
         )}
           </>
         )}
-        {source === "store" && callDrawerOpen && (
+        {mode === "mail" && source === "store" && enabledSurfaces.calls && callDrawerOpen && (
           <Suspense fallback={null}>
             <CallChatDrawer
+              variant="drawer"
+              onOpenFullView={() => {
+                setCallDrawerOpen(false);
+                setMode("calls");
+              }}
               refreshTick={syncRefreshTick}
+              accounts={statuses}
+              inboxMeetingLinks={inboxMeetingLinks}
+              activeEmailRef={
+                selectedId !== undefined ? `amalgative-mail://open?messageId=${selectedId}` : null
+              }
               upcomingMeetings={upcomingMeetings}
               onOpenEmailRef={(uri) => handleLaunchAction(uri)}
               onUnreadCountChange={setChatUnreadCount}
@@ -6742,7 +6852,7 @@ export function App() {
             const nextMtg = upcomingMeetings[0];
             const videoProv = getVideoProviderPref();
             const list: PaletteItem[] = [
-              ...(nextMtg
+              ...(enabledSurfaces.calls && nextMtg
                 ? [
                     {
                       id: "act-join-next-meeting",
@@ -6753,49 +6863,75 @@ export function App() {
                     },
                   ]
                 : []),
-              { id: "act-compose", group: "Action", label: "New Message", hint: fmtKeyCombo("Mod+N", modifier), run: () => openCompose() },
-              {
-                id: "act-call-chat",
-                group: "View",
-                label: "Toggle Calls & Chat",
-                hint: fmtKeyCombo("Mod+Shift+M", modifier),
-                run: () => menuActions.openCallChat?.(),
-              },
-              {
-                id: "act-instant-call",
-                group: "Action",
-                label: `Start Instant Video Call (${videoProviderLabel(videoProv)})`,
-                run: () => void launchExternalCall(buildVideoCallUrl(videoProv)),
-              },
-              { id: "act-tasks", group: "View", label: "Open Tasks & Reminders", hint: fmtKeyCombo("Mod+4", modifier), run: () => setMode("tasks") },
-              { id: "act-attachments", group: "View", label: "Open Attachments Browser", run: () => onSelectAttachments() },
-              {
-                id: "act-insights",
-                group: "View",
-                label: "Open Mail Insights & Hygiene",
-                run: () => {
-                  setMode("mail");
-                  setScheduledOpen(false);
-                  setSnoozedOpen(false);
-                  setFollowUpsOpen(false);
-                  setSubscriptionsOpen(false);
-                  setDraftsOpen(false);
-                  setAttachmentsOpen(false);
-                  setMentionsOpen(false);
-                  setInsightsOpen(true);
-                },
-              },
-              {
-                id: "act-inbox-cats",
-                group: "View",
-                label: inboxCatsEnabled ? "Disable Inbox Categories" : "Enable Inbox Categories",
-                run: () => {
-                  const next = !inboxCatsEnabled;
-                  setInboxCategoriesPref(next);
-                  setInboxCatsEnabled(next);
-                  if (!next) setInboxCategory("all");
-                },
-              },
+              ...(enabledSurfaces.mail
+                ? [{ id: "act-compose", group: "Action", label: "New Message", hint: fmtKeyCombo("Mod+N", modifier), run: () => openCompose() }]
+                : []),
+              ...(enabledSurfaces.calls
+                ? [
+                    {
+                      id: "act-call-chat",
+                      group: "View",
+                      label: "Toggle Calls & Chat",
+                      hint: fmtKeyCombo("Mod+Shift+M", modifier),
+                      run: () => menuActions.openCallChat?.(),
+                    },
+                    {
+                      id: "act-instant-call",
+                      group: "Action",
+                      label: `Start Instant Video Call (${videoProviderLabel(videoProv)})`,
+                      run: () => void launchExternalCall(buildVideoCallUrl(videoProv)),
+                    },
+                  ]
+                : []),
+              ...(enabledSurfaces.tasks
+                ? [{ id: "act-tasks", group: "View", label: "Open Tasks & Reminders", hint: fmtKeyCombo("Mod+4", modifier), run: () => setMode("tasks") }]
+                : []),
+              ...(enabledSurfaces.calls
+                ? [
+                    {
+                      id: "act-calls",
+                      group: "View",
+                      label: "Open Calls & Chat",
+                      hint: fmtKeyCombo("Mod+5", modifier),
+                      run: () => {
+                        setCallDrawerOpen(false);
+                        setMode("calls");
+                      },
+                    },
+                  ]
+                : []),
+              ...(enabledSurfaces.mail
+                ? [
+                    { id: "act-attachments", group: "View", label: "Open Attachments Browser", run: () => onSelectAttachments() },
+                    {
+                      id: "act-insights",
+                      group: "View",
+                      label: "Open Mail Insights & Hygiene",
+                      run: () => {
+                        setMode("mail");
+                        setScheduledOpen(false);
+                        setSnoozedOpen(false);
+                        setFollowUpsOpen(false);
+                        setSubscriptionsOpen(false);
+                        setDraftsOpen(false);
+                        setAttachmentsOpen(false);
+                        setMentionsOpen(false);
+                        setInsightsOpen(true);
+                      },
+                    },
+                    {
+                      id: "act-inbox-cats",
+                      group: "View",
+                      label: inboxCatsEnabled ? "Disable Inbox Categories" : "Enable Inbox Categories",
+                      run: () => {
+                        const next = !inboxCatsEnabled;
+                        setInboxCategoriesPref(next);
+                        setInboxCatsEnabled(next);
+                        if (!next) setInboxCategory("all");
+                      },
+                    },
+                  ]
+                : []),
               { id: "act-sync-dav", group: "Action", label: "Sync All Calendars & Contacts", run: () => void syncAllDavSources() },
               { id: "act-profiles", group: "Action", label: "Switch / Manage Profiles…", run: () => { setSettingsInitialTab("general"); setSettingsOpen(true); } },
               ...paletteProfiles.map((name) => ({
@@ -6817,12 +6953,20 @@ export function App() {
               { id: "act-theme-light", group: "Theme", label: "Switch to Light Theme", run: () => setTheme("light") },
               { id: "act-theme-dark", group: "Theme", label: "Switch to Dark Theme", run: () => setTheme("dark") },
               { id: "act-theme-oled", group: "Theme", label: "Switch to OLED Theme", run: () => setTheme("oled") },
-              { id: "ws-mail", group: "Workspace", label: "Go to Mail", hint: fmtKeyCombo("Mod+1", modifier), run: () => setMode("mail") },
-              { id: "ws-cal", group: "Workspace", label: "Go to Calendar", hint: fmtKeyCombo("Mod+2", modifier), run: () => setMode("calendar") },
-              { id: "ws-contacts", group: "Workspace", label: "Go to Contacts", hint: fmtKeyCombo("Mod+3", modifier), run: () => setMode("contacts") },
-              { id: "ws-new-event", group: "Calendar", label: "New Event…", run: () => { setMode("calendar"); setCalNewEventTick((n) => n + 1); } },
-              { id: "ws-tasks-drawer", group: "Tasks", label: tasksDrawerOpen ? "Hide Tasks Drawer" : "Show Tasks Drawer", run: () => setTasksDrawerOpen((v) => { if (!v) { setAssistantOpen(false); setCallDrawerOpen(false); } return !v; }) },
-              { id: "ws-call-drawer", group: "Calls & Chat", label: callDrawerOpen ? "Hide Calls & Chat Drawer" : "Show Calls & Chat Drawer", run: () => setCallDrawerOpen((v) => { if (!v) { setTasksDrawerOpen(false); setAssistantOpen(false); } return !v; }) },
+              ...(enabledSurfaces.mail ? [{ id: "ws-mail", group: "Workspace", label: "Go to Mail", hint: fmtKeyCombo("Mod+1", modifier), run: () => setMode("mail") }] : []),
+              ...(enabledSurfaces.calendar
+                ? [
+                    { id: "ws-cal", group: "Workspace", label: "Go to Calendar", hint: fmtKeyCombo("Mod+2", modifier), run: () => setMode("calendar") },
+                    { id: "ws-new-event", group: "Calendar", label: "New Event…", run: () => { setMode("calendar"); setCalNewEventTick((n) => n + 1); } },
+                  ]
+                : []),
+              ...(enabledSurfaces.contacts ? [{ id: "ws-contacts", group: "Workspace", label: "Go to Contacts", hint: fmtKeyCombo("Mod+3", modifier), run: () => setMode("contacts") }] : []),
+              ...(enabledSurfaces.tasks
+                ? [{ id: "ws-tasks-drawer", group: "Tasks", label: tasksDrawerOpen ? "Hide Tasks Drawer" : "Show Tasks Drawer", run: () => setTasksDrawerOpen((v) => { if (!v) { setAssistantOpen(false); setCallDrawerOpen(false); } return !v; }) }]
+                : []),
+              ...(enabledSurfaces.calls
+                ? [{ id: "ws-call-drawer", group: "Calls & Chat", label: callDrawerOpen ? "Hide Calls & Chat Drawer" : "Show Calls & Chat Drawer", run: () => setCallDrawerOpen((v) => { if (!v) { setTasksDrawerOpen(false); setAssistantOpen(false); } return !v; }) }]
+                : []),
             ];
             if (source === "store" && activeMailboxId !== null) {
               list.push({ id: "act-mark-all", group: "Action", label: "Mark All as Read", run: () => onMarkAllRead() });

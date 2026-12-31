@@ -868,6 +868,7 @@ export interface AppPrefsSnapshot {
   savedSearches?: SavedSearchEntry[];
   subscriptionFlags?: SubscriptionFlagsPref;
   contactNotes?: Record<string, string>;
+  enabledSurfaces?: EnabledSurfacesPref;
 }
 
 export function exportAppPrefsSnapshot(): AppPrefsSnapshot {
@@ -923,6 +924,7 @@ export function exportAppPrefsSnapshot(): AppPrefsSnapshot {
     savedSearches: getSavedSearches(),
     subscriptionFlags: getSubscriptionFlagsPref(),
     contactNotes: getContactNotesMap(),
+    enabledSurfaces: getEnabledSurfacesPref(),
   };
 }
 
@@ -1115,6 +1117,9 @@ export function importAppPrefsSnapshot(snap: Partial<AppPrefsSnapshot>): void {
         ? f.muted.filter((s): s is string => typeof s === "string")
         : [],
     });
+  }
+  if (snap.enabledSurfaces && typeof snap.enabledSurfaces === "object") {
+    setEnabledSurfacesPref(snap.enabledSurfaces);
   }
   if (snap.contactNotes && typeof snap.contactNotes === "object") {
     try {
@@ -2037,4 +2042,69 @@ export function setLastMailViewPref(view: SavedMailView): void {
   } catch {
     // ignore
   }
+}
+
+const ENABLED_SURFACES_KEY = "lm-mail:enabled-surfaces";
+
+export type SurfaceKey = "mail" | "calendar" | "contacts" | "tasks" | "calls";
+
+export interface EnabledSurfacesPref {
+  readonly mail: boolean;
+  readonly calendar: boolean;
+  readonly contacts: boolean;
+  readonly tasks: boolean;
+  readonly calls: boolean;
+}
+
+export const SURFACE_ORDER: readonly SurfaceKey[] = [
+  "mail",
+  "calendar",
+  "contacts",
+  "tasks",
+  "calls",
+];
+
+function normalizeEnabledSurfaces(raw: unknown): EnabledSurfacesPref {
+  const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const mail = obj.mail !== false;
+  const calendar = obj.calendar !== false;
+  const contacts = obj.contacts !== false;
+  const tasks = obj.tasks !== false;
+  const calls = obj.calls !== false;
+  if (!mail && !calendar && !contacts && !tasks && !calls) {
+    return { mail: true, calendar: false, contacts: false, tasks: false, calls: false };
+  }
+  return { mail, calendar, contacts, tasks, calls };
+}
+
+export function getEnabledSurfacesPref(): EnabledSurfacesPref {
+  try {
+    const raw = localStorage.getItem(ENABLED_SURFACES_KEY);
+    if (!raw) return { mail: true, calendar: true, contacts: true, tasks: true, calls: true };
+    return normalizeEnabledSurfaces(JSON.parse(raw));
+  } catch {
+    return { mail: true, calendar: true, contacts: true, tasks: true, calls: true };
+  }
+}
+
+export function setEnabledSurfacesPref(next: Partial<EnabledSurfacesPref>): EnabledSurfacesPref {
+  const merged = normalizeEnabledSurfaces({ ...getEnabledSurfacesPref(), ...next });
+  try {
+    localStorage.setItem(ENABLED_SURFACES_KEY, JSON.stringify(merged));
+    window.dispatchEvent(new Event("lm-surfaces-changed"));
+  } catch {
+    // ignore
+  }
+  return merged;
+}
+
+export function countEnabledSurfaces(p: EnabledSurfacesPref): number {
+  return SURFACE_ORDER.reduce((acc, k) => acc + (p[k] ? 1 : 0), 0);
+}
+
+export function firstEnabledSurface(p: EnabledSurfacesPref): SurfaceKey {
+  for (const k of SURFACE_ORDER) {
+    if (p[k]) return k;
+  }
+  return "mail";
 }

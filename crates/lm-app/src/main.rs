@@ -49,6 +49,7 @@ mod auto_reply;
 mod automation;
 mod body;
 mod calendar;
+mod chat_passthrough;
 mod compose;
 mod contacts;
 mod crypto;
@@ -815,8 +816,14 @@ fn build_macos_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<t
         .item(&mi(app, "view.mode.tasks", "Tasks", Some("CmdOrCtrl+4"))?)
         .item(&mi(
             app,
-            "view.call_chat",
+            "view.mode.calls",
             "Calls & Chat",
+            Some("CmdOrCtrl+5"),
+        )?)
+        .item(&mi(
+            app,
+            "view.call_chat",
+            "Calls & Chat Drawer",
             Some("CmdOrCtrl+Shift+M"),
         )?)
         .item(&mi(app, "view.attachments", "Attachments Browser", None)?)
@@ -4155,87 +4162,236 @@ async fn amalgative_mark_mention_read(
 }
 
 #[tauri::command]
-async fn amalgative_list_chat_rooms(
+async fn chat_matrix_get_config(
     state: tauri::State<'_, StoreHandles>,
-) -> Result<Vec<amalgative::AmalgativeChatRoomDto>, String> {
+) -> Result<chat_passthrough::MatrixConfigDto, String> {
     let writer = state.writer.clone();
+    tauri::async_runtime::spawn_blocking(move || chat_passthrough::matrix_get_config(&writer))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn chat_matrix_connect(
+    state: tauri::State<'_, StoreHandles>,
+    homeserver_url: String,
+    username_or_token: String,
+    password: Option<String>,
+) -> Result<chat_passthrough::MatrixConfigDto, String> {
+    let writer = state.writer.clone();
+    let now = unix_now();
     tauri::async_runtime::spawn_blocking(move || {
-        writer
-            .write_blocking(move |conn| Ok(amalgative::list_chat_rooms(conn)))
-            .map_err(|e| e.to_string())?
+        chat_passthrough::matrix_connect(
+            &writer,
+            &homeserver_url,
+            &username_or_token,
+            password.as_deref(),
+            now,
+        )
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-async fn amalgative_list_chat_messages(
+async fn chat_matrix_disconnect(state: tauri::State<'_, StoreHandles>) -> Result<(), String> {
+    let writer = state.writer.clone();
+    let now = unix_now();
+    tauri::async_runtime::spawn_blocking(move || chat_passthrough::matrix_disconnect(&writer, now))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn chat_matrix_list_rooms(
+    state: tauri::State<'_, StoreHandles>,
+) -> Result<Vec<chat_passthrough::PassthroughRoomDto>, String> {
+    let writer = state.writer.clone();
+    tauri::async_runtime::spawn_blocking(move || chat_passthrough::matrix_list_rooms(&writer))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn chat_matrix_room_feed(
     state: tauri::State<'_, StoreHandles>,
     room_id: String,
-    before: Option<String>,
     limit: Option<usize>,
-) -> Result<amalgative::AmalgativeChatPageDto, String> {
+) -> Result<chat_passthrough::PassthroughRoomFeedDto, String> {
     let writer = state.writer.clone();
-    let lim = limit.unwrap_or(50);
+    let lim = limit.unwrap_or(40);
     tauri::async_runtime::spawn_blocking(move || {
-        writer
-            .write_blocking(move |conn| {
-                Ok(amalgative::list_chat_messages(
-                    conn,
-                    &room_id,
-                    before.as_deref(),
-                    lim,
-                ))
-            })
-            .map_err(|e| e.to_string())?
+        chat_passthrough::matrix_room_feed(&writer, &room_id, lim)
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-async fn amalgative_post_chat_message(
+async fn chat_matrix_send_message(
     state: tauri::State<'_, StoreHandles>,
     room_id: String,
     body: String,
     thread_email_ref: Option<String>,
-) -> Result<amalgative::AmalgativeChatMessageDto, String> {
+) -> Result<chat_passthrough::PassthroughMessageDto, String> {
     let writer = state.writer.clone();
+    let now = unix_now();
     tauri::async_runtime::spawn_blocking(move || {
-        writer
-            .write_blocking(move |conn| {
-                Ok(amalgative::post_chat_message(
-                    conn,
-                    &room_id,
-                    &body,
-                    thread_email_ref.as_deref(),
-                ))
-            })
-            .map_err(|e| e.to_string())?
+        chat_passthrough::matrix_send_message(
+            &writer,
+            &room_id,
+            &body,
+            thread_email_ref.as_deref(),
+            now,
+        )
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-async fn amalgative_start_huddle(
+async fn chat_teams_list_chats(
     state: tauri::State<'_, StoreHandles>,
-    title: String,
-    room_id: Option<String>,
-    participants: Vec<String>,
-) -> Result<amalgative::AmalgativeHuddleDto, String> {
+    account_id: i64,
+) -> Result<chat_passthrough::TeamsChatListDto, String> {
+    let writer = state.writer.clone();
+    let now = unix_now();
+    tauri::async_runtime::spawn_blocking(move || {
+        chat_passthrough::teams_list_chats(&writer, account_id, now)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn chat_teams_chat_feed(
+    state: tauri::State<'_, StoreHandles>,
+    account_id: i64,
+    chat_id: String,
+) -> Result<chat_passthrough::PassthroughRoomFeedDto, String> {
+    let writer = state.writer.clone();
+    let now = unix_now();
+    tauri::async_runtime::spawn_blocking(move || {
+        chat_passthrough::teams_chat_feed(&writer, account_id, &chat_id, now)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn chat_teams_send_message(
+    state: tauri::State<'_, StoreHandles>,
+    account_id: i64,
+    chat_id: String,
+    body: String,
+    thread_email_ref: Option<String>,
+) -> Result<chat_passthrough::PassthroughMessageDto, String> {
+    let writer = state.writer.clone();
+    let now = unix_now();
+    tauri::async_runtime::spawn_blocking(move || {
+        chat_passthrough::teams_send_message(
+            &writer,
+            account_id,
+            &chat_id,
+            &body,
+            thread_email_ref.as_deref(),
+            now,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn chat_webhook_list(
+    state: tauri::State<'_, StoreHandles>,
+) -> Result<Vec<chat_passthrough::WebhookChannelDto>, String> {
+    let writer = state.writer.clone();
+    tauri::async_runtime::spawn_blocking(move || chat_passthrough::webhook_list(&writer))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn chat_webhook_save(
+    state: tauri::State<'_, StoreHandles>,
+    name: String,
+    kind: String,
+    webhook_url: String,
+    open_url: Option<String>,
+) -> Result<chat_passthrough::WebhookChannelDto, String> {
+    let writer = state.writer.clone();
+    let now = unix_now();
+    tauri::async_runtime::spawn_blocking(move || {
+        chat_passthrough::webhook_save(
+            &writer,
+            &name,
+            &kind,
+            &webhook_url,
+            open_url.as_deref(),
+            now,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn chat_webhook_delete(
+    state: tauri::State<'_, StoreHandles>,
+    id: String,
+) -> Result<(), String> {
+    let writer = state.writer.clone();
+    let now = unix_now();
+    tauri::async_runtime::spawn_blocking(move || {
+        chat_passthrough::webhook_delete(&writer, &id, now)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn chat_webhook_send(
+    state: tauri::State<'_, StoreHandles>,
+    id: String,
+    body: String,
+    thread_email_ref: Option<String>,
+) -> Result<(), String> {
     let writer = state.writer.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        writer
-            .write_blocking(move |conn| {
-                Ok(amalgative::start_huddle(
-                    conn,
-                    &title,
-                    room_id.as_deref(),
-                    &participants,
-                ))
-            })
-            .map_err(|e| e.to_string())?
+        chat_passthrough::webhook_send(&writer, &id, &body, thread_email_ref.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn chat_list_share_targets(
+    state: tauri::State<'_, StoreHandles>,
+) -> Result<Vec<chat_passthrough::ChatShareTargetDto>, String> {
+    let writer = state.writer.clone();
+    tauri::async_runtime::spawn_blocking(move || chat_passthrough::list_share_targets(&writer))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn chat_post_share_target(
+    state: tauri::State<'_, StoreHandles>,
+    target_id: String,
+    body: String,
+    thread_email_ref: Option<String>,
+) -> Result<(), String> {
+    let writer = state.writer.clone();
+    let now = unix_now();
+    tauri::async_runtime::spawn_blocking(move || {
+        chat_passthrough::post_share_target(
+            &writer,
+            &target_id,
+            &body,
+            thread_email_ref.as_deref(),
+            now,
+        )
     })
     .await
     .map_err(|e| e.to_string())?
@@ -9491,10 +9647,21 @@ fn main() {
             amalgative_config_sync_pull,
             amalgative_list_mentions,
             amalgative_mark_mention_read,
-            amalgative_list_chat_rooms,
-            amalgative_list_chat_messages,
-            amalgative_post_chat_message,
-            amalgative_start_huddle,
+            chat_matrix_get_config,
+            chat_matrix_connect,
+            chat_matrix_disconnect,
+            chat_matrix_list_rooms,
+            chat_matrix_room_feed,
+            chat_matrix_send_message,
+            chat_teams_list_chats,
+            chat_teams_chat_feed,
+            chat_teams_send_message,
+            chat_webhook_list,
+            chat_webhook_save,
+            chat_webhook_delete,
+            chat_webhook_send,
+            chat_list_share_targets,
+            chat_post_share_target,
             list_profiles,
             launch_profile,
             delete_profile,

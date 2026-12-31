@@ -3,9 +3,8 @@ import type { CalendarInfo } from "../ipc/CalendarInfo";
 import type { EventOccurrence } from "../ipc/EventOccurrence";
 import type { ParsedEventPreview } from "../ipc/ParsedEventPreview";
 import {
-  amalgativeGetConfig,
-  amalgativeListChatRooms,
-  amalgativePostChatMessage,
+  chatListShareTargets,
+  chatPostShareTarget,
   createCalendar,
   createMicrosoftGraphEvent,
   deleteCalendar,
@@ -30,13 +29,14 @@ import {
   syncDavSourceNow,
   toggleTaskComplete,
   updateCalendar,
-  type AmalgativeChatRoomDto,
+  type ChatShareTargetDto,
   type TaskDto,
 } from "../lib/store";
 import { buildVideoCallUrl, extractMeetingUrl, getVideoProviderPref } from "../lib/videoCall";
 import {
   COMMON_TIMEZONES,
   getCalendarEventTemplatesPref,
+  getEnabledSurfacesPref,
   getSecondaryTzPref,
   getShowCalendarTasksPref,
   getWorkingHoursPref,
@@ -316,23 +316,20 @@ export function CalendarView({
 }) {
   const setSpan = onSpanChange;
   const setAnchor = onAnchorChange;
-  const [amConnected, setAmConnected] = useState(false);
   const [calChatOpen, setCalChatOpen] = useState(false);
-  const [calChatRooms, setCalChatRooms] = useState<readonly AmalgativeChatRoomDto[]>([]);
-  const [calChatRoomId, setCalChatRoomId] = useState("");
-  const [calChatBusy, setCalChatBusy] = useState(false);
-
+  const [enabledSurfaces, setEnabledSurfaces] = useState(() => getEnabledSurfacesPref());
   useEffect(() => {
-    let live = true;
-    void amalgativeGetConfig()
-      .then((c) => {
-        if (live) setAmConnected(Boolean(c?.connected));
-      })
-      .catch(() => {});
+    const sync = () => setEnabledSurfaces(getEnabledSurfacesPref());
+    window.addEventListener("lm-surfaces-changed", sync);
+    window.addEventListener("storage", sync);
     return () => {
-      live = false;
+      window.removeEventListener("lm-surfaces-changed", sync);
+      window.removeEventListener("storage", sync);
     };
-  }, [refreshTick]);
+  }, []);
+  const [calChatTargets, setCalChatTargets] = useState<readonly ChatShareTargetDto[]>([]);
+  const [calChatTargetId, setCalChatTargetId] = useState("");
+  const [calChatBusy, setCalChatBusy] = useState(false);
   const [calendars, setCalendars] = useState<readonly CalendarInfo[]>([]);
   const [collapsedCalGroups, setCollapsedCalGroups] = useState<ReadonlySet<string>>(() => {
     try {
@@ -433,9 +430,6 @@ export function CalendarView({
     }
   }, [quickAddOpen]);
   const [eventDraft, setEventDraft] = useState<EventDraft | null>(null);
-  const [eventModalState, setEventModalState] = useState<"normal" | "minimised" | "maximised">(
-    "normal",
-  );
   const [inviteInput, setInviteInput] = useState("");
   const [inviteSuggestions, setInviteSuggestions] = useState<readonly RecipientSuggestion[]>([]);
   const [seriesScope, setSeriesScope] = useState<"this" | "all">("this");
@@ -518,7 +512,7 @@ export function CalendarView({
 
   const tasksForDay = useCallback(
     (d: Date): TaskDto[] => {
-      if (!showCalTasks) return [];
+      if (!showCalTasks || !enabledSurfaces.tasks) return [];
       const dayIso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
         d.getDate(),
       ).padStart(2, "0")}`;
@@ -533,7 +527,7 @@ export function CalendarView({
         return taskIso === dayIso;
       });
     },
-    [showCalTasks, scheduledTasks],
+    [showCalTasks, enabledSurfaces.tasks, scheduledTasks],
   );
 
   const rescheduleTask = useCallback(
@@ -812,7 +806,6 @@ export function CalendarView({
       const endSec = Math.floor(base.getTime() / 1000) + endMins * 60;
       setNlText("");
       setNlPreview(null);
-      setEventModalState("normal");
       setEventDraft({
         id: null,
         calendarId: defaultWritableCalId,
@@ -1286,17 +1279,12 @@ export function CalendarView({
       lastNewEventTickRef.current = newEventTick;
       setNlText("");
       setNlPreview(null);
-      setEventModalState("normal");
       openNewEventRef.current();
       onConsumedNewEvent?.();
     } else if (newEventTick === 0) {
       lastNewEventTickRef.current = 0;
     }
   }, [newEventTick, onConsumedNewEvent]);
-
-  useEffect(() => {
-    if (!eventDraft) setEventModalState("normal");
-  }, [eventDraft]);
 
   useEffect(() => {
     if (!pendingEventSeed) return;
@@ -1313,7 +1301,6 @@ export function CalendarView({
     const endSec = pendingEventSeed.endUtc ?? startSec + 3600;
     setNlText("");
     setNlPreview(null);
-    setEventModalState("normal");
     setEventDraft({
       id: null,
       calendarId: defaultWritableCalId,
@@ -1837,33 +1824,35 @@ export function CalendarView({
             );
           })}
         </div>
-        <div className="cal-tasks-toggle-row">
-          <label className="cal-tasks-toggle">
-            <input
-              type="checkbox"
-              checked={showCalTasks}
-              onChange={(e) => {
-                const next = e.currentTarget.checked;
-                setShowCalTasks(next);
-                setShowCalendarTasksPref(next);
-              }}
-            />
-            <span>Show Tasks</span>
-            {scheduledActiveTaskCount > 0 && (
-              <span className="cal-tasks-count">{scheduledActiveTaskCount}</span>
+        {enabledSurfaces.tasks && (
+          <div className="cal-tasks-toggle-row">
+            <label className="cal-tasks-toggle">
+              <input
+                type="checkbox"
+                checked={showCalTasks}
+                onChange={(e) => {
+                  const next = e.currentTarget.checked;
+                  setShowCalTasks(next);
+                  setShowCalendarTasksPref(next);
+                }}
+              />
+              <span>Show Tasks</span>
+              {scheduledActiveTaskCount > 0 && (
+                <span className="cal-tasks-count">{scheduledActiveTaskCount}</span>
+              )}
+            </label>
+            {onOpenTasks && (
+              <button
+                type="button"
+                className="cal-tasks-open-btn"
+                title="Open Tasks workspace"
+                onClick={onOpenTasks}
+              >
+                Open
+              </button>
             )}
-          </label>
-          {onOpenTasks && (
-            <button
-              type="button"
-              className="cal-tasks-open-btn"
-              title="Open Tasks workspace"
-              onClick={onOpenTasks}
-            >
-              Open
-            </button>
-          )}
-        </div>
+          </div>
+        )}
         <div className="cal-sec-tz-row">
           <label className="cal-sec-tz-lbl" htmlFor="cal-sec-tz">
             2nd TZ
@@ -3009,8 +2998,9 @@ export function CalendarView({
                   return e > rangeStartSec && s < rangeEndSec;
                 })
                 .sort((a, b) => Number(a.startUtc) - Number(b.startUtc));
-              const agendaTasks = showCalTasks
-                ? scheduledTasks.filter((t) => {
+              const agendaTasks =
+                showCalTasks && enabledSurfaces.tasks
+                  ? scheduledTasks.filter((t) => {
                     if (t.dueUtc === null) return false;
                     const dt = t.isAllDay
                       ? new Date(`${new Date(t.dueUtc * 1000).toISOString().slice(0, 10)}T00:00:00`)
@@ -3197,105 +3187,43 @@ export function CalendarView({
           </div>
         )}
         </div>
+      </main>
 
         {eventDraft && (
-          <div
-            className={`cal-popover${
-              eventModalState === "minimised"
-                ? " is-minimised"
-                : eventModalState === "maximised"
-                  ? " is-maximised"
-                  : ""
-            }`}
-            role="dialog"
+          <aside
+            className="cal-inspector"
+            role="region"
             aria-label="Event inspector"
             onKeyDown={(e) => {
               if (e.key === "Escape") {
                 e.preventDefault();
                 setEventDraft(null);
-                setEventModalState("normal");
-              } else if (e.key === "Enter" && !e.shiftKey && eventModalState !== "minimised") {
+              } else if (
+                e.key === "Enter" &&
+                !e.shiftKey &&
+                e.target instanceof HTMLElement &&
+                e.target.tagName !== "TEXTAREA" &&
+                e.target.tagName !== "BUTTON" &&
+                e.target.tagName !== "SELECT"
+              ) {
                 e.preventDefault();
                 void commitEventDraft();
               }
             }}
           >
-            <div
-              className="cal-pop-head"
-              onClick={() => {
-                if (eventModalState === "minimised") setEventModalState("normal");
-              }}
-            >
-              <h3>
-                {eventDraft.id === null ? "New Event" : "Edit Event"}
-                {eventModalState === "minimised" && eventDraft.summary.trim()
-                  ? ` — ${eventDraft.summary.trim()}`
-                  : ""}
-              </h3>
-              <div
-                className="cal-pop-wc"
-                onClick={(e) => e.stopPropagation()}
+            <div className="cal-insp-head">
+              <h3>{eventDraft.id === null ? "New Event" : "Edit Event"}</h3>
+              <button
+                type="button"
+                className="tasks-drawer-close"
+                aria-label="Close"
+                title="Close"
+                onClick={() => setEventDraft(null)}
               >
-                <div
-                  className="wc wc-minimise"
-                  role="button"
-                  tabIndex={0}
-                  aria-label={eventModalState === "minimised" ? "Restore" : "Minimise"}
-                  title={eventModalState === "minimised" ? "Restore" : "Minimise"}
-                  onClick={() =>
-                    setEventModalState((s) => (s === "minimised" ? "normal" : "minimised"))
-                  }
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      setEventModalState((s) => (s === "minimised" ? "normal" : "minimised"));
-                    }
-                  }}
-                >
-                  <Icon name="minimise" size={14} />
-                </div>
-                <div
-                  className="wc wc-maximise"
-                  role="button"
-                  tabIndex={0}
-                  aria-label={eventModalState === "maximised" ? "Restore size" : "Maximise"}
-                  title={eventModalState === "maximised" ? "Restore size" : "Maximise"}
-                  onClick={() =>
-                    setEventModalState((s) => (s === "maximised" ? "normal" : "maximised"))
-                  }
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      setEventModalState((s) => (s === "maximised" ? "normal" : "maximised"));
-                    }
-                  }}
-                >
-                  <Icon name="maximise" size={14} />
-                </div>
-                <div
-                  className="wc wc-close"
-                  role="button"
-                  tabIndex={0}
-                  aria-label="Close"
-                  title="Close"
-                  onClick={() => {
-                    setEventDraft(null);
-                    setEventModalState("normal");
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      setEventDraft(null);
-                      setEventModalState("normal");
-                    }
-                  }}
-                >
-                  <Icon name="close" size={14} />
-                </div>
-              </div>
+                <Icon name="close" size={14} />
+              </button>
             </div>
-            {eventModalState !== "minimised" && (
-            <>
+            <div className="cal-insp-body">
             {eventDraft.id === null && (
               <div className="cal-nl-inline">
                 <input
@@ -3781,37 +3709,39 @@ export function CalendarView({
                 </label>
               </div>
             )}
-            {calChatOpen && eventDraft.id !== null && (
-              <div className="am-inline-panel" role="region" aria-label="Share event to Workspace Chat">
+            {calChatOpen && enabledSurfaces.calls && eventDraft.id !== null && (
+              <div className="am-inline-panel" role="region" aria-label="Share event to Chat">
                 <div className="am-inline-panel-row">
                   <strong>Share to Chat</strong>
                   <select
-                    value={calChatRoomId}
-                    onChange={(e) => setCalChatRoomId(e.currentTarget.value)}
+                    value={calChatTargetId}
+                    onChange={(e) => setCalChatTargetId(e.currentTarget.value)}
                   >
-                    {calChatRooms.length === 0 && <option value="">No rooms available</option>}
-                    {calChatRooms.map((r) => (
-                      <option key={r.id} value={r.id}>
-                        #{r.name}
+                    {calChatTargets.length === 0 && (
+                      <option value="">No chat targets configured (add Matrix or webhook in Calls &amp; Chat)</option>
+                    )}
+                    {calChatTargets.map((t) => (
+                      <option key={t.targetId} value={t.targetId}>
+                        {t.label}
                       </option>
                     ))}
                   </select>
                   <button
                     type="button"
                     className="btn primary"
-                    disabled={calChatBusy || !calChatRoomId}
+                    disabled={calChatBusy || !calChatTargetId}
                     onClick={() => {
-                      const room = calChatRooms.find((r) => r.id === calChatRoomId);
-                      if (!room) return;
+                      const target = calChatTargets.find((t) => t.targetId === calChatTargetId);
+                      if (!target) return;
                       setCalChatBusy(true);
                       const when = eventDraft.isAllDay
                         ? `${eventDraft.startLocal.slice(0, 10)} (All day)`
                         : `${eventDraft.startLocal.replace("T", " ")} → ${eventDraft.endLocal.replace("T", " ")}`;
                       const parts = [`Event: ${eventDraft.summary || "(Untitled)"} (${when})`];
                       if (eventDraft.location.trim()) parts.push(`Location: ${eventDraft.location.trim()}`);
-                      void amalgativePostChatMessage(calChatRoomId, parts.join("\n"), null)
+                      void chatPostShareTarget(calChatTargetId, parts.join("\n"), null)
                         .then(() => {
-                          setCalNotice(`Shared event to #${room.name}.`);
+                          setCalNotice(`Shared event to ${target.label}.`);
                           setCalChatOpen(false);
                         })
                         .catch((e) => setCalNotice(String(e)))
@@ -3826,25 +3756,7 @@ export function CalendarView({
                 </div>
               </div>
             )}
-            <div className="cal-form-actions">
-              {(() => {
-                const meeting = extractMeetingUrl(eventDraft.location, eventDraft.description);
-                return meeting ? (
-                  <button
-                    type="button"
-                    className="btn cal-join-btn"
-                    title={meeting.url}
-                    onClick={() => void openExternalUrl(meeting.url)}
-                  >
-                    Join {meeting.label}
-                  </button>
-                ) : null;
-              })()}
-              {!eventDraft.readOnly && (
-                <button type="button" className="btn primary" onClick={() => void commitEventDraft()}>
-                  Save
-                </button>
-              )}
+            <div className="cal-insp-secondary">
               {eventDraft.id !== null && (
                 <>
                   {onEmailEvent && eventDraft.attendees.length > 0 && (
@@ -3882,21 +3794,21 @@ export function CalendarView({
                       Meeting Notes
                     </button>
                   )}
-                  {amConnected && (
+                  {enabledSurfaces.calls && (
                     <button
                       type="button"
                       className="btn"
-                      title="Share event to Amalgative Workspace Chat"
+                      title="Share event to a configured Matrix room or webhook channel"
                       onClick={() => {
                         if (calChatOpen) {
                           setCalChatOpen(false);
                           return;
                         }
                         setCalChatOpen(true);
-                        void amalgativeListChatRooms()
-                          .then((rooms) => {
-                            setCalChatRooms(rooms);
-                            if (rooms.length > 0 && !calChatRoomId) setCalChatRoomId(rooms[0]!.id);
+                        void chatListShareTargets()
+                          .then((targets) => {
+                            setCalChatTargets(targets);
+                            if (targets.length > 0 && !calChatTargetId) setCalChatTargetId(targets[0]!.targetId);
                           })
                           .catch((e) => setCalNotice(String(e)));
                       }}
@@ -3924,72 +3836,7 @@ export function CalendarView({
                   >
                     Copy Details
                   </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    title="Clone this event into a new draft"
-                    onClick={() => {
-                      setEventDraft({
-                        ...eventDraft,
-                        id: null,
-                        calendarId: eventDraft.readOnly ? defaultWritableCalId : eventDraft.calendarId,
-                        summary: eventDraft.summary ? `${eventDraft.summary} (Copy)` : "New Event",
-                        readOnly: false,
-                        isRecurringSeries: false,
-                        isOverride: false,
-                      });
-                      setSeriesScope("all");
-                      setConfirmRecurringDelete(false);
-                    }}
-                  >
-                    Duplicate
-                  </button>
                 </>
-              )}
-              {!eventDraft.readOnly && eventDraft.id !== null && (
-                eventDraft.isRecurringSeries ? (
-                  confirmRecurringDelete ? (
-                    <>
-                      <button
-                        type="button"
-                        className="btn danger"
-                        onClick={() => void removeEventDraft("this")}
-                      >
-                        This occurrence
-                      </button>
-                      <button
-                        type="button"
-                        className="btn danger"
-                        onClick={() => void removeEventDraft("all")}
-                      >
-                        All in series
-                      </button>
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={() => setConfirmRecurringDelete(false)}
-                      >
-                        Cancel
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      className="btn danger"
-                      onClick={() => setConfirmRecurringDelete(true)}
-                    >
-                      Delete
-                    </button>
-                  )
-                ) : (
-                  <button
-                    type="button"
-                    className="btn danger"
-                    onClick={() => void removeEventDraft("all")}
-                  >
-                    Delete
-                  </button>
-                )
               )}
               <button
                 type="button"
@@ -4063,22 +3910,82 @@ export function CalendarView({
               >
                 Export .ics
               </button>
+            </div>
+            </div>
+            <div className="cal-insp-foot">
+              {(() => {
+                const meeting = extractMeetingUrl(eventDraft.location, eventDraft.description);
+                return meeting ? (
+                  <button
+                    type="button"
+                    className="btn cal-join-btn"
+                    title={meeting.url}
+                    onClick={() => void openExternalUrl(meeting.url)}
+                  >
+                    Join {meeting.label}
+                  </button>
+                ) : null;
+              })()}
+              {!eventDraft.readOnly && (
+                <button type="button" className="btn primary" onClick={() => void commitEventDraft()}>
+                  Save
+                </button>
+              )}
+              {!eventDraft.readOnly && eventDraft.id !== null && (
+                eventDraft.isRecurringSeries ? (
+                  confirmRecurringDelete ? (
+                    <>
+                      <button
+                        type="button"
+                        className="btn danger"
+                        onClick={() => void removeEventDraft("this")}
+                      >
+                        This occurrence
+                      </button>
+                      <button
+                        type="button"
+                        className="btn danger"
+                        onClick={() => void removeEventDraft("all")}
+                      >
+                        All in series
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => setConfirmRecurringDelete(false)}
+                      >
+                        Cancel
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn danger"
+                      onClick={() => setConfirmRecurringDelete(true)}
+                    >
+                      Delete
+                    </button>
+                  )
+                ) : (
+                  <button
+                    type="button"
+                    className="btn danger"
+                    onClick={() => void removeEventDraft("all")}
+                  >
+                    Delete
+                  </button>
+                )
+              )}
               <button
                 type="button"
                 className="btn"
-                onClick={() => {
-                  setEventDraft(null);
-                  setEventModalState("normal");
-                }}
+                onClick={() => setEventDraft(null)}
               >
                 Close
               </button>
             </div>
-            </>
-            )}
-          </div>
+          </aside>
         )}
-      </main>
     </div>
   );
 }

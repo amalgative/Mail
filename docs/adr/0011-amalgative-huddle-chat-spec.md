@@ -1,81 +1,26 @@
-# ADR-0011: Amalgative Server Huddle & Chat API Contract (Draft)
+# ADR-0011: 100% Pass-Through Chat & Video Architecture
 
-- **Status:** Implemented (client wired in v0.2.69)
-- **Client surface:** `apps/ui-next/src/components/CallChatDrawer.tsx` & `crates/lm-app/src/amalgative.rs`
+- **Status:** Implemented (supersedes first-party Amalgative chat server draft)
+- **Client surface:** `apps/ui-next/src/components/CallChatDrawer.tsx` & `crates/lm-app/src/chat_passthrough.rs`
 
-## Goals
-1. Keep Amalgative Mail's strict CSP (`default-src 'self'; script-src 'self'`) intact — **no arbitrary third-party iframes or remote scripts**.
-2. Reuse the user's already-configured Amalgative Server base URL & bearer token (`amalgative_get_config`).
-3. Support optional live room timelines and one-click Huddle launch links without making chat mandatory for standalone IMAP/CalDAV/CardDAV users.
+## Decision
+Amalgative Mail does **not** host, store, relay, or moderate first-party chat rooms or user-generated content. All chat and video integrations operate strictly as a local pass-through client to services owned or chosen by the user — identical in trust boundary to IMAP, SMTP, CalDAV, and CardDAV.
 
-## Proposed Server Endpoints (under `<base>/cloud/`)
+## Supported Pass-Through Transports
+1. **BYO Matrix Homeserver (`/_matrix/client/v3`):**
+   - Users enter their own homeserver URL (`https://matrix.example.org` or self-hosted Synapse/Conduit/Dendrite; no public server directory is shipped).
+   - Access tokens are stored exclusively in the OS keyring (`lm-secrets`, handle `chat:matrix:token`).
+   - Supports joined rooms, message timeline, room members, sending `m.room.message`, and clickable `amalgative-mail://open?...` email references.
+2. **Microsoft 365 Teams (Graph `/v1.0/me/chats`):**
+   - Reuses the user's existing Microsoft OAuth token via `ms_graph::load_graph_access_token`.
+   - When the token lacks `Chat.Read`/`Chat.ReadWrite` consent, degrades cleanly to a 1-click **Open in Microsoft Teams** deep-link handoff.
+3. **Outbound Incoming Webhooks (Discord / Slack / Microsoft Teams / Google Chat):**
+   - Users paste their own channel Incoming Webhook URL (stored in OS keyring under `chat:webhook:<id>`).
+   - Posts plain text & optional `amalgative-mail://open?...` references directly to the user's external channel (`content` for Discord, `text` for Slack/Teams/Google Chat).
+4. **External Video & Chat Deep Links (`apps/ui-next/src/lib/videoCall.ts`):**
+   - Auto-detects 11 providers (Zoom, Google Meet, Microsoft Teams, Jitsi, Webex, FaceTime, Slack Huddle, Discord, Matrix/Element, Whereby, GoTo Meeting, plus custom Huddle domains) from Calendar invites and Inbox messages and opens them in the user's installed desktop app or browser.
 
-### 1. List Rooms / Channels
-`GET /cloud/chat/rooms`
-```json
-{
-  "rooms": [
-    {
-      "id": "room_abc123",
-      "name": "Studio General",
-      "kind": "channel",
-      "unread": 2,
-      "huddleUrl": "https://huddle.example.com/studio-general",
-      "projectId": "proj_1"
-    }
-  ]
-}
-```
-- `kind`: `"channel" | "dm" | "project"`
-- `huddleUrl`: validated `https://` URL (or `null`) — opened externally via OS handler when the user clicks **Join**.
-
-### 2. Fetch Room Messages (paginated)
-`GET /cloud/chat/rooms/{roomId}/messages?before=<msgId>&limit=50`
-```json
-{
-  "messages": [
-    {
-      "id": "m_901",
-      "roomId": "room_abc123",
-      "senderName": "Maya Chen",
-      "senderEmail": "maya@studio.example",
-      "body": "Rev 2 permit set is uploaded.",
-      "createdAt": 1798500000,
-      "threadEmailRef": null
-    }
-  ],
-  "hasMore": false
-}
-```
-- Client renders `body` as plain text or sanitized Markdown (zero raw HTML).
-
-### 3. Post Message
-`POST /cloud/chat/rooms/{roomId}/messages`
-```json
-{
-  "body": "Looks great — reviewing A-101 now.",
-  "threadEmailRef": "amalgative-mail://open?messageId=101"
-}
-```
-- Returns the created message object (`201 Created`).
-
-### 4. Create / Start Instant Huddle
-`POST /cloud/chat/huddles`
-```json
-{
-  "title": "Canal Branch Library Standup",
-  "participants": ["maya@studio.example"],
-  "roomId": "room_abc123"
-}
-```
-- Response: `{ "huddleId": "hud_1", "joinUrl": "https://huddle.example.com/...", "expiresAt": 1798507200 }`.
-
-### 5. Live Events (reuses existing SSE channel)
-Extend `/cloud/notifications/stream` with two event types:
-- `chat.message`: `{ "roomId": "...", "message": { ... } }`
-- `chat.huddle_started`: `{ "roomId": "...", "huddleId": "...", "title": "...", "joinUrl": "..." }`
-
-## Security & CSP Rules
-- **No direct browser fetches from the webview:** all HTTP/SSE calls flow through `crates/lm-app/src/amalgative.rs` with the configured token stored in the OS keyring / encrypted local vault.
-- **Origin pinning:** Huddle `joinUrl` values must pass `body::validate_external_url` (`http://` or `https://` only; no custom schemes, control chars, or whitespace).
-- **Optional Matrix bridge:** if a server bridges Matrix, the server terminates Matrix client-server API calls and exposes the simplified REST/SSE schema above so Amalgative Mail never needs a Matrix SDK dependency.
+## Security, Privacy & App Store Compliance
+- **Zero Amalgative-hosted UGC:** No chat data ever traverses Amalgative LLC servers; privacy nutrition labels remain **Data Not Collected**.
+- **Strict CSP & `lm-policy` egress:** Zero third-party iframes or remote scripts; all HTTP requests flow through `lm_policy::HttpClient` off `lm-store-writer` and are refused in `local-only` egress mode.
+- **Local sender muting:** The client provides per-sender **Mute / Unmute** controls persisted locally (`localStorage`) for any live Matrix or Teams chat feed.
